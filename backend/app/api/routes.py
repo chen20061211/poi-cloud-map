@@ -1,5 +1,5 @@
 """统一消息管理平台 API 路由。"""
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.orm import Session
 
@@ -44,11 +44,11 @@ async def wechat_verify(signature: str, timestamp: str, nonce: str, echostr: str
 
 
 @router.post("/webhook/wechat")
-async def wechat_webhook(request_body: bytes, db: Session = Depends(get_db)):
+async def wechat_webhook(request: Request, db: Session = Depends(get_db)):
     """微信消息回调（POST，XML body）。"""
     conn = get_connector("wechat")
-    # request_body 是原始 XML 字节
-    xml_text = request_body.decode("utf-8")
+    # 用 Request 对象读取原始 XML body
+    xml_text = (await request.body()).decode("utf-8")
     msg = conn.parse_inbound({"xml": xml_text})
     message_service.receive_message(db, msg)
 
