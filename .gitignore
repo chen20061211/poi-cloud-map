@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# 密钥文件（含 API 密钥，禁止提交）
+.env
+*.env
+!*.env.example

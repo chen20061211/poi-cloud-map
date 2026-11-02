@@ -1,0 +1,96 @@
+"""统一消息管理平台 API 路由。"""
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import PlainTextResponse, Response
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.connectors import get_connector
+from app.services import message_service
+
+router = APIRouter()
+
+
+@router.get("/health")
+def health():
+    return {"status": "ok", "app": "message-hub"}
+
+
+# ============ 飞书回调 ============
+@router.post("/webhook/feishu")
+async def feishu_webhook(payload: dict, db: Session = Depends(get_db)):
+    """飞书事件回调入口。"""
+    conn = get_connector("feishu")
+
+    # URL 验证（首次配置时飞书会发 challenge）
+    if payload.get("type") == "url_verification":
+        return {"challenge": payload.get("challenge", "")}
+
+    # 校验令牌
+    if not conn.verify_callback(payload):
+        return Response(status_code=401)
+
+    msg = conn.parse_inbound(payload)
+    message_service.receive_message(db, msg)
+    return {"code": 0}
+
+
+# ============ 微信回调 ============
+@router.get("/webhook/wechat")
+async def wechat_verify(signature: str, timestamp: str, nonce: str, echostr: str = ""):
+    """微信服务器配置校验（GET）。"""
+    conn = get_connector("wechat")
+    ok = conn.verify_callback({"signature": signature, "timestamp": timestamp, "nonce": nonce})
+    return PlainTextResponse(echostr if ok else "verify failed")
+
+
+@router.post("/webhook/wechat")
+async def wechat_webhook(request_body: bytes, db: Session = Depends(get_db)):
+    """微信消息回调（POST，XML body）。"""
+    conn = get_connector("wechat")
+    # request_body 是原始 XML 字节
+    xml_text = request_body.decode("utf-8")
+    msg = conn.parse_inbound({"xml": xml_text})
+    message_service.receive_message(db, msg)
+
+    # 被动回复：5 秒内回一句确认，让用户知道已收到
+    reply_xml = conn.build_passive_reply(msg.platform_conversation_id, "已收到，将在统一入口处理")
+    return Response(content=reply_xml, media_type="application/xml")
+
+
+# ============ 统一入口（前端调用）============
+@router.get("/messages")
+def list_messages(
+    platform: str | None = Query(None),
+    status: str | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """统一展示：消息列表。"""
+    items = message_service.list_messages(db, platform=platform, status=status)
+    return {
+        "total": len(items),
+        "items": [
+            {
+                "id": m.id,
+                "platform": m.platform,
+                "sender_name": m.sender_name,
+                "sender_id": m.sender_id,
+                "type": m.type,
+                "content": m.content,
+                "status": m.status,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in items
+        ],
+    }
+
+
+@router.post("/messages/{message_id}/reply")
+async def reply(message_id: int, body: dict, db: Session = Depends(get_db)):
+    """处理并回复某条消息（闭环核心）。"""
+    content = body.get("content", "")
+    reply_record = await message_service.reply_message(db, message_id, content)
+    return {
+        "id": reply_record.id,
+        "status": reply_record.status,
+        "error": reply_record.error,
+    }
