@@ -1,6 +1,5 @@
 """FastAPI 应用入口。"""
 import logging
-import threading
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,8 +34,7 @@ def startup_event():
         try:
             from app.connectors.feishu_ws import start_feishu_long_connection
 
-            t = threading.Thread(target=start_feishu_long_connection, daemon=True)
-            t.start()
+            start_feishu_long_connection()
             logger.info("飞书长连接已在后台启动")
         except Exception as e:  # noqa: BLE001
             logger.error("飞书长连接启动失败: %s", e)
