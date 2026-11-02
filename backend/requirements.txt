@@ -10,3 +10,4 @@ aiocache==0.12.3
 pycryptodome==3.21.0
 python-multipart==0.0.17
 alembic==1.14.0
+lark-oapi==1.4.10
