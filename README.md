@@ -22,7 +22,7 @@
 │   │   └── services/   # 业务逻辑（闭环处理）
 │   └── requirements.txt
 ├── frontend/           # Vue 3 统一入口
-├── deploy/             # docker-compose 编排
+├── docker-compose.yml  # 部署编排（数据库 + 后端）
 └── docs/               # 设计文档
 ```
 
@@ -30,16 +30,12 @@
 
 ### 1. 配置密钥
 
-```bash
-cp backend/.env.example backend/.env
-# 编辑 backend/.env，填入飞书、微信测试号的 AppID/Secret 等
-```
+在项目根目录创建 `.env`（可复制 `backend/.env.example` 模板），填入飞书、微信测试号的 AppID/Secret 等。
 
 ### 2. 启动数据库 + 后端
 
 ```bash
-cd deploy
-docker compose up -d
+docker compose up -d --build
 ```
 
 ### 3. 启动前端
