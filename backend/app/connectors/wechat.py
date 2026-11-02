@@ -58,7 +58,7 @@ class WechatConnector(BaseConnector):
             type=mapped_type,
             content=content,
             direction=MessageDirection.INBOUND,
-            raw={"xml": xml_text},
+            raw={"xml": xml_text, "to_user_name": g("ToUserName")},  # 保存公众号原始ID，供被动回复用
         )
 
     async def _get_access_token(self) -> str:
@@ -87,10 +87,14 @@ class WechatConnector(BaseConnector):
             resp = await client.post(url, json=payload, params=params)
             return resp.json()
 
-    def build_passive_reply(self, openid: str, content: str) -> str:
-        """构造被动回复 XML（用于收到消息时 5 秒内直接回一句确认）。"""
+    def build_passive_reply(self, openid: str, content: str, to_user_name: str = "") -> str:
+        """构造被动回复 XML（用于收到消息时 5 秒内直接回一句确认）。
+
+        被动回复的 FromUserName 必须是公众号原始ID（即收到的消息里的 ToUserName，
+        形如 gh_xxx），ToUserName 是用户 openid，两者互换。
+        """
         to_user = openid
-        from_user = settings.WECHAT_APP_ID or "gh_test"
+        from_user = to_user_name or settings.WECHAT_APP_ID or "gh_test"
         create_time = int(time.time())
         return (
             "<xml>"

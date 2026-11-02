@@ -53,7 +53,11 @@ async def wechat_webhook(request: Request, db: Session = Depends(get_db)):
     message_service.receive_message(db, msg)
 
     # 被动回复：5 秒内回一句确认，让用户知道已收到
-    reply_xml = conn.build_passive_reply(msg.platform_conversation_id, "已收到，将在统一入口处理")
+    reply_xml = conn.build_passive_reply(
+        msg.platform_conversation_id,
+        "已收到，将在统一入口处理",
+        to_user_name=msg.raw.get("to_user_name", ""),
+    )
     return Response(content=reply_xml, media_type="application/xml")
 
 
