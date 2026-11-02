@@ -35,6 +35,28 @@ services:
       db:
         condition: service_healthy
 
+  feishu-listener:
+    build: ./backend
+    command: python feishu_listener.py
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/messagehub
+      APP_NAME: ${APP_NAME}
+      FEISHU_APP_ID: ${FEISHU_APP_ID}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET}
+      FEISHU_VERIFICATION_TOKEN: ${FEISHU_VERIFICATION_TOKEN}
+      FEISHU_ENCRYPT_KEY: ${FEISHU_ENCRYPT_KEY}
+      WECHAT_APP_ID: ${WECHAT_APP_ID}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET}
+      WECHAT_TOKEN: ${WECHAT_TOKEN}
+      WECHAT_ENCODING_AES_KEY: ${WECHAT_ENCODING_AES_KEY}
+      DINGTALK_APP_KEY: ${DINGTALK_APP_KEY}
+      DINGTALK_APP_SECRET: ${DINGTALK_APP_SECRET}
+      SECRET_KEY: ${SECRET_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: on-failure
+
   nginx:
     image: nginx:1.25
     ports:

@@ -1,27 +1,34 @@
-"""飞书长连接（WebSocket）事件监听。
+"""飞书长连接独立监听进程。
 
-飞书开放平台推荐使用长连接模式接收事件，无需公网回调地址。
-本模块在应用启动时建立长连接，监听消息事件并入库。
+飞书 lark-oapi 的 ws.Client.start() 内部依赖 asyncio 事件循环，且是阻塞式调用。
+若放在 FastAPI/uvicorn 的事件循环里会报 "this event loop is already running"。
+因此将长连接作为【独立进程】运行：本脚本由 docker-compose 中的 feishu-listener
+服务直接执行（干净的主进程环境），拥有独立事件循环，稳定收发飞书事件。
+
+在 docker-compose.yml 中，feishu-listener 服务复用 backend 镜像，通过
+command 覆盖为 `python feishu_listener.py` 来启动本脚本。
 """
 import json
 import logging
-import multiprocessing
+import sys
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 
 from app.core.config import settings
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, Base, engine
 from app.models.message import Message
 
-logger = logging.getLogger("feishu-ws")
+logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+logger = logging.getLogger("feishu-listener")
 
-# 长连接客户端（全局单例）
-_ws_client = None
+
+def _ensure_tables():
+    """确保数据库表已创建（与主应用一致）。"""
+    Base.metadata.create_all(bind=engine)
 
 
 def _save_message(platform_message_id: str, chat_id: str, sender_id: str, content: str, msg_type: str):
-    """将飞书消息写入数据库（复用统一的 messages 表）。"""
     db = SessionLocal()
     try:
         record = Message(
@@ -47,7 +54,6 @@ def _save_message(platform_message_id: str, chat_id: str, sender_id: str, conten
 
 
 def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
-    """处理收到的消息事件。"""
     msg = data.event.message
     message_id = msg.message_id
     chat_id = msg.chat_id
@@ -67,29 +73,23 @@ def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
     _save_message(message_id, chat_id, sender_id, content, message_type)
 
 
-def _run_ws_client():
-    """在独立进程中运行飞书长连接客户端。
-
-    lark-oapi 的 ws.Client.start() 内部会通过 asyncio 管理事件循环，
-    并且是阻塞式调用。若把它放进 FastAPI 的事件循环线程里，会报
-    "this event loop is already running"。因此这里用 multiprocessing
-    启动一个独立进程，让长连接拥有完全独立的事件循环，彻底隔离。
-    """
-    event_handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(_do_message_handler).build()
+def main():
+    _ensure_tables()
+    logger.info("飞书长连接监听进程启动，App ID: %s", settings.FEISHU_APP_ID)
+    event_handler = (
+        lark.EventDispatcherHandler.builder("", "")
+        .register_p2_im_message_receive_v1(_do_message_handler)
+        .build()
+    )
     client = lark.ws.Client(
         settings.FEISHU_APP_ID,
         settings.FEISHU_APP_SECRET,
         event_handler=event_handler,
         log_level=lark.LogLevel.INFO,
     )
-    logger.info("飞书长连接启动中...")
-    try:
-        client.start()
-    except Exception as e:  # noqa: BLE001
-        logger.error("飞书长连接异常退出: %s", e)
+    # 阻塞运行，直到进程结束
+    client.start()
 
 
-def start_feishu_long_connection():
-    """启动飞书长连接监听（在独立进程中运行，自带独立事件循环）。"""
-    p = multiprocessing.Process(target=_run_ws_client, daemon=True)
-    p.start()
+if __name__ == "__main__":
+    main()
