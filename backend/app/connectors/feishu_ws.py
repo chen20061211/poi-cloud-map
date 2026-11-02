@@ -3,7 +3,6 @@
 飞书开放平台推荐使用长连接模式接收事件，无需公网回调地址。
 本模块在应用启动时建立长连接，监听消息事件并入库。
 """
-import asyncio
 import json
 import logging
 import threading
@@ -69,10 +68,14 @@ def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
 
 
 def _run_ws_client():
-    """在独立线程 + 独立事件循环中运行飞书长连接客户端。"""
+    """在独立线程中运行飞书长连接客户端。
+
+    注意：lark-oapi 的 ws.Client.start() 内部会自行创建并管理事件循环
+    （等价于 asyncio.run），因此这里直接在新线程里调用即可，不能在外部
+    再手动 new_event_loop + run_until_complete，否则会报
+    "this event loop is already running"。
+    """
     global _ws_client
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
     event_handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(_do_message_handler).build()
     client = lark.ws.Client(
         settings.FEISHU_APP_ID,
@@ -83,7 +86,7 @@ def _run_ws_client():
     _ws_client = client
     logger.info("飞书长连接启动中...")
     try:
-        loop.run_until_complete(client.start())
+        client.start()
     except Exception as e:  # noqa: BLE001
         logger.error("飞书长连接异常退出: %s", e)
 
