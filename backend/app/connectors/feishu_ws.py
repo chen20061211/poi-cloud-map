@@ -5,7 +5,7 @@
 """
 import json
 import logging
-import threading
+import multiprocessing
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
@@ -68,14 +68,13 @@ def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
 
 
 def _run_ws_client():
-    """在独立线程中运行飞书长连接客户端。
+    """在独立进程中运行飞书长连接客户端。
 
-    注意：lark-oapi 的 ws.Client.start() 内部会自行创建并管理事件循环
-    （等价于 asyncio.run），因此这里直接在新线程里调用即可，不能在外部
-    再手动 new_event_loop + run_until_complete，否则会报
-    "this event loop is already running"。
+    lark-oapi 的 ws.Client.start() 内部会通过 asyncio 管理事件循环，
+    并且是阻塞式调用。若把它放进 FastAPI 的事件循环线程里，会报
+    "this event loop is already running"。因此这里用 multiprocessing
+    启动一个独立进程，让长连接拥有完全独立的事件循环，彻底隔离。
     """
-    global _ws_client
     event_handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(_do_message_handler).build()
     client = lark.ws.Client(
         settings.FEISHU_APP_ID,
@@ -83,7 +82,6 @@ def _run_ws_client():
         event_handler=event_handler,
         log_level=lark.LogLevel.INFO,
     )
-    _ws_client = client
     logger.info("飞书长连接启动中...")
     try:
         client.start()
@@ -92,6 +90,6 @@ def _run_ws_client():
 
 
 def start_feishu_long_connection():
-    """启动飞书长连接监听（在独立线程中运行，自带事件循环）。"""
-    t = threading.Thread(target=_run_ws_client, daemon=True)
-    t.start()
+    """启动飞书长连接监听（在独立进程中运行，自带独立事件循环）。"""
+    p = multiprocessing.Process(target=_run_ws_client, daemon=True)
+    p.start()
