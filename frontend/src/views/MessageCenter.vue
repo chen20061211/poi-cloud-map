@@ -95,7 +95,7 @@
     </div>
 
     <transition-group name="list" tag="div" class="stream" v-else>
-      <MessageCard v-for="m in items" :key="m.id" :m="m" @replied="onReplied" />
+      <MessageCard v-for="m in items" :key="m.id" :m="m" :ai-enabled="aiEnabled" @replied="onReplied" />
     </transition-group>
 
     <!-- 回复成功确认 -->
@@ -122,6 +122,7 @@ const platform = ref('')
 const status = ref('')
 const healthy = ref(true)
 const lastUpdated = ref('—')
+const aiEnabled = ref(false)
 
 let timer = null
 let toastTimer = null
@@ -194,8 +195,13 @@ async function onReplied() {
 
 onMounted(() => {
   load()
-  // 检查后端健康状态 + 每 15 秒轮询新消息
-  getHealth().catch(() => (healthy.value = false))
+  // 检查后端健康状态（含 AI 能力开关）+ 每 15 秒轮询新消息
+  getHealth()
+    .then((h) => {
+      healthy.value = true
+      aiEnabled.value = !!h.ai_enabled
+    })
+    .catch(() => (healthy.value = false))
   timer = setInterval(load, 15000)
 })
 

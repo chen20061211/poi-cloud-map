@@ -3,16 +3,17 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.connectors import get_connector
-from app.services import message_service
+from app.services import ai_reply, message_service
 
 router = APIRouter()
 
 
 @router.get("/health")
 def health():
-    return {"status": "ok", "app": "message-hub"}
+    return {"status": "ok", "app": "message-hub", "ai_enabled": bool(settings.LLM_API_KEY)}
 
 
 # ============ 飞书回调 ============
@@ -100,3 +101,16 @@ async def reply(message_id: int, body: dict, db: Session = Depends(get_db)):
         "status": reply_record.status,
         "error": reply_record.error,
     }
+
+
+# ============ 智能辅助回复 ============
+@router.post("/messages/{message_id}/suggest")
+async def suggest(message_id: int, db: Session = Depends(get_db)):
+    """AI 生成回复建议（辅助处理，发送前仍需人工确认）。"""
+    if not settings.LLM_API_KEY:
+        return {"enabled": False, "error": "未配置大模型 API Key（服务器 .env 中设置 LLM_API_KEY）"}
+    try:
+        suggestion = await ai_reply.suggest_reply(db, message_id)
+        return {"enabled": True, "suggestion": suggestion}
+    except Exception as e:  # noqa: BLE001
+        return {"enabled": True, "error": f"AI 建议生成失败：{e}"}

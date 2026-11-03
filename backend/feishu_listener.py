@@ -57,8 +57,12 @@ def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
     msg = data.event.message
     message_id = msg.message_id
     chat_id = msg.chat_id
-    sender = msg.sender
-    sender_id = (sender.sender_id.open_id if sender and sender.sender_id else "")
+    # sender 在 event 顶层（EventSender），而非 message（EventMessage）内
+    sender = data.event.sender
+    sender_id = ""
+    if sender and sender.sender_id:
+        sender_id = sender.sender_id.open_id or sender.sender_id.user_id or sender.sender_id.union_id or ""
+
     message_type = msg.message_type
 
     content = ""

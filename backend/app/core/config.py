@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     DINGTALK_APP_KEY: str = ""
     DINGTALK_APP_SECRET: str = ""
 
+    # 大模型（OpenAI 兼容格式，默认 DeepSeek）
+    LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.deepseek.com/v1"
+    LLM_MODEL: str = "deepseek-chat"
+
     SECRET_KEY: str = "change-me-in-production"
 
 

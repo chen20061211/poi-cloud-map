@@ -35,9 +35,47 @@
       <!-- 内容气泡 -->
       <div class="bubble">{{ m.content }}</div>
 
+      <!-- AI 建议区：未配置大模型时整体隐藏 -->
+      <div class="ai-zone" v-if="aiEnabled">
+        <button class="ai-trigger" v-if="!aiCardVisible" @click="generate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+            <path d="M19 15l.9 2.4L22 18.3l-2.1.9L19 21.6l-.9-2.4-2.1-.9 2.1-.9L19 15z" />
+          </svg>
+          AI 建议
+        </button>
+
+        <div class="ai-card" v-else :class="{ loading: aiLoading }" role="status">
+          <div class="ai-head">
+            <svg class="ai-spark" :class="{ blink: aiLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+              <path d="M19 15l.9 2.4L22 18.3l-2.1.9L19 21.6l-.9-2.4-2.1-.9 2.1-.9L19 15z" />
+            </svg>
+            <span class="ai-tag">AI 建议</span>
+            <span class="ai-note" v-if="!aiLoading">采纳后可编辑 · 发送前请确认</span>
+            <button class="ai-close" v-if="!aiLoading" @click="dismiss" aria-label="关闭 AI 建议">✕</button>
+          </div>
+          <div class="ai-body" v-if="aiLoading"><span>AI 正在分析消息并生成回复…</span></div>
+          <div class="ai-error" v-else-if="aiError" role="alert">{{ aiError }}</div>
+          <template v-else>
+            <p class="ai-text">{{ aiSuggestion }}</p>
+            <div class="ai-actions">
+              <button class="ai-btn primary" @click="adopt">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 6L9 17l-5-5" />
+                </svg>
+                采纳
+              </button>
+              <button class="ai-btn" @click="generate">换一个</button>
+            </div>
+          </template>
+        </div>
+      </div>
+
       <!-- 回复区 -->
       <div class="reply-box" v-if="m.status !== 'replied'">
         <input
+          ref="replyInput"
           v-model="draft"
           :placeholder="`回复 ${senderLabel} …`"
           aria-label="回复内容"
@@ -72,8 +110,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { replyMessage } from '../api/index.js'
+import { computed, nextTick, ref } from 'vue'
+import { replyMessage, suggestReply } from '../api/index.js'
 import {
   platformName as platformNameOf,
   platformColor as platformColorOf,
@@ -83,12 +121,54 @@ import {
 
 const props = defineProps({
   m: { type: Object, required: true },
+  aiEnabled: { type: Boolean, default: false },
 })
 const emit = defineEmits(['replied'])
 
 const draft = ref('')
 const sending = ref(false)
 const sendError = ref('')
+const replyInput = ref(null)
+
+// AI 建议状态
+const aiCardVisible = ref(false)
+const aiLoading = ref(false)
+const aiSuggestion = ref('')
+const aiError = ref('')
+
+async function generate() {
+  if (aiLoading.value) return
+  aiCardVisible.value = true
+  aiLoading.value = true
+  aiError.value = ''
+  aiSuggestion.value = ''
+  try {
+    const res = await suggestReply(props.m.id)
+    if (res.suggestion) {
+      aiSuggestion.value = res.suggestion
+    } else {
+      aiError.value = res.error || 'AI 建议暂不可用'
+    }
+  } catch {
+    aiError.value = '网络异常，AI 建议生成失败，请重试'
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function dismiss() {
+  aiCardVisible.value = false
+  aiSuggestion.value = ''
+  aiError.value = ''
+}
+
+async function adopt() {
+  if (!aiSuggestion.value) return
+  draft.value = aiSuggestion.value
+  dismiss()
+  await nextTick()
+  replyInput.value?.focus()
+}
 
 const platformName = computed(() => platformNameOf(props.m.platform))
 const platformColor = computed(() => platformColorOf(props.m.platform))
@@ -274,6 +354,169 @@ async function send() {
   word-break: break-word;
   white-space: pre-wrap;
   max-width: 100%;
+}
+
+/* AI 建议区 */
+.ai-zone {
+  margin-top: 11px;
+}
+
+.ai-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #7b61ff;
+  background: linear-gradient(135deg, rgba(123, 97, 255, 0.09), rgba(123, 97, 255, 0.045));
+  border: 1px solid rgba(123, 97, 255, 0.28);
+  padding: 5px 12px;
+  border-radius: 999px;
+  transition: all 0.15s ease;
+}
+
+.ai-trigger svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ai-trigger:hover {
+  background: linear-gradient(135deg, rgba(123, 97, 255, 0.16), rgba(123, 97, 255, 0.08));
+  border-color: rgba(123, 97, 255, 0.5);
+  box-shadow: 0 2px 8px rgba(123, 97, 255, 0.18);
+}
+
+.ai-trigger:active {
+  transform: scale(0.97);
+}
+
+.ai-card {
+  border: 1px solid rgba(123, 97, 255, 0.3);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, rgba(123, 97, 255, 0.055), rgba(123, 97, 255, 0.015));
+  padding: 10px 13px;
+  animation: fade-up 0.25s ease both;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ai-spark {
+  width: 15px;
+  height: 15px;
+  color: #7b61ff;
+  flex-shrink: 0;
+}
+
+.ai-spark.blink {
+  animation: sparkle 1.1s ease infinite;
+}
+
+@keyframes sparkle {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82) rotate(-12deg);
+  }
+}
+
+.ai-tag {
+  font-size: 12px;
+  font-weight: 700;
+  color: #7b61ff;
+  letter-spacing: 0.3px;
+}
+
+.ai-note {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.ai-close {
+  margin-left: auto;
+  color: var(--t3);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.ai-close:hover {
+  background: rgba(123, 97, 255, 0.1);
+  color: #7b61ff;
+}
+
+.ai-body {
+  padding-top: 7px;
+  font-size: 13px;
+  color: var(--t3);
+}
+
+.ai-error {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: #c2410c;
+}
+
+.ai-text {
+  margin: 9px 0 10px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--t1);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.ai-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  color: var(--t2);
+  background: #fff;
+  transition: all 0.15s ease;
+}
+
+.ai-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-btn:hover {
+  border-color: rgba(123, 97, 255, 0.5);
+  color: #7b61ff;
+}
+
+.ai-btn:active {
+  transform: scale(0.97);
+}
+
+.ai-btn.primary {
+  background: linear-gradient(135deg, #7b61ff, #9c8bff);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(123, 97, 255, 0.28);
+}
+
+.ai-btn.primary:hover {
+  color: #fff;
+  box-shadow: 0 3px 12px rgba(123, 97, 255, 0.4);
 }
 
 .reply-box {
