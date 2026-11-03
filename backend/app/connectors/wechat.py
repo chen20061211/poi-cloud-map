@@ -8,7 +8,6 @@
 赛题 A 闭环：用户发消息 → 解析入库 → 统一入口回复 → 走客服消息接口发回。
 """
 import hashlib
-import time
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -111,21 +110,3 @@ class WechatConnector(BaseConnector):
             resp = await client.post(url, json=payload, params=params)
             return resp.json()
 
-    def build_passive_reply(self, openid: str, content: str, to_user_name: str = "") -> str:
-        """构造被动回复 XML（用于收到消息时 5 秒内直接回一句确认）。
-
-        被动回复的 FromUserName 必须是公众号原始ID（即收到的消息里的 ToUserName，
-        形如 gh_xxx），ToUserName 是用户 openid，两者互换。
-        """
-        to_user = openid
-        from_user = to_user_name or settings.WECHAT_APP_ID or "gh_test"
-        create_time = int(time.time())
-        return (
-            "<xml>"
-            f"<ToUserName><![CDATA[{to_user}]]></ToUserName>"
-            f"<FromUserName><![CDATA[{from_user}]]></FromUserName>"
-            f"<CreateTime>{create_time}</CreateTime>"
-            "<MsgType><![CDATA[text]]></MsgType>"
-            f"<Content><![CDATA[{content}]]></Content>"
-            "</xml>"
-        )

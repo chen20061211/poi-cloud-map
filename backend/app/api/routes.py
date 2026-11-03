@@ -65,13 +65,10 @@ async def wechat_webhook(request: Request, db: Session = Depends(get_db)):
         except Exception:  # noqa: BLE001
             pass
 
-    # 被动回复：5 秒内回一句确认，让用户知道已收到
-    reply_xml = conn.build_passive_reply(
-        msg.platform_conversation_id,
-        "已收到，将在统一入口处理",
-        to_user_name=msg.raw.get("to_user_name", ""),
-    )
-    return Response(content=reply_xml, media_type="application/xml")
+    # 不再被动回复「已收到」等确认语（避免打扰用户）：
+    # 微信要求回调 5 秒内必须返回 HTTP 200（否则会重试），返回空串即表示「不回复」，
+    # 用户不会收到多余提示；人工/AI 回复统一走客服消息接口（message/custom/send），48 小时内有效。
+    return Response(content="", media_type="text/plain")
 
 
 # ============ 统一入口（前端调用）============
