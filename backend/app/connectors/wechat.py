@@ -73,6 +73,30 @@ class WechatConnector(BaseConnector):
             data = resp.json()
             return data.get("access_token", "")
 
+    async def fetch_user_nickname(self, openid: str) -> str:
+        """查询微信用户昵称（测试号可返回昵称，但无头像）。
+
+        用 openid 调用户信息接口拿 nickname；失败/拿不到时返回空字符串，
+        由前端降级显示「微信用户 + ID 尾号」。
+        """
+        if not openid:
+            return ""
+        try:
+            token = await self._get_access_token()
+            if not token:
+                return ""
+            url = "https://api.weixin.qq.com/cgi-bin/user/info"
+            params = {"access_token": token, "openid": openid, "lang": "zh_CN"}
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, params=params)
+                data = resp.json()
+            # 无 errcode 字段表示成功；有 errcode 说明查询失败（如未关注）
+            if "errcode" in data:
+                return ""
+            return data.get("nickname", "") or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
     async def send_message(self, message: UnifiedMessage) -> dict:
         """通过客服消息接口向用户回复。"""
         token = await self._get_access_token()

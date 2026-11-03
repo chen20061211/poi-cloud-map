@@ -52,8 +52,18 @@ async def wechat_webhook(request: Request, db: Session = Depends(get_db)):
     # 用 Request 对象读取原始 XML body
     xml_text = (await request.body()).decode("utf-8")
     msg = conn.parse_inbound({"xml": xml_text})
-    message_service.receive_message(db, msg)
+    record = message_service.receive_message(db, msg)
     manager.broadcast("new_message", {"platform": msg.platform.value})
+
+    # 异步补查用户昵称并回填（不阻塞被动回复；测试号可拿昵称，无头像）
+    if record and not record.sender_name:
+        try:
+            nickname = await conn.fetch_user_nickname(msg.sender_id)
+            if nickname:
+                record.sender_name = nickname
+                db.commit()
+        except Exception:  # noqa: BLE001
+            pass
 
     # 被动回复：5 秒内回一句确认，让用户知道已收到
     reply_xml = conn.build_passive_reply(

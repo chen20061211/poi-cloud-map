@@ -29,7 +29,48 @@ def _ensure_tables():
     Base.metadata.create_all(bind=engine)
 
 
-def _save_message(platform_message_id: str, chat_id: str, sender_id: str, content: str, msg_type: str):
+def _fetch_feishu_username(open_id: str) -> str:
+    """查询飞书发送者的真实姓名（需通讯录只读权限 contact:user.base:readonly）。
+
+    用 open_id 直接查通讯录用户信息，返回 display name（中文名）。
+    权限未开通 / 查不到 / 接口异常时，返回空字符串，由前端降级显示匿名 ID。
+    """
+    if not open_id:
+        return ""
+    try:
+        token = _get_tenant_access_token()
+        if not token:
+            return ""
+        url = "https://open.feishu.cn/open-apis/contact/v3/users/" + open_id
+        headers = {"Authorization": f"Bearer {token}"}
+        resp = httpx.get(url, headers=headers, params={"user_id_type": "open_id"}, timeout=5.0)
+        data = resp.json()
+        if data.get("code") != 0:
+            logger.warning("查询飞书用户姓名失败（code=%s, msg=%s），降级显示匿名 ID", data.get("code"), data.get("msg"))
+            return ""
+        user = data.get("data", {}).get("user", {}) or {}
+        return user.get("name", "") or ""
+    except Exception as e:  # noqa: BLE001
+        logger.warning("查询飞书用户姓名异常（降级显示匿名 ID）: %s", e)
+        return ""
+
+
+def _get_tenant_access_token() -> str:
+    """获取飞书 tenant_access_token（与 FeishuConnector 一致，listener 独立进程内联一份）。"""
+    try:
+        url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+        resp = httpx.post(url, json={
+            "app_id": settings.FEISHU_APP_ID,
+            "app_secret": settings.FEISHU_APP_SECRET,
+        }, timeout=5.0)
+        data = resp.json()
+        return data.get("tenant_access_token", "")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("获取飞书 tenant_access_token 失败: %s", e)
+        return ""
+
+
+def _save_message(platform_message_id: str, chat_id: str, sender_id: str, content: str, msg_type: str, sender_name: str = ""):
     db = SessionLocal()
     try:
         record = Message(
@@ -37,7 +78,7 @@ def _save_message(platform_message_id: str, chat_id: str, sender_id: str, conten
             platform_message_id=platform_message_id,
             platform_conversation_id=chat_id,
             sender_id=sender_id,
-            sender_name="",
+            sender_name=sender_name,
             type=msg_type if msg_type in ("text", "image", "file") else "text",
             content=content,
             direction="inbound",
@@ -93,7 +134,10 @@ def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
     else:
         content = f"[{message_type}]"
 
-    _save_message(message_id, chat_id, sender_id, content, message_type)
+    # 尝试拿发送者真实姓名（失败降级为匿名 ID，不阻塞消息入库）
+    sender_name = _fetch_feishu_username(sender_id)
+
+    _save_message(message_id, chat_id, sender_id, content, message_type, sender_name)
 
 
 def main():
