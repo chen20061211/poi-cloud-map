@@ -12,3 +12,7 @@ export function fetchMessages(params = {}) {
 export function replyMessage(messageId, content) {
   return http.post(`/messages/${messageId}/reply`, { content }).then((r) => r.data)
 }
+
+export function getHealth() {
+  return http.get('/health', { timeout: 5000 }).then((r) => r.data)
+}

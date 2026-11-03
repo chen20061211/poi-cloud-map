@@ -81,7 +81,9 @@ def list_messages(
                 "type": m.type,
                 "content": m.content,
                 "status": m.status,
-                "created_at": m.created_at.isoformat(),
+                # created_at 存储为 naive UTC，输出时显式声明 Z（ISO8601 UTC），
+                # 否则前端会按本地时区解释导致时间偏差
+                "created_at": m.created_at.isoformat() + "Z",
             }
             for m in items
         ],
