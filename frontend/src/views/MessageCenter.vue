@@ -4,7 +4,7 @@
     <div class="toolbar">
       <div class="live" :class="{ off: !healthy }">
         <span class="dot"></span>
-        {{ healthy ? '实时同步中' : '服务离线' }}
+        {{ healthy ? (realtimeOn ? '实时同步中' : '轮询同步中') : '服务离线' }}
         <span class="sep">·</span>
         <span class="updated">更新于 {{ lastUpdated }}</span>
       </div>
@@ -113,6 +113,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { fetchMessages, getHealth } from '../api/index.js'
+import { createRealtimeClient } from '../api/realtime.js'
 import LiveFlow from '../components/LiveFlow.vue'
 import MessageCard from '../components/MessageCard.vue'
 
@@ -123,9 +124,11 @@ const status = ref('')
 const healthy = ref(true)
 const lastUpdated = ref('—')
 const aiEnabled = ref(false)
+const realtimeOn = ref(false)
 
 let timer = null
 let toastTimer = null
+let realtime = null
 const toast = ref('')
 
 const total = computed(() => items.value.length)
@@ -195,7 +198,7 @@ async function onReplied() {
 
 onMounted(() => {
   load()
-  // 检查后端健康状态（含 AI 能力开关）+ 每 15 秒轮询新消息
+  // 检查后端健康状态（含 AI 能力开关）+ 轮询兜底
   getHealth()
     .then((h) => {
       healthy.value = true
@@ -203,11 +206,22 @@ onMounted(() => {
     })
     .catch(() => (healthy.value = false))
   timer = setInterval(load, 15000)
+
+  // WebSocket 实时推送：收到新消息事件立即刷新（轮询仅作兜底）
+  realtime = createRealtimeClient({
+    onEvent: (event) => {
+      if (event === 'new_message') load()
+    },
+    onStatus: (on) => {
+      realtimeOn.value = on
+    },
+  })
 })
 
 onUnmounted(() => {
   clearInterval(timer)
   clearTimeout(toastTimer)
+  realtime?.close()
 })
 </script>
 

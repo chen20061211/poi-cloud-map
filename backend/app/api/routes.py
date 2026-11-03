@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.connectors import get_connector
+from app.api.ws import manager
 from app.services import ai_reply, message_service
 
 router = APIRouter()
@@ -52,6 +53,7 @@ async def wechat_webhook(request: Request, db: Session = Depends(get_db)):
     xml_text = (await request.body()).decode("utf-8")
     msg = conn.parse_inbound({"xml": xml_text})
     message_service.receive_message(db, msg)
+    manager.broadcast("new_message", {"platform": msg.platform.value})
 
     # 被动回复：5 秒内回一句确认，让用户知道已收到
     reply_xml = conn.build_passive_reply(
@@ -114,3 +116,18 @@ async def suggest(message_id: int, db: Session = Depends(get_db)):
         return {"enabled": True, "suggestion": suggestion}
     except Exception as e:  # noqa: BLE001
         return {"enabled": True, "error": f"AI 建议生成失败：{e}"}
+
+
+# ============ 内部通知（供独立进程飞书 listener 触发实时推送）============
+@router.post("/internal/notify")
+async def internal_notify(body: dict):
+    """feishu-listener 独立进程入库后调用，触发前端 WebSocket 广播。
+
+    仅转发一个「有新消息」信号，不做敏感操作；key 校验防止公网被随意调用。
+    """
+    secret = body.get("key", "")
+    if secret != settings.SECRET_KEY:
+        return Response(status_code=403)
+    event = body.get("event", "new_message")
+    manager.broadcast(event, body.get("data", {}))
+    return {"ok": True}

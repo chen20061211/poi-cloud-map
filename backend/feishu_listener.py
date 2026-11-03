@@ -12,6 +12,7 @@ import json
 import logging
 import sys
 
+import httpx
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 
@@ -46,11 +47,29 @@ def _save_message(platform_message_id: str, chat_id: str, sender_id: str, conten
         db.add(record)
         db.commit()
         logger.info("飞书消息已入库: %s", platform_message_id)
+        _notify_backend_new_message()
     except Exception as e:  # noqa: BLE001
         db.rollback()
         logger.error("飞书消息入库失败: %s", e)
     finally:
         db.close()
+
+
+def _notify_backend_new_message():
+    """入库成功后通知 backend 广播 WebSocket（跨进程触发前端实时刷新）。
+
+    独立进程无法直接访问 backend 进程内的 WebSocket 连接池，
+    故通过 backend 的内部接口 /api/internal/notify 转发信号。
+    失败不影响消息入库（实时推送是增强能力，降级为前端轮询）。
+    """
+    try:
+        httpx.post(
+            "http://backend:8000/api/internal/notify",
+            json={"key": settings.SECRET_KEY, "event": "new_message", "data": {"platform": "feishu"}},
+            timeout=3.0,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("通知 backend 广播失败（降级为前端轮询）: %s", e)
 
 
 def _do_message_handler(data: P2ImMessageReceiveV1) -> None:
