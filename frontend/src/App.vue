@@ -54,9 +54,7 @@
       </header>
 
       <section class="content" :class="{ 'full-bleed': isFullBleed }">
-        <MessageCenter v-if="active === 'messages'" />
-        <Connectors v-else-if="active === 'connectors'" />
-        <MapView v-else-if="active === 'map'" />
+        <MapView v-if="active === 'map'" />
         <ListView v-else-if="active === 'list'" />
         <StatsView v-else-if="active === 'stats'" />
         <AdminView v-else-if="active === 'admin'" />
@@ -67,9 +65,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getHealth } from './api/index.js'
-import MessageCenter from './views/MessageCenter.vue'
-import Connectors from './views/Connectors.vue'
+import { fetchHotRegions } from './api/poi.js'
 import MapView from './views/MapView.vue'
 import ListView from './views/ListView.vue'
 import StatsView from './views/StatsView.vue'
@@ -106,12 +102,6 @@ const views = [
   },
 ]
 
-const platforms = [
-  { key: 'feishu', name: '飞书', color: '#3370ff', active: true },
-  { key: 'wechat', name: '微信', color: '#07c160', active: true },
-  { key: 'dingtalk', name: '钉钉', color: '#1677ff', active: false },
-]
-
 const dataSources = [
   { key: 'amap', name: '高德地图', color: '#3370ff', active: true },
   { key: 'correction', name: '用户纠错', color: '#07c160', active: true },
@@ -132,7 +122,7 @@ const today = new Date().toLocaleDateString('zh-CN', {
 
 onMounted(async () => {
   try {
-    await getHealth()
+    await fetchHotRegions()
     healthy.value = true
   } catch {
     healthy.value = false
