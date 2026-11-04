@@ -20,30 +20,40 @@
 
 ```
 ├── backend/
-│   └── app/
-│       ├── api/          # 路由（poi_routes 为赛题四核心）
-│       ├── services/     # crawler(抓取) / poi_service(查询) / feedback_service(闭环)
-│       ├── models/       # poi.py：银行/小区/版本/任务/纠错/查询日志
-│       └── core/         # 配置、数据库
+│   ├── app/
+│   │   ├── api/poi_routes.py    # POI API 路由（13个接口）
+│   │   ├── services/            # crawler(抓取) / poi_service(查询) / feedback_service(闭环)
+│   │   ├── models/poi.py        # 六张表模型
+│   │   └── core/                # 配置、数据库
+│   └── tests/                   # 单元测试（pytest）
 ├── frontend/
 │   └── src/
-│       ├── views/        # MapView / ListView / StatsView / AdminView
-│       ├── api/poi.js    # POI 接口封装
-│       └── utils/amap.js # 高德地图加载器
+│       ├── views/               # MapView / ListView / StatsView / AdminView
+│       ├── api/poi.js           # POI 接口封装
+│       └── utils/amap.js        # 高德地图加载器
+├── deploy.sh                    # 一键部署脚本
+├── clean.sh                     # 环境清理脚本
 ├── docker-compose.yml
-└── docs/                 # 设计文档
+└── docs/项目文档.md              # 六阶段完整文档
 ```
 
 ## 快速开始
 
 ### 1. 配置密钥
 
-- `backend/.env`：填入高德 Key（`AMAP_KEY`），可选 DeepSeek
+- `backend/.env`：填入高德 Key（`AMAP_KEY`）
 - `frontend/.env`：填入前端地图 Key（`VITE_AMAP_KEY`）
 
 高德 Key 申请：https://console.amap.com/ （创建应用 → 添加 Key，Web服务类型用于后端抓取，JS API 类型用于前端地图）
 
-### 2. 启动
+### 2. 一键部署
+
+```bash
+./deploy.sh          # 首次部署 / 更新部署
+./deploy.sh --clean  # 清理旧容器镜像后重新部署
+```
+
+或手动：
 
 ```bash
 docker compose up -d --build
@@ -57,11 +67,26 @@ docker compose up -d --build
 curl -X POST "http://localhost:8000/api/poi/crawl?category=bank"
 ```
 
+### 4. 运行测试
+
+```bash
+cd backend
+python -m pytest tests/ -v
+```
+
+### 5. 环境清理（赛题切换后重置）
+
+```bash
+./clean.sh           # 清理容器/镜像（保留数据）
+./clean.sh --with-db # 连旧数据库表一并清理（危险，需确认）
+```
+
 ## API 概览
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/poi/crawl` | 触发抓取 |
+| GET | `/api/poi/crawl/tasks` | 抓取任务列表 |
 | GET | `/api/poi/banks` | 银行列表（筛选/分页） |
 | GET | `/api/poi/communities` | 小区列表（价格/年代筛选） |
 | GET | `/api/poi/map` | 地图坐标点 |
@@ -69,10 +94,11 @@ curl -X POST "http://localhost:8000/api/poi/crawl?category=bank"
 | GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
 | GET | `/api/poi/stats/*` | 统计图表数据 |
 | POST | `/api/poi/corrections` | 提交纠错 |
+| GET | `/api/poi/corrections` | 纠错队列列表 |
 | POST | `/api/poi/corrections/{id}/review` | 审核纠错 |
 
 完整接口文档见 `http://localhost:8000/docs`（FastAPI 自动生成）。
 
-## 业务闭环说明
+## 项目文档
 
-详见 `docs/赛题四_设计文档.md`。
+详见 `docs/项目文档.md`（含需求分析 / 设计 / 实现 / 测试 / 部署 / 业务闭环六阶段）。
