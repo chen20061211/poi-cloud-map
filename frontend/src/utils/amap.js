@@ -14,6 +14,11 @@ export function loadAMap() {
       reject(new Error('未配置高德 Key（请在 .env 中设置 VITE_AMAP_KEY）'))
       return
     }
+    // 高德 Web端(JS API) Key 必须搭配安全密钥使用，否则会报 INVALID_USER_SCODE
+    const securityJsCode = import.meta.env.VITE_AMAP_SECURITY_CODE || ''
+    if (securityJsCode) {
+      window._AMapSecurityConfig = { securityJsCode }
+    }
     const script = document.createElement('script')
     script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch`
     script.async = true
