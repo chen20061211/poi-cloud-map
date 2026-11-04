@@ -34,6 +34,8 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
       LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      AMAP_KEY: ${AMAP_KEY:-}
+      AMAP_CITY: ${AMAP_CITY:-深圳}
     depends_on:
       db:
         condition: service_healthy

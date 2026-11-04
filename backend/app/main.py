@@ -1,10 +1,13 @@
 """FastAPI 应用入口。"""
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
+from app.api.poi_routes import router as poi_router
 from app.api.ws import router as ws_router
 from app.core.config import settings
 from app.core.database import Base, engine
@@ -15,7 +18,53 @@ logger = logging.getLogger("main")
 # 启动时自动建表（生产环境建议用 alembic 迁移）
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title=settings.APP_NAME, version="0.1.0")
+
+async def _scheduled_crawl_loop():
+    """定时自动抓取：按查询热点动态调整抓取频率（查询驱动的运营闭环）。
+
+    策略：每 6 小时跑一次默认抓取；若某区域查询热度高，则在下一轮优先抓取该区域。
+    """
+    from app.services import crawler
+    from app.services import feedback_service
+    from app.core.database import SessionLocal
+
+    await asyncio.sleep(30)  # 启动后稍等，避免与初始化抢占资源
+    while True:
+        try:
+            # 1. 统计查询热点，优先抓取热门区域
+            db = SessionLocal()
+            try:
+                hot = feedback_service.hot_query_regions(db, limit=3)
+            finally:
+                db.close()
+
+            if hot:
+                for region in hot:
+                    logger.info("定时抓取（热门区域 %s）", region["district"])
+                    crawler.run_crawl("bank", city=settings.AMAP_CITY,
+                                      district=region["district"], trigger_type="scheduled")
+                    crawler.run_crawl("community", city=settings.AMAP_CITY,
+                                      district=region["district"], trigger_type="scheduled")
+            else:
+                # 无热点时做一次常规增量更新
+                logger.info("定时抓取（常规增量）")
+                crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
+                crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("定时抓取异常: %s", e)
+
+        await asyncio.sleep(6 * 3600)  # 6 小时一轮
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(_scheduled_crawl_loop())
+    logger.info("定时抓取调度器已启动")
+    yield
+    task.cancel()
+
+
+app = FastAPI(title=settings.APP_NAME, version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,6 +75,7 @@ app.add_middleware(
 )
 
 app.include_router(router, prefix="/api")
+app.include_router(poi_router, prefix="/api")
 app.include_router(ws_router, prefix="/api")
 
 

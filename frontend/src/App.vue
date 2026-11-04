@@ -5,13 +5,13 @@
       <div class="brand">
         <div class="brand-logo">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.5-.7L3 21l1.9-4.2A8.4 8.4 0 1 1 21 11.5z" />
-            <path d="M8.5 10.5h7M8.5 13.5h4.5" />
+            <path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z" />
+            <path d="M9 3v15M15 6v15" />
           </svg>
         </div>
         <div class="brand-text">
-          <h1>MessageHub</h1>
-          <p>统一消息管理平台</p>
+          <h1>POI 云图</h1>
+          <p>银行·小区信息采集与查询</p>
         </div>
       </div>
 
@@ -26,11 +26,11 @@
       </nav>
 
       <div class="side-section">
-        <p class="side-title">平台接入状态</p>
-        <div v-for="p in platforms" :key="p.key" class="platform-row">
+        <p class="side-title">数据源状态</p>
+        <div v-for="p in dataSources" :key="p.key" class="platform-row">
           <span class="p-dot" :style="{ '--pc': p.color }"></span>
           <span class="p-name">{{ p.name }}</span>
-          <span class="p-state" :class="{ off: !p.active }">{{ p.active ? '已连接' : '待接入' }}</span>
+          <span class="p-state" :class="{ off: !p.active }">{{ p.active ? '已接入' : '待接入' }}</span>
         </div>
       </div>
 
@@ -53,9 +53,13 @@
         </div>
       </header>
 
-      <section class="content">
+      <section class="content" :class="{ 'full-bleed': isFullBleed }">
         <MessageCenter v-if="active === 'messages'" />
-        <Connectors v-else />
+        <Connectors v-else-if="active === 'connectors'" />
+        <MapView v-else-if="active === 'map'" />
+        <ListView v-else-if="active === 'list'" />
+        <StatsView v-else-if="active === 'stats'" />
+        <AdminView v-else-if="active === 'admin'" />
       </section>
     </main>
   </div>
@@ -66,23 +70,39 @@ import { computed, onMounted, ref } from 'vue'
 import { getHealth } from './api/index.js'
 import MessageCenter from './views/MessageCenter.vue'
 import Connectors from './views/Connectors.vue'
+import MapView from './views/MapView.vue'
+import ListView from './views/ListView.vue'
+import StatsView from './views/StatsView.vue'
+import AdminView from './views/AdminView.vue'
 import './styles/global.css'
 
-const active = ref('messages')
+const active = ref('map')
 const healthy = ref(true)
 
 const views = [
   {
-    key: 'messages',
-    name: '消息中心',
-    desc: '汇聚飞书 / 微信 / 钉钉全平台消息，统一处理与回复',
+    key: 'map',
+    name: '地图查询',
+    desc: '地图式查询：标注银行与小区，支持图层切换与关联查询',
+    icon: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
+  },
+  {
+    key: 'list',
+    name: '列表查询',
+    desc: '列表式查询：按区域、类型、价格筛选，支持排序分页',
     icon: 'M4 6h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-4 3v-3H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM8 10.5h8M8 14h5',
   },
   {
-    key: 'connectors',
-    name: '平台连接器',
-    desc: '各平台接入方式、能力与统一消息标准格式',
-    icon: 'M9 7V3M15 7V3M7 7h10a2 2 0 0 1 2 2v3a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V9a2 2 0 0 1 2-2zM12 16v3a2 2 0 1 0 4 0',
+    key: 'stats',
+    name: '统计图表',
+    desc: '银行密度、小区价格分布、查询热点等数据洞察',
+    icon: 'M5 20V10M12 20V4M19 20v-7',
+  },
+  {
+    key: 'admin',
+    name: '数据运营',
+    desc: '抓取触发、纠错审核、查询热点驱动的数据更新',
+    icon: 'M12 3l8 4.5-8 4.5-8-4.5zM4 12l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5',
   },
 ]
 
@@ -92,7 +112,16 @@ const platforms = [
   { key: 'dingtalk', name: '钉钉', color: '#1677ff', active: false },
 ]
 
+const dataSources = [
+  { key: 'amap', name: '高德地图', color: '#3370ff', active: true },
+  { key: 'correction', name: '用户纠错', color: '#07c160', active: true },
+  { key: 'estate', name: '房产网站', color: '#ff8800', active: false },
+]
+
 const current = computed(() => views.find((v) => v.key === active.value))
+
+// 地图视图需要占满内容区（无内边距）
+const isFullBleed = computed(() => active.value === 'map')
 
 const today = new Date().toLocaleDateString('zh-CN', {
   year: 'numeric',
@@ -328,6 +357,16 @@ onMounted(async () => {
   flex: 1;
   overflow-y: auto;
   padding: 0 28px 28px;
+}
+
+.content.full-bleed {
+  padding: 0 20px 20px;
+  overflow: hidden;
+  display: flex;
+}
+.content.full-bleed > * {
+  flex: 1;
+  min-width: 0;
 }
 
 @media (max-width: 768px) {

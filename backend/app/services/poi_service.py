@@ -1,0 +1,210 @@
+"""POI 多维度查询服务（赛题四）。
+
+提供：
+- 列表查询（筛选 / 排序 / 分页）
+- 地图查询（按城市/区县返回全部坐标点）
+- 组合关联查询（小区周边银行 / 银行服务范围内小区）
+- 统计图表数据（银行密度、小区价格分布）
+"""
+import math
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.models.poi import Bank, Community, QueryLog
+
+
+def _haversine(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
+    """计算两点球面距离（米）。"""
+    r = 6371000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _log_query(db: Session, query_type: str, keyword: str, city: str,
+               district: str, filters: dict, result_count: int):
+    """记录用户查询行为（用于优化抓取策略）。"""
+    try:
+        db.add(QueryLog(
+            query_type=query_type, keyword=keyword, city=city,
+            district=district, filters=filters, result_count=result_count,
+        ))
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+
+
+def list_banks(db: Session, city: str | None = None, district: str | None = None,
+               bank_type: str | None = None, keyword: str | None = None,
+               page: int = 1, page_size: int = 20, sort_by: str = "id",
+               order: str = "asc") -> dict:
+    """银行列表查询。"""
+    q = db.query(Bank).filter(Bank.is_active.is_(True))
+    if city:
+        q = q.filter(Bank.city == city)
+    if district:
+        q = q.filter(Bank.district == district)
+    if bank_type:
+        q = q.filter(Bank.bank_type.ilike(f"%{bank_type}%"))
+    if keyword:
+        q = q.filter(Bank.name.ilike(f"%{keyword}%"))
+
+    total = q.count()
+    sort_col = getattr(Bank, sort_by, Bank.id)
+    q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
+    items = q.offset((page - 1) * page_size).limit(page_size).all()
+
+    _log_query(db, "list", keyword or "", city or "", district or "",
+               {"bank_type": bank_type}, total)
+    return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+
+def list_communities(db: Session, city: str | None = None, district: str | None = None,
+                     price_min: float | None = None, price_max: float | None = None,
+                     year_min: int | None = None, year_max: int | None = None,
+                     keyword: str | None = None, page: int = 1, page_size: int = 20,
+                     sort_by: str = "id", order: str = "asc") -> dict:
+    """小区列表查询，支持价格范围、建成年代筛选。"""
+    q = db.query(Community).filter(Community.is_active.is_(True))
+    if city:
+        q = q.filter(Community.city == city)
+    if district:
+        q = q.filter(Community.district == district)
+    if price_min is not None:
+        q = q.filter(Community.avg_price >= price_min)
+    if price_max is not None:
+        q = q.filter(Community.avg_price <= price_max)
+    if year_min is not None:
+        q = q.filter(Community.built_year >= year_min)
+    if year_max is not None:
+        q = q.filter(Community.built_year <= year_max)
+    if keyword:
+        q = q.filter(Community.name.ilike(f"%{keyword}%"))
+
+    total = q.count()
+    sort_col = getattr(Community, sort_by, Community.id)
+    q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
+    items = q.offset((page - 1) * page_size).limit(page_size).all()
+
+    _log_query(db, "list", keyword or "", city or "", district or "",
+               {"price_min": price_min, "price_max": price_max}, total)
+    return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+
+def map_points(db: Session, city: str | None = None, district: str | None = None,
+               layers: list[str] | None = None) -> dict:
+    """地图查询：返回银行/小区的坐标点，供前端标注。"""
+    layers = layers or ["bank", "community"]
+    result = {"banks": [], "communities": []}
+    if "bank" in layers:
+        q = db.query(Bank).filter(Bank.is_active.is_(True))
+        if city:
+            q = q.filter(Bank.city == city)
+        if district:
+            q = q.filter(Bank.district == district)
+        result["banks"] = [
+            {"id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
+             "bank_type": b.bank_type, "address": b.address,
+             "district": b.district, "phone": b.phone}
+            for b in q.all()
+        ]
+    if "community" in layers:
+        q = db.query(Community).filter(Community.is_active.is_(True))
+        if city:
+            q = q.filter(Community.city == city)
+        if district:
+            q = q.filter(Community.district == district)
+        result["communities"] = [
+            {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
+             "avg_price": c.avg_price, "built_year": c.built_year,
+             "district": c.district, "address": c.address}
+            for c in q.all()
+        ]
+    return result
+
+
+def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -> dict:
+    """组合关联查询：某小区周边指定半径内的银行网点。"""
+    community = db.query(Community).filter(Community.id == community_id).first()
+    if not community:
+        return {"community": None, "banks": [], "count": 0}
+
+    banks = db.query(Bank).filter(Bank.is_active.is_(True)).all()
+    near = []
+    for b in banks:
+        d = _haversine(community.lng, community.lat, b.lng, b.lat)
+        if d <= radius_m:
+            near.append({**{
+                "id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
+                "bank_type": b.bank_type, "address": b.address,
+                "phone": b.phone, "service_type": b.service_type,
+            }, "distance": round(d)})
+    near.sort(key=lambda x: x["distance"])
+
+    _log_query(db, "nearby", community.name, community.city, community.district,
+               {"radius": radius_m}, len(near))
+    return {
+        "community": {"id": community.id, "name": community.name,
+                      "lng": community.lng, "lat": community.lat},
+        "banks": near,
+        "count": len(near),
+    }
+
+
+def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> dict:
+    """组合关联查询：某银行服务范围内的小区。"""
+    bank = db.query(Bank).filter(Bank.id == bank_id).first()
+    if not bank:
+        return {"bank": None, "communities": [], "count": 0}
+
+    communities = db.query(Community).filter(Community.is_active.is_(True)).all()
+    near = []
+    for c in communities:
+        d = _haversine(bank.lng, bank.lat, c.lng, c.lat)
+        if d <= radius_m:
+            near.append({**{
+                "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
+                "avg_price": c.avg_price, "built_year": c.built_year,
+                "address": c.address,
+            }, "distance": round(d)})
+    near.sort(key=lambda x: x["distance"])
+    return {
+        "bank": {"id": bank.id, "name": bank.name, "lng": bank.lng, "lat": bank.lat},
+        "communities": near,
+        "count": len(near),
+    }
+
+
+def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
+    """统计：各区县银行网点密度（数量）。"""
+    q = db.query(Bank.district, func.count(Bank.id)).filter(Bank.is_active.is_(True))
+    if city:
+        q = q.filter(Bank.city == city)
+    rows = q.group_by(Bank.district).all()
+    return [{"district": d or "未知", "count": c} for d, c in rows]
+
+
+def price_distribution(db: Session, city: str | None = None) -> list[dict]:
+    """统计：小区价格分布（按区间分组）。"""
+    q = db.query(Community.avg_price).filter(
+        Community.is_active.is_(True), Community.avg_price.isnot(None)
+    )
+    if city:
+        q = q.filter(Community.city == city)
+    prices = [p for (p,) in q.all() if p is not None]
+
+    buckets = [
+        ("<2万", 0, 20000), ("2-3万", 20000, 30000), ("3-5万", 30000, 50000),
+        ("5-8万", 50000, 80000), (">8万", 80000, None),
+    ]
+    result = []
+    for label, lo, hi in buckets:
+        if hi is None:
+            cnt = sum(1 for p in prices if p >= lo)
+        else:
+            cnt = sum(1 for p in prices if lo <= p < hi)
+        result.append({"range": label, "count": cnt})
+    return result

@@ -1,56 +1,78 @@
-# 统一消息管理平台（赛题 A）
+# POI 云图 —— 银行·小区信息采集与查询系统（赛题四）
 
-多平台连接器与统一消息管理系统 —— 对接飞书、微信（公众号测试号）、钉钉，实现消息的集中管理与发送。
+自动抓取银行、小区 POI 信息，提供地图式 + 列表式多维度查询，形成「数据抓取 → 清洗存储 → 查询展示 → 用户反馈 → 触发更新」的完整业务闭环。
+
+## 核心能力
+
+- **数据抓取**：高德地图「搜索 POI」API（合法、免费额度），支持定时 + 手动 + 反馈触发，增量更新与去重
+- **多维度查询**：地图式（图层切换/信息弹窗/关联查询）、列表式（筛选/排序/分页）、组合关联查询、统计图表
+- **业务闭环**：用户纠错/补充 → 审核 → 更新库 → 同步展示；查询热点驱动抓取频率调整
+- **合规**：官方 API 抓取，遵守限频，不爬房产网站（房产字段用模拟 + 用户纠错补齐）
 
 ## 技术栈
 
-- 后端：Python / FastAPI
-- 前端：Vue 3 + Vite
-- 数据库：PostgreSQL
+- 后端：Python / FastAPI + SQLAlchemy
+- 前端：Vue 3 + Vite + 高德地图 JS API
+- 数据库：PostgreSQL 15
 - 部署：Docker / Docker Compose
 
 ## 目录结构
 
 ```
-├── backend/            # FastAPI 后端
-│   ├── app/
-│   │   ├── api/        # 路由（webhook 回调 + 统一入口 API）
-│   │   ├── connectors/ # 平台连接器（飞书/微信/钉钉，消息格式统一转换）
-│   │   ├── core/       # 配置、数据库
-│   │   ├── models/     # 数据模型
-│   │   ├── schemas/    # 统一消息格式定义
-│   │   └── services/   # 业务逻辑（闭环处理）
-│   └── requirements.txt
-├── frontend/           # Vue 3 统一入口
-├── docker-compose.yml  # 部署编排（数据库 + 后端）
-└── docs/               # 设计文档
+├── backend/
+│   └── app/
+│       ├── api/          # 路由（poi_routes 为赛题四核心）
+│       ├── services/     # crawler(抓取) / poi_service(查询) / feedback_service(闭环)
+│       ├── models/       # poi.py：银行/小区/版本/任务/纠错/查询日志
+│       └── core/         # 配置、数据库
+├── frontend/
+│   └── src/
+│       ├── views/        # MapView / ListView / StatsView / AdminView
+│       ├── api/poi.js    # POI 接口封装
+│       └── utils/amap.js # 高德地图加载器
+├── docker-compose.yml
+└── docs/                 # 设计文档
 ```
 
 ## 快速开始
 
 ### 1. 配置密钥
 
-在项目根目录创建 `.env`（可复制 `backend/.env.example` 模板），填入飞书、微信测试号的 AppID/Secret 等。
+- `backend/.env`：填入高德 Key（`AMAP_KEY`），可选 DeepSeek
+- `frontend/.env`：填入前端地图 Key（`VITE_AMAP_KEY`）
 
-### 2. 启动数据库 + 后端
+高德 Key 申请：https://console.amap.com/ （创建应用 → 添加 Key，Web服务类型用于后端抓取，JS API 类型用于前端地图）
+
+### 2. 启动
 
 ```bash
 docker compose up -d --build
 ```
 
-### 3. 启动前端
+### 3. 首次抓取
+
+打开前端「数据运营」页 → 手动触发抓取（银行 / 小区），或调用：
 
 ```bash
-cd frontend
-npm install
-npm run dev
+curl -X POST "http://localhost:8000/api/poi/crawl?category=bank"
 ```
 
-访问 http://localhost:5173
+## API 概览
 
-## 回调地址
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/poi/crawl` | 触发抓取 |
+| GET | `/api/poi/banks` | 银行列表（筛选/分页） |
+| GET | `/api/poi/communities` | 小区列表（价格/年代筛选） |
+| GET | `/api/poi/map` | 地图坐标点 |
+| GET | `/api/poi/community/{id}/nearby-banks` | 小区周边银行 |
+| GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
+| GET | `/api/poi/stats/*` | 统计图表数据 |
+| POST | `/api/poi/corrections` | 提交纠错 |
+| POST | `/api/poi/corrections/{id}/review` | 审核纠错 |
 
-- 飞书：`http://<你的公网地址>/api/webhook/feishu`
-- 微信：`http://<你的公网地址>/api/webhook/wechat`
+完整接口文档见 `http://localhost:8000/docs`（FastAPI 自动生成）。
 
-> 本地开发需内网穿透（如 ngrok / frp）让平台回调可达。
+## 业务闭环说明
+
+详见 `docs/赛题四_设计文档.md`。

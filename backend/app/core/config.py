@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "https://api.deepseek.com/v1"
     LLM_MODEL: str = "deepseek-chat"
 
+    # 高德地图开放平台（赛题四 POI 抓取 + 地图展示）
+    AMAP_KEY: str = ""
+    AMAP_CITY: str = "深圳"  # 默认抓取城市，可扩展
+
     SECRET_KEY: str = "change-me-in-production"
 
 
