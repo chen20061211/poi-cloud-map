@@ -191,7 +191,8 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
         result["communities"] = [
             {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
              "avg_price": c.avg_price, "built_year": c.built_year,
-             "district": c.district, "address": c.address}
+             "district": c.district, "address": c.address,
+             "source": c.source}
             for c in q.all()
         ]
     return result
@@ -228,7 +229,8 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
         result["communities"] = [
             {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
              "avg_price": c.avg_price, "built_year": c.built_year,
-             "district": c.district, "address": c.address}
+             "district": c.district, "address": c.address,
+             "source": c.source}
             for c in q.all()
         ]
     result["count"] = len(result["banks"]) + len(result["communities"])

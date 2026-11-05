@@ -59,7 +59,10 @@
       </template>
       <template v-else>
         <h4>{{ popup.data.name }}</h4>
-        <p v-if="popup.data.avg_price">💰 均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡</p>
+        <p v-if="popup.data.avg_price">
+          💰 均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
+          <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
+        </p>
         <p v-if="popup.data.built_year">🏗️ {{ popup.data.built_year }}年建成</p>
         <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
         <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
@@ -574,6 +577,15 @@ function closeBox() {
   background: var(--brand-50);
   padding: 2px 8px;
   border-radius: 4px;
+}
+.info-popup .est {
+  font-size: 10.5px;
+  color: var(--t3);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+  margin-left: 2px;
+  cursor: help;
 }
 .close {
   position: absolute;

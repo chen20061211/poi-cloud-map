@@ -62,7 +62,15 @@
           <div class="card-head">
             <span class="c-name">{{ item.name }}</span>
             <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
-            <span v-else-if="type === 'community' && item.avg_price" class="c-price">{{ (item.avg_price / 10000).toFixed(1) }}万/㎡</span>
+            <span v-else-if="type === 'community' && item.avg_price" class="c-price">
+              {{ (item.avg_price / 10000).toFixed(1) }}万/㎡
+              <!-- 均价/年代/物业费为测算补全（高德不返回），打标避免被误当官方成交价 -->
+              <span
+                v-if="item.source === 'estimated'"
+                class="c-est"
+                title="按区县基准价与小区特征测算，非官方成交价；可通过「纠错 / 补充」更正"
+              >测算</span>
+            </span>
           </div>
           <p class="c-addr" v-if="item.address">📍 {{ item.address }}</p>
           <!-- 周边配套：由高德 place/around 按小区坐标 1km 内抓取 -->
@@ -309,6 +317,16 @@ async function submitFeedback() {
   border-radius: 4px;
 }
 .c-price { font-size: 13px; color: #f53f3f; font-weight: 600; }
+.c-est {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--t3);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+  margin-left: 4px;
+  cursor: help;
+}
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
 .c-fac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .c-fac .c-tag { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
