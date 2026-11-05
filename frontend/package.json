@@ -9,9 +9,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "vue": "^3.4.0",
     "axios": "^1.7.0",
-    "pinia": "^2.2.0"
+    "pinia": "^2.2.0",
+    "supercluster": "^9.1.0",
+    "vue": "^3.4.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.0",

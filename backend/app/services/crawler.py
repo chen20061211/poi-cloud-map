@@ -397,6 +397,9 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 task.version_id = version.id
                 task.finished_at = datetime.utcnow()
                 _db.commit()
+            # 抓取完成（无论成败）后失效地图缓存：新增/更新的点位要立即反映到地图
+            from app.services import map_cache
+            map_cache.invalidate_map_cache()
         except Exception as e:  # noqa: BLE001
             logger.exception("抓取任务 %s 失败", task_id)
             # 必须先 rollback：否则 Session 处于 PendingRollbackError，

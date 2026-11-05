@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -91,9 +92,43 @@ def _ensure_trgm_index():
         logger.warning("pg_trgm 不可用，搜索退化为 ILIKE：%s", exc)
 
 
+def _ensure_postgis():
+    """启用 PostGIS 并给 banks/communities 建空间列与 GiST 索引（幂等、可降级）。
+
+    用于「附近查询」：ST_DWithin + geography(Point,4326) + GiST 空间索引，
+    替代应用层逐条 Haversine 全表扫描，几十万点也能毫秒级返回且球面距离精确。
+    - CREATE EXTENSION IF NOT EXISTS postgis：扩展不存在时创建；
+    - 给两张表各加一个 geography 生成列（从已有 lng/lat 派生，无需回填数据），
+      再建 GiST 索引。生成列不占额外存储，但让空间查询能走索引。
+    - 任何一步失败（如 postgis 扩展不可用的精简镜像）都只是降级：poi_service
+      里检测到空间列不可用时会自动回退到 Python Haversine，接口永远可用。
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            for table in ("banks", "communities"):
+                conn.execute(text(
+                    f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS location '
+                    f'geography(Point,4326) GENERATED ALWAYS AS '
+                    f'(ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography) STORED'
+                ))
+                conn.execute(text(
+                    f'CREATE INDEX IF NOT EXISTS "ix_{table}_location_gist" '
+                    f'ON "{table}" USING gist (location)'
+                ))
+        import app.services.poi_service as poi_service
+        poi_service.POSTGIS_READY = True
+        logger.info("PostGIS 空间索引就绪")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("PostGIS 不可用，附近查询回退 Haversine：%s", exc)
+
+
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
-for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index):
+for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index,
+                   _ensure_postgis):
     try:
         _migration()
     except Exception as e:  # noqa: BLE001
@@ -178,6 +213,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+# gzip 响应压缩：/poi/map 全量点位（约 3900 点、1MB JSON）压缩后约 200KB，
+# 首屏加载提速数倍。>=1000 字节才压缩，小响应不浪费 CPU。
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.include_router(poi_router, prefix="/api")
 

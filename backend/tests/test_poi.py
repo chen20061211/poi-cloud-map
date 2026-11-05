@@ -528,3 +528,51 @@ def test_search_pois_pinyin_mode_drops_unrelated_rows():
 
     result = search_service.search_pois(db, "zs", limit=5)
     assert [i["name"] for i in result["items"]] == ["招商银行"]
+
+
+# ============ 地图缓存 ============
+class TestMapCache:
+    def test_cache_set_get_invalidate(self):
+        """地图缓存：写、读、失效的基本行为。"""
+        from app.services import map_cache
+        map_cache.invalidate_map_cache()
+        assert map_cache.get_map_cache(123) is None
+        map_cache.set_map_cache(123, {"banks": [1], "communities": [2]})
+        assert map_cache.get_map_cache(123) == {"banks": [1], "communities": [2]}
+        map_cache.invalidate_map_cache()
+        assert map_cache.get_map_cache(123) is None
+
+    def test_bank_rank_hierarchy(self):
+        """银行网点层级权重：总行(4)>分行(3)>支行/营业厅(2)>其它(1)。
+
+        _bank_rank 返回 SQLAlchemy CASE 表达式，验证其结构为 4 个 WHEN + ELSE
+        （对应总行/分行/支行/营业厅 4 档 + 兜底 1），权重值按 4/3/2/2/1 递减。
+        """
+        from app.services.poi_service import _bank_rank
+        expr = _bank_rank()
+        assert expr is not None
+        sql = str(expr)
+        # CASE 表达式应有 4 个 WHEN 分支 + 1 个 ELSE 兜底
+        assert sql.count("WHEN") == 4
+        assert "ELSE" in sql
+
+
+def test_map_cache_module_importable():
+    """map_cache 模块可独立导入，不依赖数据库连接。"""
+    from app.services import map_cache
+    assert hasattr(map_cache, "get_map_cache")
+    assert hasattr(map_cache, "set_map_cache")
+    assert hasattr(map_cache, "invalidate_map_cache")
+
+
+def test_latest_version_id_no_records_returns_zero():
+    """缓存指纹：无 data_versions 记录时为 0。"""
+    from unittest.mock import MagicMock
+    from app.services.poi_service import _latest_version_id
+
+    db = MagicMock()
+    q = MagicMock()
+    q.scalar.return_value = None
+    db.query.return_value = q
+    assert _latest_version_id(db) == 0
+

@@ -183,6 +183,10 @@ def run_estimation(db: Session) -> dict:
     db.add(version)
     db.commit()
 
+    # 房产字段已补齐：失效地图缓存，让均价/年代立即反映到地图弹窗
+    from app.services import map_cache
+    map_cache.invalidate_map_cache()
+
     return {
         "filled": updated,
         "total": total,

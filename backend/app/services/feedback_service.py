@@ -111,6 +111,10 @@ def review_correction(db: Session, correction_id: int, approve: bool,
     db.add(version)
     db.commit()
 
+    # 审核通过已回写主表：失效地图缓存，让纠错结果立即反映到地图
+    from app.services import map_cache
+    map_cache.invalidate_map_cache()
+
     # 「新增银行」类反馈：审核通过后触发区域重新抓取，体现闭环
     if c.target_type in FEEDBACK_ONLY_TYPES and c.new_value:
         try:

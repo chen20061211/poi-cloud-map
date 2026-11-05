@@ -73,13 +73,16 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { fetchHealth } from './api/poi.js'
 import MapView from './views/MapView.vue'
-import ListView from './views/ListView.vue'
-import StatsView from './views/StatsView.vue'
-import AdminView from './views/AdminView.vue'
 import './styles/global.css'
+
+// 非首屏视图按需懒加载：列表 / 统计 / 运营只在用户切到对应 tab 时才下载对应 chunk，
+// 避免把三个视图的代码打进首屏 bundle，减小首屏 JS 体积、加快首屏渲染。
+const ListView = defineAsyncComponent(() => import('./views/ListView.vue'))
+const StatsView = defineAsyncComponent(() => import('./views/StatsView.vue'))
+const AdminView = defineAsyncComponent(() => import('./views/AdminView.vue'))
 
 const active = ref('map')
 const healthy = ref(true)

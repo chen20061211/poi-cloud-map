@@ -3,7 +3,9 @@
 # 所有可选变量均有安全默认值，纯净服务器只需三个高德 Key 即可零依赖启动。
 services:
   db:
-    image: postgres:15
+    # 用 PostGIS 官方镜像（自带空间扩展），支撑「附近银行/小区」的空间索引查询，
+    # 以 ST_DWithin + GiST 替代应用层 Haversine 全表扫描。
+    image: postgis/postgis:15
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}

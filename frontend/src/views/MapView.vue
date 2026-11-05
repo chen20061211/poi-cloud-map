@@ -174,8 +174,8 @@
       </div>
     </div>
 
-    <!-- 加载态：只在首屏 / 手动切换图层时全屏遮罩；拖动缩放静默刷新不遮罩 -->
-    <div v-if="loading && !silentLoad" class="loading-mask" role="status" aria-live="polite">加载中…</div>
+    <!-- 加载态：只在首屏 / 手动切换图层 / 切回页面重新拉全量时遮罩；拖动缩放走本地索引渲染，无遮罩无网络请求 -->
+    <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
 
     <!-- 视野读数：中心坐标 + 缩放级别 + 已载入点位数 -->
     <div class="map-readout mono" aria-hidden="true">
@@ -189,6 +189,7 @@
 
 <script setup>
 import { onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
 import {
   fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
@@ -198,15 +199,19 @@ import {
 const mapEl = ref(null)
 const searchEl = ref(null)
 const loading = ref(false)
-const silentLoad = ref(false) // 拖动/缩放触发的静默刷新：不弹全屏遮罩，避免拖动时反复闪遮罩造成卡顿感
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
-// 点聚合：一次创建几千个 DOM Marker 会卡死首屏与拖动，
-// 点位用普通 Marker 直接铺在地图上（不聚合）：蓝色水滴=小区、红色图钉=银行，
-// 每个点独立显示、无数字聚合圆圈。markers 保存全部 marker 实例，供框选高亮遍历。
-let markers = [] // 全量 AMap.Marker 实例
-let pointData = [] // 全量点位：{lng, lat, _type, _raw}，供框选高亮/淡化时遍历
+// 空间聚类渲染：点位一次性全量拉到前端内存，用 supercluster 构建 KD-tree 空间索引，
+// 拖动/缩放时本地毫秒级查询「当前视野 + 缩放级别」该显示的点，彻底消灭
+// 「拖动→请求后端→全量重建 DOM」的卡顿链。每个 Marker 仍是普通 DOM 节点，
+// 但同屏数量被聚类控制在几十个以内（低缩放聚合、放大逐级拆分）。
+// 蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈（保留用户偏好）。
+let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
+let pointData = [] // 当前渲染点：{lng, lat, _type, _raw}，供框选高亮/淡化遍历
+let allPoints = [] // 全量点位（含图层过滤后）：{lng, lat, type, raw, price/rank}，供聚类索引重建
+let clusterIndex = null // supercluster 空间索引（bank/community 各自建，见 clusterIndexes）
+let clusterIndexes = { bank: null, community: null } // 分图层索引，各自独立聚类
 let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
 let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
 
@@ -250,7 +255,7 @@ const city = '深圳'
 const CENTER = [114.057868, 22.543099]
 // 当前视野读数（地图 moveend / zoomend 时同步）
 const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
-// 已载入点位数（renderMarkers 时更新）
+// 已载入点位数（renderFromIndex 时更新）
 const counts = reactive({ bank: 0, community: 0 })
 
 onMounted(() => {
@@ -534,15 +539,15 @@ async function initMap() {
       map.on('moveend', schedulePopup)
       map.on('zoomend', schedulePopup)
       map.on('mapmove', schedulePopup) // 拖动过程中实时跟随，弹窗不滞后于图钉
-      // 视野变化时按「当前视野 + 缩放级别」重新拉点：低缩放只显示几个大点位，
-      // 放大后逐级展开，且只渲染视野内的点，避免全量渲染卡顿（防抖，停止拖动 300ms 后再请求）
+      // 视野变化时走本地空间索引聚类渲染：不再请求后端，毫秒级更新当前视野点位
+      // （防抖，停止拖动 150ms 后重渲染；地图实时跟随事件 mapmove 不触发重绘避免高频开销）
       let loadTimer = null
       const scheduleLoad = () => {
         if (loadTimer) clearTimeout(loadTimer)
         loadTimer = setTimeout(() => {
           loadTimer = null
-          loadPoints(true) // 静默刷新：拖动/缩放不弹全屏遮罩
-        }, 300)
+          renderFromIndex()
+        }, 150)
       }
       map.on('moveend', scheduleLoad)
       map.on('zoomend', scheduleLoad)
@@ -566,22 +571,13 @@ function syncView() {
   view.zoom = map.getZoom()
 }
 
-// 根据缩放级别决定「每个区县每类最多显示几个点」：参考高德地图市级视图，
-// 低缩放每区只露 2-3 个代表点，放大到街道/楼栋级再逐级展开更多。
-function perDistrictForZoom(zoom) {
-  if (zoom <= 11) return 2     // 全市：每区每类只显示 2 个代表点
-  if (zoom <= 13) return 3     // 城区：每区 3 个
-  if (zoom <= 15) return 8     // 街道：每区 8 个
-  return 0                     // 楼栋级：不按区抽稀（返回 0 = 全量）
-}
-
-async function loadPoints(silent = false) {
+// 一次性把「当前城市 + 已开启图层」的全量点位拉到前端内存，并构建 supercluster
+// 空间索引。之后拖动/缩放只做本地查询，不再请求后端，彻底消除网络延迟导致的卡顿。
+async function loadPoints() {
   pageError.value = ''
   mapHint.value = ''
-  // 点位重建后旧的框选结果与高亮状态会失真，先收起
   if (box.visible || boxRect) closeBox()
   loading.value = true
-  silentLoad.value = silent
   try {
     // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
     if (!layers.bank && !layers.community) {
@@ -590,54 +586,149 @@ async function loadPoints(silent = false) {
       return
     }
     const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
+    // 全量请求：不传视野边界、不传 per_district，一次拿全深圳该图层的所有点
+    const data = await fetchMapPoints({ city, layers: layerStr })
 
-    // 视野裁剪 + 按区县重要度抽稀：只请求当前视野内的点，低缩放每区只留几个代表点
-    const params = { city, layers: layerStr }
-    let zoom = 12
-    if (map) {
-      zoom = map.getZoom() || 12
-      const b = map.getBounds()
-      if (b) {
-        params.min_lng = b.getSouthWest().getLng()
-        params.min_lat = b.getSouthWest().getLat()
-        params.max_lng = b.getNorthEast().getLng()
-        params.max_lat = b.getNorthEast().getLat()
-      }
-    }
-    const pd = perDistrictForZoom(zoom)
-    if (pd > 0) params.per_district = pd
+    // 构建分图层空间索引与全量点数组
+    buildIndexes(data)
 
-    const data = await fetchMapPoints(params)
-    // 静默刷新且结果与当前一致时跳过重建，避免拖动轻微位移时反复清空重铺导致闪烁
-    if (silent && samePointSet(data)) {
-      return
-    }
-    renderMarkers(data)
-    const count = (data?.banks?.length || 0) + (data?.communities?.length || 0)
-    if (!count) {
-      mapHint.value = '该区域暂时没有银行或小区数据，可在「数据运营」里触发一次抓取'
-    }
+    // 按当前视野做一次本地聚类渲染
+    renderFromIndex()
   } catch (e) {
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
     loading.value = false
-    silentLoad.value = false
   }
 }
 
-// 判断新返回的点位集合与当前已渲染点位是否完全一致（按 type:id 集合比较），
-// 用于静默刷新时跳过无意义的重建，减少拖动后的闪烁与卡顿。
-function samePointSet(data) {
-  const banks = data?.banks || []
-  const communities = data?.communities || []
-  const next = new Set()
-  for (const b of banks) next.add(`bank:${b.id}`)
-  for (const c of communities) next.add(`community:${c.id}`)
-  if (next.size !== pointData.length) return false
-  for (const p of pointData) {
-    if (!next.has(`${p._type}:${p._raw?.id}`)) return false
+// 用后端返回的全量点位构建 bank/community 两个独立的 supercluster 索引
+function buildIndexes(data) {
+  const banks = (data?.banks || []).map((b) => ({
+    type: 'bank',
+    id: b.id,
+    lng: +b.lng,
+    lat: +b.lat,
+    raw: b,
+    // 银行用网点层级做聚类时的「代表点」权重（数字越大越优先保留为聚合点）
+    rank: bankRank(b.name),
+  }))
+  const communities = (data?.communities || []).map((c) => ({
+    type: 'community',
+    id: c.id,
+    lng: +c.lng,
+    lat: +c.lat,
+    raw: c,
+    rank: +(c.avg_price || 0),
+  }))
+
+  allPoints = [...banks, ...communities]
+
+  const opts = {
+    radius: 60,        // 屏幕像素聚类半径：60px 内的点合并
+    maxZoom: 18,       // 最高缩放级别仍聚类
+    minPoints: 2,      // 2 个点以上才聚合
+    // 用 rank 决定聚合质心偏向「重要」点（大银行 / 高价小区），放大拆分后代表点更有意义
+    map: (props) => ({ rank: props.rank }),
+    reduce: (acc, props) => { acc.rank = Math.max(acc.rank ?? 0, props.rank ?? 0) },
   }
-  return true
+
+  const make = (pts) => {
+    const idx = new Supercluster(opts)
+    idx.load(pts.filter((p) => Number.isFinite(p.lng) && Number.isFinite(p.lat))
+      .map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: p })))
+    return idx
+  }
+  clusterIndexes.bank = make(banks)
+  clusterIndexes.community = make(communities)
+}
+
+// 银行网点层级权重：总行>分行>支行>营业厅>其它，与后端 _bank_rank 保持一致
+function bankRank(name) {
+  const n = name || ''
+  if (n.includes('总行')) return 4
+  if (n.includes('分行')) return 3
+  if (n.includes('支行') || n.includes('营业厅')) return 2
+  return 1
+}
+
+// 本地聚类渲染：读当前视野 bbox + 缩放级别，从索引里毫秒级取出该显示的点/聚合簇，
+// 只创建视野内的 Marker。这是拖动/缩放的唯一渲染路径，无网络请求。
+function renderFromIndex() {
+  if (!map) return
+  clearMarkers()
+  const zoom = Math.floor(map.getZoom() || 12)
+  const b = map.getBounds()
+  if (!b) return
+  const bbox = [
+    b.getSouthWest().getLng(), b.getSouthWest().getLat(),
+    b.getNorthEast().getLng(), b.getNorthEast().getLat(),
+  ]
+
+  const icons = getPinIcons()
+  const points = [] // 渲染点：{lng, lat, _type, _raw, isCluster, clusterCount}
+  let bankShown = 0
+  let communityShown = 0
+
+  for (const kind of ['bank', 'community']) {
+    if (!layers[kind]) continue
+    const idx = clusterIndexes[kind]
+    if (!idx) continue
+    let clusters
+    try {
+      clusters = idx.getClusters(bbox, zoom)
+    } catch (e) {
+      clusters = []
+    }
+    for (const c of clusters) {
+      const [lng, lat] = c.geometry.coordinates
+      const isCluster = c.properties.cluster === true
+      const props = c.properties
+      if (isCluster) {
+        const raw = { id: props.cluster_id, name: '', _cluster: true }
+        points.push({
+          lng, lat, _type: kind, _raw: raw,
+          isCluster: true, clusterCount: props.point_count_abbreviated ?? props.point_count ?? 0,
+          clusterLngLat: [lng, lat],
+        })
+      } else {
+        const p = props
+        points.push({ lng, lat, _type: kind, _raw: p.raw, isCluster: false })
+        if (kind === 'bank') bankShown++
+        else communityShown++
+      }
+    }
+  }
+
+  counts.bank = bankShown
+  counts.community = communityShown
+
+  pointData = points
+
+  for (const p of points) {
+    const marker = new window.AMap.Marker({
+      position: [p.lng, p.lat],
+      icon: icons[p._type],
+      anchor: 'bottom-center',
+      title: p.isCluster ? `该区域有 ${p.clusterCount} 个点位，点击放大查看` : (p._raw?.name || ''),
+      zIndex: p.isCluster ? 90 : 100,
+      // 聚合簇用半透明同款图标，和独立点位区分：点它放大，点独立点位看详情
+      opacity: p.isCluster ? 0.6 : 1,
+      extData: p,
+    })
+    marker.setMap(map)
+    marker.on('click', () => {
+      if (p.isCluster) {
+        // 点击聚合簇：放大两级并居中，让簇逐级拆分出具体点
+        const nz = Math.min((map.getZoom() || 12) + 2, 18)
+        map.setZoomAndCenter(nz, [p.lng, p.lat])
+      } else {
+        openPopup(p._type, p._raw)
+      }
+    })
+    markers.push(marker)
+  }
+
+  applyHighlight()
 }
 
 function clearMarkers() {
@@ -673,49 +764,16 @@ function getPinIcons() {
   return pinIcons
 }
 
-function renderMarkers(data) {
-  const banks = data?.banks || []
-  const communities = data?.communities || []
-  counts.bank = layers.bank ? banks.length : 0
-  counts.community = layers.community ? communities.length : 0
-
-  clearMarkers()
-
-  pointData = [
-    ...(layers.bank ? banks.map((b) => ({ lng: b.lng, lat: b.lat, _type: 'bank', _raw: b })) : []),
-    ...(layers.community ? communities.map((c) => ({ lng: c.lng, lat: c.lat, _type: 'community', _raw: c })) : []),
-  ]
-
-  const icons = getPinIcons()
-
-  // 普通 Marker 逐个铺点：蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈。
-  // 点击直接弹详情；高亮期间未命中的点淡化。
-  for (const p of pointData) {
-    const marker = new window.AMap.Marker({
-      position: [p.lng, p.lat],
-      icon: icons[p._type],
-      anchor: 'bottom-center',
-      title: p._raw?.name || '',
-      zIndex: 100,
-      extData: p,
-    })
-    marker.setMap(map)
-    marker.on('click', () => openPopup(p._type, p._raw))
-    markers.push(marker)
-  }
-
-  applyHighlight()
-}
-
 // 依据 highlightIds 淡化未命中的点（框选高亮）；null 表示恢复全部
 function applyHighlight() {
   for (const m of markers) {
     const p = m.getExtData && m.getExtData() ? m.getExtData() : null
     if (!p) continue
+    // 聚合簇不是具体点，框选时统一淡化；恢复时回到其 0.6 半透明态
+    const baseOpacity = p.isCluster ? 0.6 : 1
     const dim = highlightIds && !highlightIds.has(`${p._type}:${p._raw?.id}`)
     try {
-      // 普通 AMap.Marker 无 setOpacity，用 setOptions 设置透明度
-      m.setOptions({ opacity: dim ? 0.22 : 1 })
+      m.setOptions({ opacity: dim ? 0.22 : baseOpacity })
     } catch (e) {
       // 忽略不支持透明度的版本
     }

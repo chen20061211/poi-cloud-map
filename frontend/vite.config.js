@@ -3,6 +3,18 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    // 代码分包：把三方库拆成独立 vendor chunk，业务代码与库代码分离。
+    // 库版本几乎不变，可被浏览器长期缓存；业务代码更新时无需重新下载库。
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vue: ['vue'],
+          vendor: ['axios', 'supercluster'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

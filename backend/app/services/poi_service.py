@@ -9,10 +9,15 @@
 import math
 from datetime import timezone
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community, DataVersion, QueryLog
+
+# PostGIS 空间索引是否就绪：由 main._ensure_postgis() 启动时设置。
+# True 时附近查询走 ST_DWithin + GiST 索引（毫秒级、球面距离精确）；
+# False（扩展不可用的精简镜像）时自动回退到 Python Haversine，接口永远可用。
+POSTGIS_READY = False
 
 # 排序字段白名单：避免 getattr() 取到 metadata / __table__ 等非列属性导致 500，
 # 同时把可按业务字段排序的能力明确写进接口契约。
@@ -231,10 +236,23 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
     - 传 limit 时作为每类返回条数的硬上限兜底。
     重要度：小区按均价降序（价格高=大/高端小区优先），银行按网点层级
     （总行>分行>支行>ATM）优先。未传任何裁剪参数时保持原有全量返回行为。
+
+    缓存策略：全量模式（无视野裁剪/抽稀）命中进程内缓存，指纹为 data_versions
+    最新 id —— 抓取/审核/预估都会写该表，变更即失效；命中后跳过查询与序列化，
+    3900+ 点的全量响应由「首次查库 + 序列化」降为「内存直接返回」。
     """
     layers = layers or ["bank", "community"]
     has_bounds = all(v is not None for v in (min_lng, min_lat, max_lng, max_lat))
     result = {"banks": [], "communities": []}
+
+    # 仅对「全量、无裁剪」的最常见调用做缓存（视野裁剪/抽稀结果随参数变化，不适合缓存）
+    is_full = not has_bounds and not limit and not per_district and not district
+    if is_full:
+        from app.services import map_cache
+        fingerprint = _latest_version_id(db)
+        cached = map_cache.get_map_cache(fingerprint)
+        if cached is not None:
+            return cached
 
     if "bank" in layers:
         q = db.query(Bank).filter(Bank.is_active.is_(True))
@@ -274,7 +292,17 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
             rows = rows[:limit]
         result["communities"] = [_map_community(c) for c in rows]
 
+    if is_full:
+        from app.services import map_cache
+        map_cache.set_map_cache(_latest_version_id(db), result)
+
     return result
+
+
+def _latest_version_id(db: Session) -> int:
+    """取 data_versions 最新 id 作缓存指纹：无版本记录时为 0。"""
+    latest = db.query(func.max(DataVersion.id)).scalar()
+    return int(latest) if latest is not None else 0
 
 
 def _top_per_district(rows: list, n: int, key) -> list:
@@ -345,22 +373,42 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
 
 
 def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -> dict:
-    """组合关联查询：某小区周边指定半径内的银行网点。"""
+    """组合关联查询：某小区周边指定半径内的银行网点。
+
+    PostGIS 就绪时用 ST_DWithin + geography GiST 索引做空间查询（球面距离精确、
+    几十万点毫秒级）；否则回退到 Python Haversine 全表扫描（功能等价，仅慢）。
+    """
     community = db.query(Community).filter(Community.id == community_id).first()
     if not community:
         return {"community": None, "banks": [], "count": 0}
 
-    banks = db.query(Bank).filter(Bank.is_active.is_(True)).all()
-    near = []
-    for b in banks:
-        d = _haversine(community.lng, community.lat, b.lng, b.lat)
-        if d <= radius_m:
-            near.append({**{
-                "id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
-                "bank_type": b.bank_type, "address": b.address,
-                "phone": b.phone, "service_type": b.service_type,
-            }, "distance": round(d)})
-    near.sort(key=lambda x: x["distance"])
+    if POSTGIS_READY:
+        rows = db.execute(text(
+            "SELECT id, name, lng, lat, bank_type, address, phone, service_type, "
+            "       ST_Distance(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography) AS dist "
+            "FROM banks "
+            "WHERE is_active IS TRUE AND "
+            "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
+            "ORDER BY dist"
+        ), {"lng": community.lng, "lat": community.lat, "radius": radius_m}).fetchall()
+        near = [{
+            "id": r.id, "name": r.name, "lng": r.lng, "lat": r.lat,
+            "bank_type": r.bank_type, "address": r.address,
+            "phone": r.phone, "service_type": r.service_type,
+            "distance": round(r.dist),
+        } for r in rows]
+    else:
+        banks = db.query(Bank).filter(Bank.is_active.is_(True)).all()
+        near = []
+        for b in banks:
+            d = _haversine(community.lng, community.lat, b.lng, b.lat)
+            if d <= radius_m:
+                near.append({**{
+                    "id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
+                    "bank_type": b.bank_type, "address": b.address,
+                    "phone": b.phone, "service_type": b.service_type,
+                }, "distance": round(d)})
+        near.sort(key=lambda x: x["distance"])
 
     _log_query(db, "nearby", community.name, community.city, community.district,
                {"radius": radius_m}, len(near))
@@ -373,22 +421,37 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
 
 
 def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> dict:
-    """组合关联查询：某银行服务范围内的小区。"""
+    """组合关联查询：某银行服务范围内的小区（实现同 banks_near_community）。"""
     bank = db.query(Bank).filter(Bank.id == bank_id).first()
     if not bank:
         return {"bank": None, "communities": [], "count": 0}
 
-    communities = db.query(Community).filter(Community.is_active.is_(True)).all()
-    near = []
-    for c in communities:
-        d = _haversine(bank.lng, bank.lat, c.lng, c.lat)
-        if d <= radius_m:
-            near.append({**{
-                "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
-                "avg_price": c.avg_price, "built_year": c.built_year,
-                "address": c.address,
-            }, "distance": round(d)})
-    near.sort(key=lambda x: x["distance"])
+    if POSTGIS_READY:
+        rows = db.execute(text(
+            "SELECT id, name, lng, lat, avg_price, built_year, address, "
+            "       ST_Distance(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography) AS dist "
+            "FROM communities "
+            "WHERE is_active IS TRUE AND "
+            "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
+            "ORDER BY dist"
+        ), {"lng": bank.lng, "lat": bank.lat, "radius": radius_m}).fetchall()
+        near = [{
+            "id": r.id, "name": r.name, "lng": r.lng, "lat": r.lat,
+            "avg_price": r.avg_price, "built_year": r.built_year,
+            "address": r.address, "distance": round(r.dist),
+        } for r in rows]
+    else:
+        communities = db.query(Community).filter(Community.is_active.is_(True)).all()
+        near = []
+        for c in communities:
+            d = _haversine(bank.lng, bank.lat, c.lng, c.lat)
+            if d <= radius_m:
+                near.append({**{
+                    "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
+                    "avg_price": c.avg_price, "built_year": c.built_year,
+                    "address": c.address,
+                }, "distance": round(d)})
+        near.sort(key=lambda x: x["distance"])
     return {
         "bank": {"id": bank.id, "name": bank.name, "lng": bank.lng, "lat": bank.lat},
         "communities": near,

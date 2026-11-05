@@ -20,10 +20,9 @@ export function loadAMap() {
       window._AMapSecurityConfig = { securityJsCode }
     }
     const script = document.createElement('script')
-    // Geolocation：定位到用户当前位置（浏览器定位 + 高德网络定位）
-    // CitySearch：IP 城市级定位，作为精确定位不可用时的兜底
-    // MarkerCluster：点聚合，几千个 POI 直接铺 DOM Marker 会卡死首屏
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch,AMap.MouseTool,AMap.Geolocation,AMap.CitySearch,AMap.MarkerCluster`
+    // MouseTool：框选查询；Geolocation：浏览器定位；CitySearch：IP 城市兜底定位。
+    // 注意：MarkerCluster 已弃用（前端改用 supercluster 空间聚类），DistrictSearch 未使用，均不再加载。
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.MouseTool,AMap.Geolocation,AMap.CitySearch`
     script.async = true
     script.onload = () => {
       if (window.AMap) {
