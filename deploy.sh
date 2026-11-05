@@ -3,12 +3,16 @@
 # POI 云图 —— 一键部署脚本
 # 赛题四：银行/小区信息采集与查询系统
 #
-# 用法：
-#   ./deploy.sh          # 首次部署 / 更新部署
-#   ./deploy.sh --clean  # 清理后重新部署（删除旧容器/镜像）
+# 【服务器部署推荐用法】带上三个 Key，脚本自动写入各 .env，无需手动编辑：
+#   AMAP_KEY=xxx VITE_AMAP_KEY=yyy VITE_AMAP_SECURITY_CODE=zzz ./deploy.sh --clean
 #
-# 前置：已安装 Docker + Docker Compose
-# 配置：backend/.env 填入 AMAP_KEY，frontend/.env 填入 VITE_AMAP_KEY
+# 【已手动配好 .env 时】
+#   ./deploy.sh           # 首次部署 / 更新部署
+#   ./deploy.sh --clean   # 清理旧容器与镜像后重新部署
+#
+# 前提：Docker + Docker Compose v2；国内服务器需先配置镜像加速器
+# 说明：docker compose 的 ${AMAP_KEY} 读【根目录 .env】，不是 backend/.env
+#       Vite 在 build 时读【frontend/.env】，两者都必须存在且非空
 # ============================================================
 set -e
 
@@ -18,67 +22,103 @@ echo "=============================================="
 echo " POI 云图 · 部署脚本"
 echo "=============================================="
 
+# 将 KEY=VALUE 写入指定文件（已存在则替换，否则追加）
+set_kv() {
+  local file="$1" key="$2" val="$3"
+  [ -f "$file" ] || : > "$file"
+  if grep -qE "^${key}=" "$file"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+  else
+    printf '%s=%s\n' "$key" "$val" >> "$file"
+  fi
+}
+
 # ---- 1. 检查 Docker ----
 if ! command -v docker >/dev/null 2>&1; then
-  echo "❌ 未检测到 Docker，请先安装 Docker"
-  exit 1
+  echo "❌ 未检测到 Docker，请先安装 Docker"; exit 1
 fi
 if ! docker compose version >/dev/null 2>&1; then
-  echo "❌ 未检测到 Docker Compose v2，请先安装"
-  exit 1
+  echo "❌ 未检测到 Docker Compose v2，请先安装"; exit 1
 fi
 echo "✅ Docker 环境就绪"
 
-# ---- 2. 检查配置文件 ----
-if [ ! -f backend/.env ]; then
-  echo "⚠️  未找到 backend/.env，从模板创建"
-  cp backend/.env.example backend/.env
+# ---- 2. 拉取最新代码 ----
+echo "📥 拉取最新代码..."
+git pull 2>/dev/null || echo "  (非 git 环境，跳过 pull)"
+
+# ---- 3. 初始化配置文件（.env 均被 gitignore，服务器上需生成）----
+[ -f .env ]            || cp .env.example .env
+[ -f backend/.env ]    || cp backend/.env.example backend/.env
+[ -f frontend/.env ]   || cp frontend/.env.example frontend/.env
+
+# 若通过环境变量传入 Key，则写回各配置文件
+if [ -n "$AMAP_KEY" ]; then
+  set_kv .env         AMAP_KEY "$AMAP_KEY"
+  set_kv backend/.env AMAP_KEY "$AMAP_KEY"
+  echo "✅ 已写入后端高德 Key（根目录 .env + backend/.env）"
 fi
-if [ ! -f frontend/.env ]; then
-  echo "⚠️  未找到 frontend/.env，从模板创建"
-  cp frontend/.env.example frontend/.env
+if [ -n "$VITE_AMAP_KEY" ]; then
+  set_kv frontend/.env VITE_AMAP_KEY "$VITE_AMAP_KEY"
+  echo "✅ 已写入前端地图 Key"
+fi
+if [ -n "$VITE_AMAP_SECURITY_CODE" ]; then
+  set_kv frontend/.env VITE_AMAP_SECURITY_CODE "$VITE_AMAP_SECURITY_CODE"
+  echo "✅ 已写入前端安全密钥"
+fi
+if [ -n "$AMAP_CITY" ]; then
+  set_kv .env         AMAP_CITY "$AMAP_CITY"
+  set_kv backend/.env AMAP_CITY "$AMAP_CITY"
 fi
 
-# 检查高德 Key（前端地图需要，后端抓取需要）
-AMAP_KEY=$(grep -E '^AMAP_KEY=' backend/.env | cut -d'=' -f2-)
-VITE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | cut -d'=' -f2-)
-if [ -z "$AMAP_KEY" ]; then
-  echo "⚠️  警告：backend/.env 中 AMAP_KEY 为空，后端抓取将无法工作"
+# ---- 4. 校验实际生效的配置（读真正会被使用的文件）----
+ROOT_KEY=$(grep -E '^AMAP_KEY=' .env | head -1 | cut -d'=' -f2-)
+FE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | head -1 | cut -d'=' -f2-)
+FE_SCODE=$(grep -E '^VITE_AMAP_SECURITY_CODE=' frontend/.env | head -1 | cut -d'=' -f2-)
+
+WARN=0
+if [ -z "$ROOT_KEY" ]; then
+  echo "⚠️  根目录 .env 的 AMAP_KEY 为空 → 后端抓取会失败"; WARN=1
 fi
-if [ -z "$VITE_KEY" ]; then
-  echo "⚠️  警告：frontend/.env 中 VITE_AMAP_KEY 为空，前端地图将无法显示"
+if [ -z "$FE_KEY" ]; then
+  echo "⚠️  frontend/.env 的 VITE_AMAP_KEY 为空 → 地图无法显示"; WARN=1
+fi
+if [ -z "$FE_SCODE" ]; then
+  echo "⚠️  frontend/.env 的 VITE_AMAP_SECURITY_CODE 为空 → 地图可能报 INVALID_USER_SCODE"; WARN=1
+fi
+if [ "$WARN" = "1" ]; then
+  echo "   补齐办法：AMAP_KEY=xxx VITE_AMAP_KEY=yyy VITE_AMAP_SECURITY_CODE=zzz ./deploy.sh"
+else
+  echo "✅ 高德 Key 配置齐全"
 fi
 
-# ---- 3. 清理（可选）----
+# ---- 5. 可选清理 ----
 if [ "$1" = "--clean" ]; then
   echo "🧹 清理旧容器与镜像..."
   docker compose down --rmi all --remove-orphans 2>/dev/null || true
 fi
 
-# ---- 4. 构建并启动 ----
-echo "🚀 拉取最新代码..."
-git pull 2>/dev/null || echo "  (非 git 环境，跳过 pull)"
-
-echo "🏗️  构建并启动服务..."
+# ---- 6. 构建并启动 ----
+echo "🏗️  构建并启动服务（首次构建需拉取镜像，请耐心等待）..."
 docker compose up -d --build
 
-# ---- 5. 等待服务就绪 ----
+# ---- 7. 验证 ----
 echo "⏳ 等待服务就绪..."
-sleep 5
-
-# ---- 6. 验证 ----
+sleep 6
 echo ""
 echo "=============================================="
-echo " 部署完成，验证如下："
+echo " 部署结果"
 echo "=============================================="
 docker compose ps
 
 echo ""
 echo "📌 访问地址："
 echo "   前端界面：http://localhost"
-echo "   后端 API 文档：http://localhost:8000/docs（若映射了端口）"
+echo "   后端 API 文档：http://localhost/api/docs（经 nginx 反代）"
 echo ""
-echo "💡 首次使用：打开前端「数据运营」页手动触发抓取，或执行："
-echo "   curl -X POST \"http://localhost:8000/api/poi/crawl?category=bank\""
+echo "💡 首次抓取（经 nginx 反代，backend 未直接暴露端口）："
+echo "   curl -X POST \"http://localhost/api/poi/crawl?category=bank\""
+echo "   curl -X POST \"http://localhost/api/poi/crawl?category=community\""
 echo ""
-echo "⚠️  若 AMAP_KEY 为空，请先在 backend/.env 填入高德 Key 后重新执行 ./deploy.sh"
+if [ "$WARN" = "1" ]; then
+  echo "⚠️  Key 未配齐，请先补齐后重新执行本脚本再触发抓取"
+fi

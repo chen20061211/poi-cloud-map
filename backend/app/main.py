@@ -62,7 +62,16 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-app = FastAPI(title=settings.APP_NAME, version="0.1.0", lifespan=lifespan)
+# 文档路径放在 /api/ 下，才能经前端 nginx 的 /api/ 反代从外部访问
+# （nginx 只反代 /api/，/docs 会被 SPA 回退吃掉）
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -77,4 +86,4 @@ app.include_router(poi_router, prefix="/api")
 
 @app.get("/")
 def root():
-    return {"app": settings.APP_NAME, "docs": "/docs"}
+    return {"app": settings.APP_NAME, "docs": "/api/docs"}
