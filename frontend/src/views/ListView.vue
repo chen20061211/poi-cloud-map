@@ -14,12 +14,18 @@
       </div>
       <div class="filters">
         <input v-model="keyword" class="inp" placeholder="搜索名称" aria-label="按名称搜索" @keyup.enter="load" />
+        <select v-model="district" class="inp sel" aria-label="按区县筛选" @change="page = 1; load()">
+          <option value="">全部区县</option>
+          <option v-for="d in DISTRICTS" :key="d" :value="d">{{ d }}</option>
+        </select>
         <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="load" />
         <template v-else>
-          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" />
-          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" />
+          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" @keyup.enter="load" />
+          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" @keyup.enter="load" />
+          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="load" />
+          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="load" />
         </template>
-        <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="load">{{ loading ? '查询中…' : '查询' }}</button>
+        <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="page = 1; load()">{{ loading ? '查询中…' : '查询' }}</button>
       </div>
     </div>
 
@@ -107,9 +113,15 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const keyword = ref('')
+const district = ref('')
 const bankType = ref('')
 const priceMin = ref('')
 const priceMax = ref('')
+const yearMin = ref('')
+const yearMax = ref('')
+
+// 深圳市行政区划，与后端 district 字段取值保持一致
+const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区', '大鹏新区']
 
 const loading = ref(false)
 const error = ref('')
@@ -136,9 +148,12 @@ function switchType(t) {
   type.value = t
   page.value = 1
   keyword.value = ''
+  district.value = ''
   bankType.value = ''
   priceMin.value = ''
   priceMax.value = ''
+  yearMin.value = ''
+  yearMax.value = ''
   load()
 }
 
@@ -146,7 +161,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const params = { page: page.value, page_size: pageSize, keyword: keyword.value || undefined }
+    const params = {
+      page: page.value,
+      page_size: pageSize,
+      keyword: keyword.value || undefined,
+      district: district.value || undefined,
+    }
     let res
     if (type.value === 'bank') {
       params.bank_type = bankType.value || undefined
@@ -154,6 +174,8 @@ async function load() {
     } else {
       params.price_min = priceMin.value || undefined
       params.price_max = priceMax.value || undefined
+      params.year_min = yearMin.value || undefined
+      params.year_max = yearMax.value || undefined
       res = await fetchCommunities(params)
     }
     items.value = res.items || []
@@ -221,6 +243,7 @@ async function submitFeedback() {
   min-width: 0;
 }
 .inp.num { width: 120px; }
+.inp.sel { min-width: 112px; cursor: pointer; }
 .inp.area { width: 100%; resize: vertical; }
 .card-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .card {

@@ -200,6 +200,8 @@ async function initMap() {
 async function loadPoints() {
   pageError.value = ''
   mapHint.value = ''
+  // 点位重建后旧的框选结果与高亮状态会失真，先收起
+  if (box.visible || boxRect) closeBox()
   loading.value = true
   try {
     // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
@@ -223,7 +225,8 @@ async function loadPoints() {
 }
 
 function clearMarkers() {
-  if (map) markers.forEach((m) => map.remove(m))
+  // markers 结构：{ marker, type, data }，保留 POI 引用供框选高亮比对
+  if (map) markers.forEach((item) => map.remove(item.marker))
   markers = []
 }
 
@@ -245,7 +248,7 @@ function renderMarkers(data) {
       })
       marker.on('click', () => openPopup('bank', b))
       marker.setMap(map)
-      markers.push(marker)
+      markers.push({ marker, type: 'bank', data: b })
     })
   }
   if (layers.community) {
@@ -261,7 +264,7 @@ function renderMarkers(data) {
       })
       marker.on('click', () => openPopup('community', c))
       marker.setMap(map)
-      markers.push(marker)
+      markers.push({ marker, type: 'community', data: c })
     })
   }
 }
@@ -418,10 +421,25 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
   }
 }
 
+// 框选高亮：命中点位保持原样并置顶，未命中点位淡化，形成视觉聚焦
 function highlightBoxed() {
-  // 让框内点位更醒目：这里简单地把非框内 marker 隐藏，框内 marker 保持显示
-  // 注：因 marker 未保存 POI 引用，此处仅依赖框选结果面板做精确展示，
-  //    地图上保留全部 marker，框内结果在右侧面板列出，避免二次重建 marker。
+  const hitIds = new Set([
+    ...box.banks.map((b) => `bank:${b.id}`),
+    ...box.communities.map((c) => `community:${c.id}`),
+  ])
+  markers.forEach(({ marker, type, data }) => {
+    const hit = hitIds.has(`${type}:${data.id}`)
+    if (typeof marker.setOpacity === 'function') marker.setOpacity(hit ? 1 : 0.22)
+    if (typeof marker.setzIndex === 'function') marker.setzIndex(hit ? 200 : 100)
+  })
+}
+
+// 关闭框选结果时恢复全部点位，避免淡化状态残留
+function resetHighlight() {
+  markers.forEach(({ marker }) => {
+    if (typeof marker.setOpacity === 'function') marker.setOpacity(1)
+    if (typeof marker.setzIndex === 'function') marker.setzIndex(100)
+  })
 }
 
 function closeBox() {
@@ -430,6 +448,7 @@ function closeBox() {
     boxRect.setMap(null)
     boxRect = null
   }
+  resetHighlight()
 }
 
 // ============ 关联查询 ============
