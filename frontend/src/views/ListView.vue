@@ -171,9 +171,19 @@ let toastTimer = null
 
 const feedback = ref({ visible: false, item: {}, field: 'name', newValue: '', note: '' })
 
-onMounted(load)
+// 切回页面时重新拉一次列表：管理端审核通过的纠错直接改主表，
+// 不刷新的话用户回来看到的还是旧数据（业务闭环的最后一段）
+function refreshOnFocus() {
+  if (document.visibilityState === 'visible') load()
+}
+
+onMounted(() => {
+  load()
+  document.addEventListener('visibilitychange', refreshOnFocus)
+})
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', refreshOnFocus)
   // 组件卸载时清理定时器，避免内存泄漏
   if (toastTimer) clearTimeout(toastTimer)
 })

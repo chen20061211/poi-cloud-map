@@ -55,6 +55,9 @@
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
         <p v-if="popup.data.phone">📞 {{ popup.data.phone }}</p>
+        <p v-if="popup.data.service_type">🏦 {{ popup.data.service_type }}</p>
+        <p v-if="popup.data.business_hours">🕒 {{ popup.data.business_hours }}</p>
+        <p v-if="popup.data.district">🗺️ {{ popup.data.district }}</p>
         <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
       </template>
       <template v-else>
@@ -63,7 +66,12 @@
           💰 均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
           <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
         </p>
-        <p v-if="popup.data.built_year">🏗️ {{ popup.data.built_year }}年建成</p>
+        <p v-if="popup.data.built_year">🏗️ {{ popup.data.built_year }} 年建成</p>
+        <p v-if="popup.data.property_fee">🧾 物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
+        <p v-if="popup.data.facility_types?.length">
+          🏪 周边配套 {{ popup.data.facility_types.join(' · ') }}
+        </p>
+        <p v-if="popup.data.district">🗺️ {{ popup.data.district }}</p>
         <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
         <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
       </template>
@@ -164,9 +172,21 @@ let boxRect = null // 当前框选矩形覆盖物
 const city = '深圳'
 const CENTER = [114.057868, 22.543099]
 
-onMounted(initMap)
+onMounted(() => {
+  initMap()
+  document.addEventListener('visibilitychange', refreshOnFocus)
+})
+
+// 切回页面时重新拉点位（审核通过的新增/纠错会改主表）；
+// 正在框选或看框选结果时不打断，避免用户选区被清空
+function refreshOnFocus() {
+  if (document.visibilityState !== 'visible') return
+  if (box.visible || boxRect) return
+  loadPoints()
+}
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', refreshOnFocus)
   if (mouseTool) {
     mouseTool.close(true)
     mouseTool = null

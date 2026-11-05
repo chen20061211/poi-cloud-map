@@ -104,6 +104,41 @@ def _community_to_dict(c: Community) -> dict:
     }
 
 
+def _map_bank(b: Bank) -> dict:
+    """地图/框选用轻量银行结构（含弹窗需要的服务类型与营业时间）。"""
+    return {
+        "id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
+        "bank_type": b.bank_type, "address": b.address,
+        "district": b.district, "phone": b.phone,
+        "service_type": b.service_type, "business_hours": b.business_hours,
+    }
+
+
+def _facility_types(c: Community) -> list[str]:
+    """从 facilities 中提炼去重后的配套类别（医院/商场/地铁…），供弹窗摘要展示。
+
+    完整 facilities 带名称与距离，逐条塞进地图响应会让点位接口体积翻几倍；
+    这里只返回类别名，列表页/详情可再取完整数据。
+    """
+    types = set()
+    for f in c.facilities or []:
+        if isinstance(f, dict):
+            t = f.get("type") or f.get("category")
+            if t:
+                types.add(str(t))
+    return sorted(types)
+
+
+def _map_community(c: Community) -> dict:
+    """地图/框选用轻量小区结构（含弹窗需要的均价、年代、物业费、配套类别）。"""
+    return {
+        "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
+        "avg_price": c.avg_price, "built_year": c.built_year,
+        "property_fee": c.property_fee, "facility_types": _facility_types(c),
+        "district": c.district, "address": c.address, "source": c.source,
+    }
+
+
 def list_banks(db: Session, city: str | None = None, district: str | None = None,
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
@@ -176,25 +211,14 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
             q = q.filter(Bank.city == city)
         if district:
             q = q.filter(Bank.district == district)
-        result["banks"] = [
-            {"id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
-             "bank_type": b.bank_type, "address": b.address,
-             "district": b.district, "phone": b.phone}
-            for b in q.all()
-        ]
+        result["banks"] = [_map_bank(b) for b in q.all()]
     if "community" in layers:
         q = db.query(Community).filter(Community.is_active.is_(True))
         if city:
             q = q.filter(Community.city == city)
         if district:
             q = q.filter(Community.district == district)
-        result["communities"] = [
-            {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
-             "avg_price": c.avg_price, "built_year": c.built_year,
-             "district": c.district, "address": c.address,
-             "source": c.source}
-            for c in q.all()
-        ]
+        result["communities"] = [_map_community(c) for c in q.all()]
     return result
 
 
@@ -214,25 +238,14 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
             Bank.lng >= min_lng, Bank.lng <= max_lng,
             Bank.lat >= min_lat, Bank.lat <= max_lat,
         )
-        result["banks"] = [
-            {"id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
-             "bank_type": b.bank_type, "address": b.address,
-             "district": b.district, "phone": b.phone}
-            for b in q.all()
-        ]
+        result["banks"] = [_map_bank(b) for b in q.all()]
     if "community" in layers:
         q = db.query(Community).filter(
             Community.is_active.is_(True),
             Community.lng >= min_lng, Community.lng <= max_lng,
             Community.lat >= min_lat, Community.lat <= max_lat,
         )
-        result["communities"] = [
-            {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
-             "avg_price": c.avg_price, "built_year": c.built_year,
-             "district": c.district, "address": c.address,
-             "source": c.source}
-            for c in q.all()
-        ]
+        result["communities"] = [_map_community(c) for c in q.all()]
     result["count"] = len(result["banks"]) + len(result["communities"])
     _log_query(db, "box", "", "", "",
                {"min_lng": min_lng, "min_lat": min_lat,
