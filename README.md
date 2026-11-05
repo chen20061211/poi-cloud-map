@@ -9,7 +9,7 @@
 | 技术栈 | Vue 3 + Vite + 高德 JS API ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 ／ Docker Compose |
 | 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重） |
 | 部署状态 | 三容器一键部署，已在阿里云 ECS 完成端到端线上验收 |
-| 测试 | `25 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | `37 passed`（见 `docs/项目文档.md` 4.1） |
 
 ---
 
@@ -18,7 +18,9 @@
 - **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、Haversine 组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
-- **合规**：不爬房产网站。高德不返回的房产字段（均价 / 建成年代 / 物业费）由「模拟数据 + 用户纠错」补齐
+- **合规**：不爬房产网站。高德不返回的房产字段（均价 / 建成年代 / 物业费）由「政府公开数据 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕），用户纠错审核通过后可替换为真实值
+- **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
+- **首屏性能**：数千点位 `AMap.MarkerCluster` 聚合渲染，缩略级别只画视野内计数徽章，放大才出单点，首屏不卡
 - **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
 - **工程化**：可选审核令牌鉴权、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
 
@@ -35,7 +37,7 @@
 | 初赛 11/20 | 初步验证（可复现证据） | `docs/项目文档.md` §4.4、§4.4.1 |
 | 初赛/决赛 | 源代码 + 提交历史（Gitee） | 本仓库 `git log` |
 | 决赛 12/20 | 完整设计文档（≤15 页，含架构图/接口/表结构/精确部署/AI 集成说明） | `docs/项目文档.md` |
-| 决赛 12/20 | 独立部署包 | `docker-compose.yml`、`deploy.sh`、`clean.sh`、三个 `.env.example` |
+| 决赛 12/20 | 独立部署包 | `docker-compose.yml`、`deploy.sh`（联网）、`deploy-offline.sh`（断网镜像包）、`clean.sh`、三个 `.env.example` |
 | 决赛 12/20 | 演示视频 5–8 分钟（完整闭环） | `docs/演示脚本.md`（分镜 + 话术 + 命令） |
 | 答辩 | 架构 / 部署 / 闭环问答 | `docs/答辩问答手册.md` |
 | 备查 | 线上排障实录（不占主文档篇幅） | `docs/运维排障实录.md` |
@@ -56,13 +58,16 @@
 │   │   ├── services/
 │   │   │   ├── crawler.py        # 高德抓取引擎（限频/去重/失败可观测）
 │   │   │   ├── poi_service.py    # 查询与 Haversine 关联
+│   │   │   ├── search_service.py # 本地零配额搜索（中文+拼音+距离）
+│   │   │   ├── estate_service.py # 房产字段合规预估 + 版本留痕
 │   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
-│   │   └── api/poi_routes.py     # 13 个接口操作（Pydantic 契约）
-│   ├── tests/test_poi.py         # 25 项单元测试
+│   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
+│   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
+│   ├── tests/test_poi.py         # 37 项单元测试
 │   └── .env.example
 ├── frontend/
-│   ├── src/views/                # MapView / ListView / StatsView / AdminView
+│   ├── src/views/                # MapView + 列表/统计/运营悬浮抽屉（App.vue 地图即应用）
 │   ├── src/api/poi.js            # 接口封装
 │   ├── src/utils/amap.js         # 高德 JS API 加载器
 │   └── .env.example
@@ -70,7 +75,7 @@
 │   └── make_diagrams.py          # 可复现图件生成脚本（PNG + SVG）
 ├── scripts/                      # backup.sh / restore.sh（容灾）
 ├── docker-compose.yml            # 三容器编排 + healthcheck + 自恢复
-├── deploy.sh / clean.sh          # 一键部署 / 环境清理
+├── deploy.sh / deploy-offline.sh / clean.sh  # 一键部署（联网）/ 离线镜像包 / 环境清理
 └── .env.example                  # Compose 变量模板
 ```
 
@@ -118,6 +123,8 @@ docker compose up -d --build
 curl -X POST "http://localhost/api/poi/crawl?category=bank&keyword=%E9%93%B6%E8%A1%8C"
 # 等该任务 done 后再发第二个（抓取有全局串行锁）
 curl -X POST "http://localhost/api/poi/crawl?category=community&keyword=%E5%B0%8F%E5%8C%BA"
+# 补齐房产字段（合规预估 + 版本留痕；幂等，可反复执行）
+curl -X POST "http://localhost/api/poi/estate/estimate"
 ```
 
 或直接在前端「数据运营」页点击「手动触发抓取」，页面会轮询任务状态。
@@ -134,7 +141,7 @@ curl -X POST "http://localhost/api/poi/crawl?category=community&keyword=%E5%B0%8
 
 ```bash
 cd backend
-python -m pytest tests/ -v       # 25 passed
+python -m pytest tests/ -v       # 37 passed
 ```
 
 ### 6. 环境清理
@@ -146,7 +153,7 @@ python -m pytest tests/ -v       # 25 passed
 
 ---
 
-## 五、API 概览（13 个接口操作 / 12 个路径）
+## 五、API 概览（17 个接口操作）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -154,12 +161,16 @@ python -m pytest tests/ -v       # 25 passed
 | GET | `/api/poi/crawl/tasks` | 抓取任务状态与失败原因 |
 | GET | `/api/poi/banks` | 银行列表（筛选/排序/分页） |
 | GET | `/api/poi/communities` | 小区列表（价格/年代筛选） |
+| GET | `/api/poi/search` | 本地零配额搜索（中文/拼音/距离） |
 | GET | `/api/poi/map` | 地图点位（图层 `bank,community`） |
+| GET | `/api/poi/bounds` | 框选矩形范围内 POI |
 | GET | `/api/poi/community/{id}/nearby-banks` | 小区周边银行（按距离升序） |
 | GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
 | GET | `/api/poi/stats/bank-density` | 各区银行密度 |
 | GET | `/api/poi/stats/price-distribution` | 小区均价分布 |
+| GET | `/api/poi/data-versions` | 数据版本记录（变更留痕） |
 | GET | `/api/poi/stats/hot-regions` | 查询热点区域 |
+| POST | `/api/poi/estate/estimate` | 房产字段合规预估（幂等，写版本留痕） |
 | POST | `/api/poi/corrections` | 提交纠错（返回 AI 审核建议） |
 | GET | `/api/poi/corrections` | 纠错审核队列 |
 | POST | `/api/poi/corrections/{id}/review` | 审核并回写主表 |
@@ -177,7 +188,7 @@ python -m pytest tests/ -v       # 25 passed
 | 接口入参 | Pydantic 模型 + `Literal` / `ge` / `le` / `max_length`；排序字段白名单；错误返回标准 4xx |
 | 审核鉴权 | 可选 `ADMIN_TOKEN`（请求头 `X-Admin-Token`），未配置时不启用以便演示 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
-| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段模拟 + 用户纠错，不爬第三方站点 |
+| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段合规预估（政府公开数据 + 特征加权）+ 用户纠错，不爬第三方站点 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
 | 高可用 | 三服务 `restart: unless-stopped`、分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复，可挂 crontab |

@@ -118,17 +118,19 @@ def architecture():
     # 后端层
     layer(ax, 3, 27, 74, 25, "后端层  FastAPI（Python 3.11）")
     be = [
-        ("API 路由", "13 个接口 · Pydantic"),
+        ("API 路由", "17 个接口 · Pydantic"),
         ("抓取引擎 crawler", "限频 / 去重 / 失败可观测"),
         ("查询服务 poi_service", "列表 / 地图 / Haversine"),
-        ("反馈服务 feedback", "白名单回写 / 版本留痕"),
+        ("搜索服务 search_service", "pg_trgm + 拼音 + 距离"),
+        ("房产预估 estate_service", "公开统计 + 特征加权"),
+        ("反馈服务 feedback_service", "白名单回写 / 版本留痕"),
         ("AI 服务 ai_service", "LLM 或规则引擎降级"),
         ("定时调度 lifespan", "6h 增量 · 热点优先"),
     ]
     for i, (t, s) in enumerate(be):
-        col, row = i % 3, i // 3
-        ec = PURPLE if i == 4 else BLUE
-        box(ax, 5 + col * 23.5, 39.5 - row * 10, 21.5, 8.2, t, s,
+        col, row = i % 4, i // 4
+        ec = PURPLE if i == 6 else BLUE
+        box(ax, 5 + col * 18, 39.5 - row * 10, 16.5, 8.2, t, s,
             fc="#ffffff", ec=ec, fs=9.3, sub_fs=7.6)
 
     # 外部服务

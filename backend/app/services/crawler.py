@@ -172,7 +172,7 @@ def _normalize_bank(poi: dict) -> dict:
 
 def _normalize_community(poi: dict) -> dict:
     """清洗单个小区 POI 为入库结构。房产字段(建成年代/均价/物业费)高德无，
-    留 None 由「模拟补充 + 用户纠错」补齐。"""
+    留 None 由「合规预估（estate_service）+ 用户纠错」补齐。"""
     loc = _clean_text(poi.get("location", "")).split(",") if poi.get("location") else []
     return {
         "poi_id": _clean_text(poi.get("id")),

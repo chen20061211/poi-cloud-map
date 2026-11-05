@@ -18,6 +18,7 @@ from app.services.crawler import (
     _parse_district, _parse_business_hours,
 )
 from app.services.poi_service import _haversine
+from app.services import estate_service as est
 
 
 # ============ 数据清洗 ============
@@ -96,6 +97,52 @@ class TestNormalize:
         assert item["built_year"] is None
         assert item["avg_price"] is None
         assert item["property_fee"] is None
+
+
+# ============ 房产字段合规预估（estate_service） ============
+class TestEstateEstimate:
+    def test_price_range_by_district(self):
+        """均价区间按区县取，区县名带不带"区"字都兼容，未知区县回落默认。"""
+        assert est._price_range("南山区") == (80000, 150000)
+        assert est._price_range("南山") == (80000, 150000)
+        assert est._price_range(None) == (40000, 80000)
+        assert est._price_range("不存在的区") == (40000, 80000)
+
+    def test_year_range_by_district(self):
+        assert est._year_range("福田区") == (1995, 2022)
+        assert est._year_range(None) == (1995, 2020)
+
+    def test_luxury_keywords_raise_fee_and_price(self):
+        """高端关键词：物业费 3.5，价格加成与年代偏移均为正向。"""
+        bonus, fee, shift = est._extract_features("万科壹号公馆", None)
+        assert fee == 3.5
+        assert bonus > 0
+        assert shift > 0
+
+    def test_old_keywords_lower_fee(self):
+        """老旧关键词：物业费 1.2，价格与年代均向下偏移。"""
+        bonus, fee, shift = est._extract_features("某职工宿舍", None)
+        assert fee == 1.2
+        assert bonus < 0
+        assert shift < 0
+
+    def test_facilities_feature_boosts_price(self):
+        """有地铁配套的小区价格加成应高于无配套的普通小区。"""
+        base, _, _ = est._extract_features("普通小区", None)
+        with_metro, _, _ = est._extract_features("普通小区", [{"type": "地铁"}])
+        assert with_metro > base
+
+    def test_estimate_one_reproducible_and_in_range(self):
+        """同一种子两次生成结果一致，落在合理带（含特征加成幅度）内、取整到 500。"""
+        est.random.seed(42)
+        p1, y1, f1 = est.estimate_one("南山区", "阳光花园", None)
+        est.random.seed(42)
+        p2, y2, f2 = est.estimate_one("南山区", "阳光花园", None)
+        assert (p1, y1, f1) == (p2, y2, f2)
+        # 「阳光花园」命中高端关键词，加成 +18%，上界按 1.25 倍冗余放宽
+        assert 80000 <= p1 <= 190000
+        assert 2000 <= y1 <= 2023
+        assert p1 % 500 == 0
 
 
 # ============ 距离计算（Haversine） ============

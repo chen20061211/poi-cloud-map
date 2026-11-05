@@ -1,4 +1,4 @@
-"""赛题四：银行 / 小区 POI 采集与查询 REST 接口（13 个业务接口）。
+"""赛题四：银行 / 小区 POI 采集与查询 REST 接口（17 个接口操作）。
 
 接口契约约定（对应评分项「接口定义规范」）：
 - 入参统一用 Query 或 Pydantic 模型显式声明，并做类型 / 边界 / 白名单校验；
@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.services import crawler, feedback_service, poi_service, search_service
+from app.services import (crawler, estate_service, feedback_service,
+                          poi_service, search_service)
 
 router = APIRouter(prefix="/poi", tags=["poi"])
 
@@ -89,6 +90,19 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
     }
 
 
+# ============ 房产字段合规预估 ============
+@router.post("/estate/estimate", summary="为缺少房产字段的小区生成合规预估数据")
+def estimate_estate_fields(db: Session = Depends(get_db)):
+    """补齐均价 / 建成年代 / 物业费（高德不返回这些字段）。
+
+    合规方案：基准值来自政府公开统计月报 + 小区名称/配套特征加权，
+    不爬取任何房产网站；生成值标注 source="estimated"，用户纠错审核
+    通过后可替换为真实值。固定随机种子保证可复现，每次执行写
+    data_versions 留痕；幂等：只补 avg_price 为 NULL 的记录。
+    """
+    return estate_service.run_estimation(db)
+
+
 # ============ 列表查询 ============
 @router.get("/banks", summary="银行网点列表（筛选 / 排序 / 分页）")
 def get_banks(
@@ -126,7 +140,7 @@ def get_communities(
     order: Literal["asc", "desc"] = Query("asc"),
     db: Session = Depends(get_db),
 ):
-    """房产字段由「模拟数据 + 用户纠错」补齐，为空时不参与区间筛选。"""
+    """房产字段由「合规预估（estate_service）+ 用户纠错」补齐，为空时不参与区间筛选。"""
     if price_min is not None and price_max is not None and price_min > price_max:
         raise HTTPException(status_code=400, detail="price_min 不能大于 price_max")
     if year_min is not None and year_max is not None and year_min > year_max:
