@@ -39,10 +39,15 @@ COMMUNITY_KEYWORDS = ["小区", "住宅小区"]
 
 
 def _clean_text(value):
-    """清洗文本：去空白、统一空值为空串。"""
-    if value is None:
+    """清洗文本：去空白、统一空值为空串。
+
+    高德接口对缺失字段常返回 [] 而非 null/空串，这里统一归一化为空串，
+    避免数据库里出现字面量 "[]"（赛题「数据清洗」要求之一）。
+    """
+    if value is None or isinstance(value, (list, tuple, dict, set)):
         return ""
-    return str(value).strip()
+    text = str(value).strip()
+    return "" if text in ("[]", "{}", "None") else text
 
 
 def _to_float(value, default=None):
@@ -55,9 +60,26 @@ def _to_float(value, default=None):
         return default
 
 
-def _parse_district(adcode_info: dict) -> str:
-    """从高德返回的地址信息里尽量提取区县。"""
-    return _clean_text(adcode_info.get("district", "")) if isinstance(adcode_info, dict) else ""
+def _parse_district(poi: dict) -> str:
+    """提取区县：高德 place/text 直接返回 adname（如「罗湖区」）。
+
+    旧实现从 adcode_info.district 取值，但该字段在文本搜索接口中并不返回，
+    导致 district 恒为空，进而使「按区域筛选」和「银行密度统计」失效。
+    """
+    district = _clean_text(poi.get("adname", ""))
+    if district:
+        return district
+    info = poi.get("adcode_info")
+    return _clean_text(info.get("district", "")) if isinstance(info, dict) else ""
+
+
+def _parse_business_hours(poi: dict) -> str:
+    """从 biz_ext 提取营业时间（需 extensions=all 才会返回）。"""
+    ext = poi.get("biz_ext")
+    if not isinstance(ext, dict):
+        return ""
+    # opentime2 含「周一至周五 / 对私对公」等完整描述，优先；否则退回简版 open_time
+    return _clean_text(ext.get("opentime2", "")) or _clean_text(ext.get("open_time", ""))
 
 
 async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: int) -> dict:
@@ -68,7 +90,8 @@ async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: 
         "city": city,
         "offset": AMAP_PAGE_SIZE,
         "page": page,
-        "extensions": "base",
+        # base 模式不返回 biz_ext，营业时间恒为空；all 模式才带 opentime2
+        "extensions": "all",
     }
     resp = await client.get(AMAP_SEARCH_URL, params=params)
     resp.raise_for_status()
@@ -78,20 +101,24 @@ async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: 
 def _normalize_bank(poi: dict) -> dict:
     """清洗单个银行 POI 为入库结构。"""
     loc = _clean_text(poi.get("location", "")).split(",") if poi.get("location") else []
+    type_text = _clean_text(poi.get("type", ""))
+    tags = [t for t in type_text.split(";") if t]
     return {
         "poi_id": _clean_text(poi.get("id")),
         "name": _clean_text(poi.get("name")),
         "address": _clean_text(poi.get("address")),
         "province": _clean_text(poi.get("pname")),
         "city": _clean_text(poi.get("cityname")),
-        "district": _parse_district(poi.get("adcode_info")),
+        "district": _parse_district(poi),
         "lng": _to_float(loc[0], 0.0) if len(loc) >= 2 else 0.0,
         "lat": _to_float(loc[1], 0.0) if len(loc) >= 2 else 0.0,
-        "bank_type": _clean_text(poi.get("type", "")).split(";")[0] if poi.get("type") else "",
-        "service_type": _clean_text(poi.get("type")),
-        "business_hours": "",  # 高德文本搜索不返回营业时间，留空靠用户补充
+        # 取 type 最后一段（如「招商银行」）而非第一段「金融保险服务」，
+        # 这样前端「银行类型」输入具体银行名才能真正筛中
+        "bank_type": tags[-1] if tags else "",
+        "service_type": type_text,
+        "business_hours": _parse_business_hours(poi),
         "phone": _clean_text(poi.get("tel", "")),
-        "tags": [t for t in _clean_text(poi.get("type", "")).split(";") if t],
+        "tags": tags,
         "source": "amap",
     }
 
@@ -106,7 +133,7 @@ def _normalize_community(poi: dict) -> dict:
         "address": _clean_text(poi.get("address")),
         "province": _clean_text(poi.get("pname")),
         "city": _clean_text(poi.get("cityname")),
-        "district": _parse_district(poi.get("adcode_info")),
+        "district": _parse_district(poi),
         "lng": _to_float(loc[0], 0.0) if len(loc) >= 2 else 0.0,
         "lat": _to_float(loc[1], 0.0) if len(loc) >= 2 else 0.0,
         "built_year": None,
@@ -119,20 +146,29 @@ def _normalize_community(poi: dict) -> dict:
 
 async def _crawl_keyword(
     db: Session, keyword: str, city: str, category: str
-) -> tuple[int, int]:
-    """按关键词抓取一整套 POI，返回 (total, new)。"""
+) -> tuple[int, int, str]:
+    """按关键词抓取一整套 POI，返回 (total, new, error)。
+
+    error 为空表示正常结束；非空记录高德返回的错误（如 INVALID_USER_KEY），
+    供上层写入 crawl_tasks.error，避免「0 条数据却显示成功」的静默失败。
+    """
     total = 0
     new = 0
+    errors: list[str] = []
     page = 1
     async with httpx.AsyncClient(timeout=15.0) as client:
         while True:
             try:
                 data = await _search_poi(client, keyword, city, page)
             except Exception as e:  # noqa: BLE001
+                errors.append(f"请求失败: {e}")
                 logger.warning("抓取关键词 %s 第 %s 页失败: %s", keyword, page, e)
                 break
 
             if data.get("status") != "1":
+                errors.append(
+                    f"高德返回异常: {data.get('info')} (infocode={data.get('infocode')})"
+                )
                 logger.warning("高德返回异常(status=%s, info=%s)", data.get("status"), data.get("info"))
                 break
 
@@ -157,7 +193,8 @@ async def _crawl_keyword(
                 break
             await asyncio.sleep(REQUEST_INTERVAL)
 
-    return total, new
+    # 去重保序，避免 14 个关键词报同一个 Key 错误时刷屏
+    return total, new, " | ".join(dict.fromkeys(errors))
 
 
 def _upsert_bank(db: Session, item: dict) -> bool:
@@ -223,17 +260,25 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             )
             total = 0
             new = 0
+            errors = []
             for kw in keywords:
-                t, n = asyncio.run(_crawl_keyword(_db, kw, city, category))
+                t, n, err = asyncio.run(_crawl_keyword(_db, kw, city, category))
                 total += t
                 new += n
+                if err:
+                    errors.append(f"{kw}: {err}")
                 _db.commit()
+
+            # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
+            failed = total == 0 and bool(errors)
+            error_text = " | ".join(errors[:3])[:2000]
 
             # 记录数据版本
             version = DataVersion(
                 source="amap", category=category, city=city,
                 keyword=",".join(keywords), record_count=new,
-                status="done", detail={"total": total},
+                status="failed" if failed else "done",
+                detail={"total": total, "errors": errors[:3]},
             )
             _db.add(version)
             _db.commit()
@@ -241,9 +286,10 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             # 回写任务状态
             task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
             if task:
-                task.status = "done"
+                task.status = "failed" if failed else "done"
                 task.total_count = total
                 task.new_count = new
+                task.error = error_text
                 task.version_id = version.id
                 task.finished_at = datetime.utcnow()
                 _db.commit()
