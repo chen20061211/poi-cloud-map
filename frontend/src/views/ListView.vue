@@ -1,53 +1,79 @@
 <template>
   <div class="list-view">
+    <!-- 页面内操作反馈条（替代 alert） -->
+    <div v-if="toast" class="toast" :class="toast.type" role="status">
+      <span>{{ toast.text }}</span>
+      <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
+    </div>
+
     <!-- 筛选栏 -->
     <div class="filter-bar">
-      <div class="tabs">
-        <button class="tab" :class="{ on: type === 'bank' }" @click="switchType('bank')">银行网点</button>
-        <button class="tab" :class="{ on: type === 'community' }" @click="switchType('community')">小区</button>
+      <div class="tabs" role="tablist" aria-label="数据类型切换">
+        <button class="tab" :class="{ on: type === 'bank' }" :aria-pressed="type === 'bank'" role="tab" @click="switchType('bank')">银行网点</button>
+        <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" @click="switchType('community')">小区</button>
       </div>
       <div class="filters">
-        <input v-model="keyword" class="inp" placeholder="搜索名称" @keyup.enter="load" />
-        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" @keyup.enter="load" />
+        <input v-model="keyword" class="inp" placeholder="搜索名称" aria-label="按名称搜索" @keyup.enter="load" />
+        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="load" />
         <template v-else>
-          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" />
-          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" />
+          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" />
+          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" />
         </template>
-        <button class="btn btn-primary" @click="load">查询</button>
+        <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="load">{{ loading ? '查询中…' : '查询' }}</button>
       </div>
     </div>
 
     <!-- 列表 -->
-    <div class="card-list">
-      <div v-for="item in items" :key="item.id" class="card">
-        <div class="card-head">
-          <span class="c-name">{{ item.name }}</span>
-          <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
-          <span v-else-if="type === 'community' && item.avg_price" class="c-price">{{ (item.avg_price / 10000).toFixed(1) }}万/㎡</span>
+    <div class="card-list" role="list" :aria-label="type === 'bank' ? '银行网点列表' : '小区列表'">
+      <!-- 加载骨架 -->
+      <template v-if="loading">
+        <div v-for="n in 3" :key="n" class="card skeleton" aria-hidden="true">
+          <div class="sk-line w40"></div>
+          <div class="sk-line w70"></div>
+          <div class="sk-line w50"></div>
         </div>
-        <p class="c-addr" v-if="item.address">📍 {{ item.address }}</p>
-        <div class="c-meta">
-          <span v-if="type === 'bank' && item.phone">📞 {{ item.phone }}</span>
-          <span v-else-if="type === 'community' && item.built_year">🏗️ {{ item.built_year }}年</span>
-          <button class="link-btn" @click="openFeedback(item)">纠错 / 补充</button>
-        </div>
+      </template>
+      <!-- 错误态 -->
+      <div v-else-if="error" class="state-block" role="alert">
+        <p>{{ error }}</p>
+        <button class="btn btn-ghost" title="重新加载列表" @click="load">重试</button>
       </div>
-      <p v-if="!items.length" class="empty">暂无数据，请先触发抓取</p>
+      <!-- 空态 -->
+      <div v-else-if="!items.length" class="state-block empty">
+        <p class="empty-title">还没有找到相关{{ type === 'bank' ? '银行网点' : '小区' }}</p>
+        <p class="empty-sub">试试调整筛选条件，或到「数据运营」触发一次抓取</p>
+      </div>
+      <!-- 数据 -->
+      <template v-else>
+        <div v-for="item in items" :key="item.id" class="card" role="listitem">
+          <div class="card-head">
+            <span class="c-name">{{ item.name }}</span>
+            <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
+            <span v-else-if="type === 'community' && item.avg_price" class="c-price">{{ (item.avg_price / 10000).toFixed(1) }}万/㎡</span>
+          </div>
+          <p class="c-addr" v-if="item.address">📍 {{ item.address }}</p>
+          <div class="c-meta">
+            <span v-if="type === 'bank' && item.phone">📞 {{ item.phone }}</span>
+            <span v-else-if="type === 'community' && item.built_year">🏗️ {{ item.built_year }}年</span>
+            <button class="link-btn" :title="`对「${item.name}」提交纠错或补充`" @click="openFeedback(item)">纠错 / 补充</button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <!-- 分页 -->
-    <div class="pager" v-if="total > pageSize">
-      <button class="btn btn-ghost" :disabled="page <= 1" @click="page--; load()">上一页</button>
+    <div class="pager" v-if="total > pageSize" role="navigation" aria-label="分页">
+      <button class="btn btn-ghost" :disabled="page <= 1 || loading" title="上一页" @click="page--; load()">上一页</button>
       <span class="page-info">{{ page }} / {{ Math.ceil(total / pageSize) }}（共 {{ total }} 条）</span>
-      <button class="btn btn-ghost" :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">下一页</button>
+      <button class="btn btn-ghost" :disabled="page >= Math.ceil(total / pageSize) || loading" title="下一页" @click="page++; load()">下一页</button>
     </div>
 
     <!-- 反馈弹窗 -->
     <div v-if="feedback.visible" class="feedback-mask" @click.self="feedback.visible = false">
-      <div class="feedback-dialog">
+      <div class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`">
         <h4>纠错 / 补充：{{ feedback.item.name }}</h4>
         <label>字段</label>
-        <select v-model="feedback.field" class="inp">
+        <select v-model="feedback.field" class="inp" aria-label="纠错字段">
           <option value="name">名称</option>
           <option value="address">地址</option>
           <option value="phone">电话</option>
@@ -57,12 +83,14 @@
           <option v-if="type === 'community'" value="property_fee">物业费</option>
         </select>
         <label>新值</label>
-        <input v-model="feedback.newValue" class="inp" placeholder="请输入正确的值" />
+        <input v-model="feedback.newValue" class="inp" placeholder="请输入正确的值" aria-label="新值" />
         <label>说明（可选）</label>
-        <textarea v-model="feedback.note" class="inp area" rows="2" placeholder="补充说明"></textarea>
+        <textarea v-model="feedback.note" class="inp area" rows="2" placeholder="补充说明" aria-label="补充说明"></textarea>
         <div class="dialog-actions">
-          <button class="btn btn-ghost" @click="feedback.visible = false">取消</button>
-          <button class="btn btn-primary" @click="submitFeedback">提交（进入审核）</button>
+          <button class="btn btn-ghost" title="取消" @click="feedback.visible = false">取消</button>
+          <button class="btn btn-primary" :disabled="submitting" title="提交纠错进入审核" @click="submitFeedback">
+            {{ submitting ? '提交中…' : '提交（进入审核）' }}
+          </button>
         </div>
       </div>
     </div>
@@ -70,7 +98,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
 
 const type = ref('bank')
@@ -83,9 +111,26 @@ const bankType = ref('')
 const priceMin = ref('')
 const priceMax = ref('')
 
+const loading = ref(false)
+const error = ref('')
+const submitting = ref(false)
+const toast = ref(null) // 页面内操作反馈：{ type: success/error, text }
+let toastTimer = null
+
 const feedback = ref({ visible: false, item: {}, field: 'name', newValue: '', note: '' })
 
 onMounted(load)
+
+onBeforeUnmount(() => {
+  // 组件卸载时清理定时器，避免内存泄漏
+  if (toastTimer) clearTimeout(toastTimer)
+})
+
+function showToast(typeText, text) {
+  toast.value = { type: typeText, text }
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toast.value = null }, 4000)
+}
 
 function switchType(t) {
   type.value = t
@@ -98,18 +143,27 @@ function switchType(t) {
 }
 
 async function load() {
-  const params = { page: page.value, page_size: pageSize, keyword: keyword.value || undefined }
-  if (type.value === 'bank') {
-    params.bank_type = bankType.value || undefined
-    const res = await fetchBanks(params)
-    items.value = res.items
-    total.value = res.total
-  } else {
-    params.price_min = priceMin.value || undefined
-    params.price_max = priceMax.value || undefined
-    const res = await fetchCommunities(params)
-    items.value = res.items
-    total.value = res.total
+  loading.value = true
+  error.value = ''
+  try {
+    const params = { page: page.value, page_size: pageSize, keyword: keyword.value || undefined }
+    let res
+    if (type.value === 'bank') {
+      params.bank_type = bankType.value || undefined
+      res = await fetchBanks(params)
+    } else {
+      params.price_min = priceMin.value || undefined
+      params.price_max = priceMax.value || undefined
+      res = await fetchCommunities(params)
+    }
+    items.value = res.items || []
+    total.value = res.total || 0
+  } catch (e) {
+    error.value = '列表加载失败：' + (e?.message || '网络异常，请稍后重试')
+    items.value = []
+    total.value = 0
+  } finally {
+    loading.value = false
   }
 }
 
@@ -118,22 +172,34 @@ function openFeedback(item) {
 }
 
 async function submitFeedback() {
-  await submitCorrection({
-    target_type: type.value,
-    target_id: feedback.value.item.id,
-    poi_name: feedback.value.item.name,
-    field: feedback.value.field,
-    old_value: '',
-    new_value: feedback.value.newValue,
-    note: feedback.value.note,
-  })
-  feedback.value.visible = false
-  alert('已提交，等待审核')
+  if (submitting.value) return
+  if (!feedback.value.newValue.trim()) {
+    showToast('error', '请填写「新值」后再提交')
+    return
+  }
+  submitting.value = true
+  try {
+    await submitCorrection({
+      target_type: type.value,
+      target_id: feedback.value.item.id,
+      poi_name: feedback.value.item.name,
+      field: feedback.value.field,
+      old_value: '',
+      new_value: feedback.value.newValue,
+      note: feedback.value.note,
+    })
+    feedback.value.visible = false
+    showToast('success', '纠错已提交，等待审核')
+  } catch (e) {
+    showToast('error', '提交失败：' + (e?.message || '请稍后重试'))
+  } finally {
+    submitting.value = false
+  }
 }
 </script>
 
 <style scoped>
-.list-view { display: flex; flex-direction: column; height: 100%; }
+.list-view { display: flex; flex-direction: column; height: 100%; min-width: 0; }
 .filter-bar { margin-bottom: 16px; }
 .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
 .tab {
@@ -152,6 +218,7 @@ async function submitFeedback() {
   border-radius: var(--radius-sm);
   font-size: 13px;
   background: var(--surface);
+  min-width: 0;
 }
 .inp.num { width: 120px; }
 .inp.area { width: 100%; resize: vertical; }
@@ -163,8 +230,8 @@ async function submitFeedback() {
   padding: 14px 18px;
   box-shadow: var(--shadow-1);
 }
-.card-head { display: flex; align-items: center; gap: 10px; }
-.c-name { font-size: 15px; font-weight: 600; }
+.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
 .c-tag {
   font-size: 11px;
   color: var(--brand);
@@ -173,22 +240,75 @@ async function submitFeedback() {
   border-radius: 4px;
 }
 .c-price { font-size: 13px; color: #f53f3f; font-weight: 600; }
-.c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; }
-.c-meta { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--t2); }
+.c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
+.c-meta { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--t2); flex-wrap: wrap; }
 .link-btn { background: none; color: var(--brand); font-size: 12px; padding: 0; }
-.pager { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px 0; }
+
+/* 加载骨架 */
+.skeleton { display: flex; flex-direction: column; gap: 10px; }
+.sk-line {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg) 25%, #eef1f6 50%, var(--bg) 75%);
+  background-size: 200% 100%;
+  animation: sk 1.2s ease infinite;
+}
+.sk-line.w40 { width: 40%; }
+.sk-line.w70 { width: 70%; }
+.sk-line.w50 { width: 50%; }
+@keyframes sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* 错误 / 空状态 */
+.state-block { text-align: center; padding: 40px 20px; color: var(--t2); }
+.state-block p { margin-bottom: 12px; font-size: 13px; word-break: break-word; }
+.state-block.empty .empty-title { font-size: 15px; color: var(--t1); margin-bottom: 6px; }
+.state-block.empty .empty-sub { color: var(--t3); font-size: 12.5px; margin-bottom: 0; }
+
+.pager { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px 0; flex-wrap: wrap; }
 .page-info { font-size: 13px; color: var(--t3); }
-.empty { text-align: center; color: var(--t3); padding: 40px; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* 操作反馈条 */
+.toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-2);
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  max-width: calc(100vw - 32px);
+  word-break: break-word;
+}
+.toast.success { border-color: var(--success); color: var(--success); }
+.toast.error { border-color: var(--danger); color: var(--danger); }
+.toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
+
 .feedback-mask {
   position: fixed; inset: 0; background: rgba(0,0,0,0.35);
   display: flex; align-items: center; justify-content: center; z-index: 100;
+  padding: 16px;
 }
 .feedback-dialog {
   background: var(--surface); border-radius: var(--radius);
-  padding: 22px; width: 360px; box-shadow: var(--shadow-2);
+  padding: 22px; width: min(360px, calc(100vw - 32px)); max-width: 100%;
+  max-height: calc(100vh - 32px); overflow-y: auto;
+  box-shadow: var(--shadow-2);
   display: flex; flex-direction: column; gap: 8px;
 }
-.feedback-dialog h4 { font-size: 15px; margin-bottom: 6px; }
+.feedback-dialog h4 { font-size: 15px; margin-bottom: 6px; word-break: break-word; }
 .feedback-dialog label { font-size: 12px; color: var(--t2); margin-top: 4px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+
+@media (max-width: 768px) {
+  .inp.num { width: 100%; }
+  .card { padding: 12px 14px; }
+}
 </style>

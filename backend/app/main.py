@@ -1,10 +1,11 @@
-"""FastAPI 应用入口。"""
+"""FastAPI 应用入口：建表 / 幂等迁移 / 定时调度 / 健康检查 / 路由装配。"""
 import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.poi_routes import router as poi_router
@@ -48,30 +49,47 @@ def _migrate_text_columns():
                     logger.info("字段扩容: %s.%s -> TEXT", table, col)
 
 
-# 启动时自动建表（生产环境建议用 alembic 迁移）
+def _ensure_columns():
+    """给存量库补齐后加的列（create_all 不会给已存在的表加列）。
+
+    corrections.ai_suggestion 为 AI 辅助审核建议；缺失时前端按空值处理，
+    但后端写入会报错，因此启动阶段必须幂等补列。
+    """
+    if engine.dialect.name == "postgresql":
+        ddl = "ALTER TABLE corrections ADD COLUMN IF NOT EXISTS ai_suggestion TEXT DEFAULT ''"
+    else:
+        # SQLite 旧版本不支持 IF NOT EXISTS，重复执行报错可安全忽略
+        ddl = "ALTER TABLE corrections ADD COLUMN ai_suggestion TEXT DEFAULT ''"
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(ddl))
+    except Exception as e:  # noqa: BLE001
+        logger.debug("补列跳过（通常表示列已存在）: %s", e)
+
+
+# 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
-try:
-    _migrate_text_columns()
-except Exception as e:  # noqa: BLE001
-    # 迁移失败不阻断服务启动，但要留日志便于排查
-    logger.warning("字段扩容迁移失败: %s", e)
+for _migration in (_migrate_text_columns, _ensure_columns):
+    try:
+        _migration()
+    except Exception as e:  # noqa: BLE001
+        # 迁移失败不阻断服务启动，但要留日志便于排查
+        logger.warning("启动迁移失败 %s: %s", _migration.__name__, e)
 
 
 async def _scheduled_crawl_loop():
-    """定时自动抓取：按查询热点动态调整抓取频率（查询驱动的运营闭环）。
+    """定时自动抓取：按查询热点动态调整抓取优先级（查询驱动的运营闭环）。
 
-    策略：每 6 小时跑一次默认抓取；若某区域查询热度高，则在下一轮优先抓取该区域。
+    策略：每 6 小时跑一次增量抓取；若某区域查询热度高，则优先抓取该区域。
+    启动留 10 分钟宽限期，避免部署后与手动抓取抢全局串行锁。
     """
     from app.services import crawler
     from app.services import feedback_service
     from app.core.database import SessionLocal
 
-    # 启动宽限期：部署后通常马上会手动触发一轮抓取，
-    # 若调度器 30 秒后又自动开一轮，会叠加 QPS 触发高德 10021 限流并产生重复任务。
     await asyncio.sleep(10 * 60)
     while True:
         try:
-            # 1. 统计查询热点，优先抓取热门区域
             db = SessionLocal()
             try:
                 hot = feedback_service.hot_query_regions(db, limit=3)
@@ -86,14 +104,13 @@ async def _scheduled_crawl_loop():
                     crawler.run_crawl("community", city=settings.AMAP_CITY,
                                       district=region["district"], trigger_type="scheduled")
             else:
-                # 无热点时做一次常规增量更新
                 logger.info("定时抓取（常规增量）")
                 crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
                 crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
         except Exception as e:  # noqa: BLE001
             logger.warning("定时抓取异常: %s", e)
 
-        await asyncio.sleep(6 * 3600)  # 6 小时一轮
+        await asyncio.sleep(6 * 3600)
 
 
 @asynccontextmanager
@@ -108,24 +125,56 @@ async def lifespan(app: FastAPI):
 # （nginx 只反代 /api/，/docs 会被 SPA 回退吃掉）
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.1.0",
+    version=settings.APP_VERSION,
+    description=(
+        "银行 / 小区 POI 信息采集与查询系统。数据源为高德官方 Web 服务 API，"
+        "提供地图式 / 列表式 / 组合关联 / 统计查询，并形成"
+        "「抓取 → 查询 → 纠错 → 审核 → 回写 → 再抓取」的完整业务闭环。"
+    ),
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
 )
 
+# CORS：通配来源时必须关闭 credentials，否则浏览器会直接拒绝响应
+_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()] or ["*"]
+_wildcard = "*" in _origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_origins,
+    allow_credentials=not _wildcard,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
 app.include_router(poi_router, prefix="/api")
 
 
-@app.get("/")
+@app.get("/api/health", tags=["system"], summary="健康检查（经 nginx 反代）",
+         include_in_schema=False)
+@app.get("/health", tags=["system"], summary="健康检查（容器内部探活）")
+def health():
+    """探活 + 依赖状态。数据库不可用时返回 503，供 Compose healthcheck / 前端状态灯使用。"""
+    db_ok = True
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as e:  # noqa: BLE001
+        db_ok = False
+        logger.warning("健康检查：数据库连接失败 %s", e)
+    payload = {
+        "status": "ok" if db_ok else "degraded",
+        "app": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "db": "ok" if db_ok else "error",
+        "ai": "llm" if settings.LLM_API_KEY else "rules",
+        "auth": "token" if settings.ADMIN_TOKEN else "off",
+    }
+    return JSONResponse(content=payload, status_code=200 if db_ok else 503)
+
+
+@app.get("/", include_in_schema=False)
 def root():
-    return {"app": settings.APP_NAME, "docs": "/api/docs"}
+    return {"app": settings.APP_NAME, "version": settings.APP_VERSION,
+            "docs": "/api/docs", "health": "/api/health"}

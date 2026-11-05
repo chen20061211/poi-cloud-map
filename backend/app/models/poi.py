@@ -111,17 +111,22 @@ class CrawlTask(Base):
 
 
 class Correction(Base):
-    """用户纠错/补充表：进入审核队列。"""
+    """用户纠错/补充表：进入审核队列。
+
+    ai_suggestion 保存 AI/规则引擎给出的审核建议（可选能力，见 ai_service.py）。
+    旧库通过 main.py 的幂等迁移补列，create_all 不会修改已存在的表。
+    """
     __tablename__ = "corrections"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     target_type = Column(String(32), default="bank")  # bank / community / new_bank / new_community
     target_id = Column(Integer, nullable=True)  # 关联 banks.id 或 communities.id
     poi_name = Column(Text, default="")
-    field = Column(String(64), default="")  # 纠错字段（name/address/phone/price...）
+    field = Column(String(64), default="")  # 纠错字段（必须在 EDITABLE_FIELDS 白名单内）
     old_value = Column(Text, default="")
     new_value = Column(Text, default="")
     note = Column(Text, default="")  # 用户说明
+    ai_suggestion = Column(Text, default="")  # AI 辅助审核建议，降级时仍会有规则引擎结论
     status = Column(String(32), default="pending", index=True)  # pending / approved / rejected
     reviewer = Column(String(64), default="")
     created_at = Column(DateTime, default=datetime.utcnow)

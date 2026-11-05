@@ -10,3 +10,6 @@ __pycache__/
 .env
 *.env
 !*.env.example
+
+# 数据库备份（可能含业务数据，禁止提交）
+backups/

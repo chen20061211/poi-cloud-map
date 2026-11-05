@@ -78,6 +78,16 @@ if [ -n "$AMAP_CITY" ]; then
   set_kv backend/.env AMAP_CITY "$AMAP_CITY"
 fi
 
+# 可选增强：审核令牌 / CORS / AI 服务 / 端口，仅在显式传入时写入根目录 .env
+for K in ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT \
+         POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB HTTP_PORT; do
+  eval "V=\${$K:-}"
+  if [ -n "$V" ]; then
+    set_kv .env "$K" "$V"
+    echo "✅ 已写入可选配置 $K"
+  fi
+done
+
 # ---- 4. 校验实际生效的配置（读真正会被使用的文件）----
 ROOT_KEY=$(grep -E '^AMAP_KEY=' .env | head -1 | cut -d'=' -f2-)
 FE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | head -1 | cut -d'=' -f2-)
@@ -117,6 +127,14 @@ echo "=============================================="
 echo " 部署结果"
 echo "=============================================="
 docker compose ps
+
+echo ""
+echo "🏥 健康检查："
+if curl -sf http://localhost/api/health; then
+  echo ""
+else
+  echo "⚠️  健康检查暂未通过，容器可能仍在启动；稍后执行：curl -s http://localhost/api/health"
+fi
 
 echo ""
 echo "📌 访问地址："

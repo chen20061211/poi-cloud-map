@@ -213,3 +213,125 @@ def test_session_keeps_objects_after_commit():
     """底层防线：commit 后 ORM 实例不应过期（否则列表接口返回空 {}）。"""
     from app.core.database import SessionLocal
     assert SessionLocal.kw.get("expire_on_commit") is False
+
+
+# ============ 安全：纠错字段白名单（防篡改主键 / 内部属性）============
+def test_correction_whitelist_blocks_privileged_fields():
+    """用户不得通过纠错接口改写 id / poi_id / version_id / _sa_* 等敏感属性。"""
+    from app.models.poi import Bank, Correction
+    from app.services import ai_service, feedback_service
+
+    assert "id" not in ai_service.EDITABLE_FIELDS["bank"]
+    assert "poi_id" not in ai_service.EDITABLE_FIELDS["bank"]
+    assert "phone" in ai_service.EDITABLE_FIELDS["bank"]
+
+    bank = Bank(id=7, poi_id="B7", name="原名称", lng=113.9, lat=22.5)
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = bank
+
+    for forbidden in ("id", "poi_id", "version_id", "_sa_instance_state", "created_at"):
+        c = Correction(target_type="bank", target_id=7, field=forbidden, new_value="999")
+        assert feedback_service._apply_correction(db, c) is False
+    assert bank.id == 7 and bank.poi_id == "B7"
+
+
+def test_apply_correction_validates_numeric_ranges():
+    """数值字段必须能转换且落在合理区间，防止离谱值污染统计图表。"""
+    from app.models.poi import Community, Correction
+    from app.services import feedback_service
+
+    community = Community(id=3, poi_id="C3", name="小区", lng=113.9, lat=22.5,
+                          avg_price=50000.0)
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = community
+
+    bad = Correction(target_type="community", target_id=3,
+                     field="avg_price", new_value="999999999")
+    assert feedback_service._apply_correction(db, bad) is False
+    assert community.avg_price == 50000.0
+
+    bad2 = Correction(target_type="community", target_id=3,
+                      field="avg_price", new_value="not-a-number")
+    assert feedback_service._apply_correction(db, bad2) is False
+
+    good = Correction(target_type="community", target_id=3,
+                      field="avg_price", new_value="62000")
+    assert feedback_service._apply_correction(db, good) is True
+    assert community.avg_price == 62000.0
+
+
+def test_correction_schema_rejects_invalid_payload():
+    """Pydantic 请求模型应在边界拦截非法类型与超长输入。"""
+    import pytest
+    from pydantic import ValidationError
+    from app.api.poi_routes import CorrectionIn
+
+    with pytest.raises(ValidationError):
+        CorrectionIn(target_type="not-a-type")
+    with pytest.raises(ValidationError):
+        CorrectionIn(target_type="bank", new_value="x" * 3000)
+    valid = CorrectionIn(target_type="bank", target_id=1, field="phone",
+                         new_value="0755-88888888")
+    assert valid.target_id == 1
+
+
+# ============ AI 服务：默认降级 / 失败降级 / 正常调用 ============
+def test_ai_assess_falls_back_to_rules_without_key(monkeypatch):
+    """纯净服务器不配置 LLM_API_KEY 时，必须走本地规则引擎且给出中文建议。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    r = ai_service.assess_correction("bank", "phone", "", "0755-88888888")
+    assert r["source"] == "rules"
+    assert "规则引擎" in r["suggestion"]
+    assert "规则引擎" in ai_service.format_suggestion(r)
+
+
+def test_ai_assess_degrades_when_llm_fails(monkeypatch):
+    """大模型超时 / 异常不得中断纠错主流程。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "fake-key")
+
+    def boom(*_a, **_kw):
+        raise TimeoutError("LLM timeout")
+
+    monkeypatch.setattr(ai_service, "_llm_assess", boom)
+    r = ai_service.assess_correction("bank", "phone", "", "0755-88888888")
+    assert r["source"] == "rules" and r["degraded"] is True
+    assert "自动降级" in ai_service.format_suggestion(r)
+
+
+def test_ai_assess_uses_llm_when_available(monkeypatch):
+    """配置密钥且服务正常时，返回大模型建议并标注来源。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_service, "_llm_assess",
+                        lambda *a, **kw: {"suggestion": "建议通过：电话格式合法。",
+                                          "source": "llm", "risk": "review", "checks": []})
+    r = ai_service.assess_correction("bank", "phone", "", "0755-88888888")
+    assert r["source"] == "llm"
+    assert "[大模型]" in ai_service.format_suggestion(r)
+
+
+# ============ 排序白名单 / 新列 ============
+def test_sort_column_whitelist_falls_back_to_pk():
+    """非法排序字段应回退主键，不能把 getattr 拿到的非列属性送进 ORDER BY。"""
+    from app.models.poi import Bank
+    from app.services.poi_service import BANK_SORTABLE, _sort_column
+
+    assert _sort_column(Bank, "name", BANK_SORTABLE, Bank.id) is Bank.name
+    assert _sort_column(Bank, "__table__", BANK_SORTABLE, Bank.id) is Bank.id
+    assert _sort_column(Bank, "metadata", BANK_SORTABLE, Bank.id) is Bank.id
+
+
+def test_correction_has_ai_suggestion_column():
+    """AI 建议列必须是无长度上限的 Text（旧库由启动时幂等迁移补列）。"""
+    from sqlalchemy import Text
+    from app.models.poi import Correction
+
+    assert isinstance(Correction.__table__.c.ai_suggestion.type, Text)

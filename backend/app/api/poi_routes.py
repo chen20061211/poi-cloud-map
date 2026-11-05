@@ -1,39 +1,88 @@
-"""赛题四：银行/小区 POI 查询与反馈 API 路由。"""
-from fastapi import APIRouter, Depends, Query
+"""赛题四：银行 / 小区 POI 采集与查询 REST 接口（13 个业务接口）。
+
+接口契约约定（对应评分项「接口定义规范」）：
+- 入参统一用 Query 或 Pydantic 模型显式声明，并做类型 / 边界 / 白名单校验；
+- 错误返回标准 HTTP 状态码（400 / 401 / 404 / 409），不返回 200 + {"error": ...}；
+- 每个接口带 summary 与 docstring，Swagger（/api/docs）即核心接口定义文档；
+- 写操作（审核）支持可选令牌鉴权，未配置 ADMIN_TOKEN 时不启用，便于纯净演示。
+"""
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
-from app.services import poi_service, feedback_service
-from app.services import crawler
+from app.services import crawler, feedback_service, poi_service
 
 router = APIRouter(prefix="/poi", tags=["poi"])
 
 
+# ============ 请求模型（Pydantic v2）============
+class CorrectionIn(BaseModel):
+    """用户提交的纠错 / 补充内容。"""
+
+    target_type: Literal["bank", "community", "new_bank", "new_community"] = "bank"
+    target_id: int | None = Field(None, ge=1, description="已有 POI 的主键 id")
+    poi_name: str = Field("", max_length=200, description="POI 名称，便于审核人识别")
+    field: str = Field("", max_length=64, description="纠错字段，须在白名单内")
+    old_value: str = Field("", max_length=2000)
+    new_value: str = Field("", max_length=2000)
+    note: str = Field("", max_length=500, description="用户补充说明")
+
+
+class ReviewIn(BaseModel):
+    """审核动作。"""
+
+    approve: bool
+    reviewer: str = Field("admin", max_length=64)
+
+
+def require_admin(x_admin_token: str | None = Header(None, alias="X-Admin-Token")):
+    """审核接口的可选鉴权。
+
+    未配置 ADMIN_TOKEN 时直接放行（比赛演示/纯净服务器零依赖）；
+    配置后必须携带 X-Admin-Token，防止任意访客篡改主表数据。
+    """
+    if settings.ADMIN_TOKEN and x_admin_token != settings.ADMIN_TOKEN:
+        raise HTTPException(status_code=401, detail="审核令牌无效")
+
+
 # ============ 抓取 ============
-@router.post("/crawl")
+@router.post("/crawl", summary="触发一次 POI 抓取任务")
 def trigger_crawl(
-    category: str = Query("bank", description="bank / community"),
-    city: str | None = Query(None),
-    district: str | None = Query(None),
-    keyword: str | None = Query(None),
+    category: Literal["bank", "community"] = Query("bank", description="抓取类别"),
+    city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
+    district: str | None = Query(None, max_length=64, description="区县"),
+    keyword: str | None = Query(None, max_length=100, description="搜索关键词，如「银行」"),
     db: Session = Depends(get_db),
 ):
-    """手动触发抓取（也可定时调用）。"""
+    """手动触发抓取，立即返回 task_id；实际抓取在后台线程执行，
+    状态与失败原因写入 crawl_tasks，可由「抓取任务列表」轮询。
+
+    注意：抓取引擎有全局串行锁，请一次只触发一个任务，等 done 后再发下一个。
+    """
     task_id = crawler.run_crawl(category, city, district, keyword, trigger_type="manual")
     return {"task_id": task_id, "status": "started"}
 
 
-@router.get("/crawl/tasks")
+@router.get("/crawl/tasks", summary="查询最近 20 条抓取任务")
 def list_crawl_tasks(db: Session = Depends(get_db)):
+    """返回任务状态、抓到条数、新增条数与失败原因（失败可观测）。"""
     from app.models.poi import CrawlTask
+
     tasks = db.query(CrawlTask).order_by(CrawlTask.id.desc()).limit(20).all()
     return {
         "items": [
             {
                 "id": t.id, "category": t.category, "city": t.city,
+                "district": t.district, "keyword": t.keyword,
                 "trigger_type": t.trigger_type, "status": t.status,
                 "total_count": t.total_count, "new_count": t.new_count,
-                "error": t.error, "created_at": t.created_at.isoformat() if t.created_at else None,
+                "error": t.error,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "finished_at": t.finished_at.isoformat() if t.finished_at else None,
             }
             for t in tasks
         ]
@@ -41,38 +90,47 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
 
 
 # ============ 列表查询 ============
-@router.get("/banks")
+@router.get("/banks", summary="银行网点列表（筛选 / 排序 / 分页）")
 def get_banks(
-    city: str | None = Query(None),
-    district: str | None = Query(None),
-    bank_type: str | None = Query(None),
-    keyword: str | None = Query(None),
+    city: str | None = Query(None, max_length=64),
+    district: str | None = Query(None, max_length=64),
+    bank_type: str | None = Query(None, max_length=64, description="如「招商银行」，模糊匹配"),
+    keyword: str | None = Query(None, max_length=100, description="按名称模糊搜索"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    sort_by: str = Query("id"),
-    order: str = Query("asc"),
+    sort_by: str = Query("id", description="允许：id/name/district/bank_type/created_at/updated_at"),
+    order: Literal["asc", "desc"] = Query("asc"),
     db: Session = Depends(get_db),
 ):
+    """返回 {total, page, page_size, items}；同时写入 query_logs 供热点分析。
+
+    排序字段经过白名单校验，非法值自动回退为主键排序，不会产生 500。
+    """
     return poi_service.list_banks(
         db, city, district, bank_type, keyword, page, page_size, sort_by, order
     )
 
 
-@router.get("/communities")
+@router.get("/communities", summary="小区列表（价格 / 年代 / 分页）")
 def get_communities(
-    city: str | None = Query(None),
-    district: str | None = Query(None),
-    price_min: float | None = Query(None),
-    price_max: float | None = Query(None),
-    year_min: int | None = Query(None),
-    year_max: int | None = Query(None),
-    keyword: str | None = Query(None),
+    city: str | None = Query(None, max_length=64),
+    district: str | None = Query(None, max_length=64),
+    price_min: float | None = Query(None, ge=0, description="最低均价（元/㎡）"),
+    price_max: float | None = Query(None, ge=0, description="最高均价（元/㎡）"),
+    year_min: int | None = Query(None, ge=1900, le=2100),
+    year_max: int | None = Query(None, ge=1900, le=2100),
+    keyword: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    sort_by: str = Query("id"),
-    order: str = Query("asc"),
+    sort_by: str = Query("id", description="允许：id/name/district/built_year/avg_price/property_fee/created_at/updated_at"),
+    order: Literal["asc", "desc"] = Query("asc"),
     db: Session = Depends(get_db),
 ):
+    """房产字段由「模拟数据 + 用户纠错」补齐，为空时不参与区间筛选。"""
+    if price_min is not None and price_max is not None and price_min > price_max:
+        raise HTTPException(status_code=400, detail="price_min 不能大于 price_max")
+    if year_min is not None and year_max is not None and year_min > year_max:
+        raise HTTPException(status_code=400, detail="year_min 不能大于 year_max")
     return poi_service.list_communities(
         db, city, district, price_min, price_max, year_min, year_max,
         keyword, page, page_size, sort_by, order
@@ -80,69 +138,102 @@ def get_communities(
 
 
 # ============ 地图查询 ============
-@router.get("/map")
+@router.get("/map", summary="地图点位（按图层返回经纬度）")
 def get_map_points(
-    city: str | None = Query(None),
-    district: str | None = Query(None),
-    layers: str | None = Query(None, description="bank,community"),
+    city: str | None = Query(None, max_length=64),
+    district: str | None = Query(None, max_length=64),
+    layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
     db: Session = Depends(get_db),
 ):
-    layer_list = [s for s in (layers or "").split(",") if s] or None
+    """坐标系为 GCJ-02，与高德 JS API 一致，可直接用于 Marker 标注。"""
+    allowed = {"bank", "community"}
+    layer_list = [s.strip() for s in (layers or "").split(",")
+                  if s.strip() in allowed] or None
     return poi_service.map_points(db, city, district, layer_list)
 
 
-# ============ 组合关联查询 ============
-@router.get("/community/{community_id}/nearby-banks")
-def nearby_banks(community_id: int, radius: int = Query(1000), db: Session = Depends(get_db)):
-    return poi_service.banks_near_community(db, community_id, radius)
+# ============ 组合关联查询（Haversine）============
+@router.get("/community/{community_id}/nearby-banks", summary="某小区周边银行")
+def nearby_banks(
+    community_id: int,
+    radius: int = Query(1000, ge=100, le=50000, description="搜索半径（米）"),
+    db: Session = Depends(get_db),
+):
+    """按球面距离升序返回，每条附带 distance（米）。"""
+    result = poi_service.banks_near_community(db, community_id, radius)
+    if result["community"] is None:
+        raise HTTPException(status_code=404, detail="小区不存在")
+    return result
 
 
-@router.get("/bank/{bank_id}/nearby-communities")
-def nearby_communities(bank_id: int, radius: int = Query(2000), db: Session = Depends(get_db)):
-    return poi_service.communities_near_bank(db, bank_id, radius)
+@router.get("/bank/{bank_id}/nearby-communities", summary="某银行服务范围内小区")
+def nearby_communities(
+    bank_id: int,
+    radius: int = Query(2000, ge=100, le=50000, description="搜索半径（米）"),
+    db: Session = Depends(get_db),
+):
+    """按球面距离升序返回，每条附带 distance（米）。"""
+    result = poi_service.communities_near_bank(db, bank_id, radius)
+    if result["bank"] is None:
+        raise HTTPException(status_code=404, detail="银行不存在")
+    return result
 
 
 # ============ 统计图表 ============
-@router.get("/stats/bank-density")
-def bank_density(city: str | None = Query(None), db: Session = Depends(get_db)):
+@router.get("/stats/bank-density", summary="各区县银行网点密度")
+def bank_density(city: str | None = Query(None, max_length=64),
+                 db: Session = Depends(get_db)):
     return {"items": poi_service.bank_density_stats(db, city)}
 
 
-@router.get("/stats/price-distribution")
-def price_distribution(city: str | None = Query(None), db: Session = Depends(get_db)):
+@router.get("/stats/price-distribution", summary="小区均价分布")
+def price_distribution(city: str | None = Query(None, max_length=64),
+                       db: Session = Depends(get_db)):
     return {"items": poi_service.price_distribution(db, city)}
 
 
-@router.get("/stats/hot-regions")
+@router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
 def hot_regions(db: Session = Depends(get_db)):
     return {"items": feedback_service.hot_query_regions(db)}
 
 
-# ============ 用户反馈 / 纠错 ============
-@router.post("/corrections")
-def submit_correction(body: dict, db: Session = Depends(get_db)):
-    return feedback_service.submit_correction(
-        db,
-        target_type=body.get("target_type", "bank"),
-        target_id=body.get("target_id"),
-        poi_name=body.get("poi_name", ""),
-        field=body.get("field", ""),
-        old_value=body.get("old_value", ""),
-        new_value=body.get("new_value", ""),
-        note=body.get("note", ""),
-    )
+# ============ 用户反馈 / 纠错（业务闭环）============
+@router.post("/corrections", summary="提交纠错并生成 AI 审核建议")
+def submit_correction(body: CorrectionIn, db: Session = Depends(get_db)):
+    """写入审核队列（pending）。返回 AI 建议文本与来源（llm / rules）。
+
+    AI 服务不可用时自动降级为规则引擎，接口永远可用。
+    """
+    try:
+        return feedback_service.submit_correction(
+            db,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            poi_name=body.poi_name,
+            field=body.field,
+            old_value=body.old_value,
+            new_value=body.new_value,
+            note=body.note,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-@router.get("/corrections")
-def list_corrections(status: str | None = Query(None), db: Session = Depends(get_db)):
+@router.get("/corrections", summary="纠错审核队列")
+def list_corrections(
+    status: Literal["pending", "approved", "rejected"] | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """管理端按状态查看队列，含字段、新旧值、AI 审核建议与审核人。"""
     items = feedback_service.list_corrections(db, status)
     return {
         "items": [
             {
                 "id": c.id, "target_type": c.target_type, "target_id": c.target_id,
-                "poi_name": c.poi_name, "field": c.field, "old_value": c.old_value,
-                "new_value": c.new_value, "note": c.note, "status": c.status,
-                "reviewer": c.reviewer,
+                "poi_name": c.poi_name, "field": c.field,
+                "old_value": c.old_value, "new_value": c.new_value,
+                "note": c.note, "ai_suggestion": c.ai_suggestion or "",
+                "status": c.status, "reviewer": c.reviewer,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
             }
             for c in items
@@ -150,10 +241,20 @@ def list_corrections(status: str | None = Query(None), db: Session = Depends(get
     }
 
 
-@router.post("/corrections/{correction_id}/review")
-def review_correction(correction_id: int, body: dict, db: Session = Depends(get_db)):
-    return feedback_service.review_correction(
-        db, correction_id,
-        approve=bool(body.get("approve", False)),
-        reviewer=body.get("reviewer", "admin"),
+@router.post("/corrections/{correction_id}/review",
+             summary="审核纠错并通过后回写主表",
+             dependencies=[Depends(require_admin)])
+def review_correction(correction_id: int, body: ReviewIn,
+                      db: Session = Depends(get_db)):
+    """通过后按字段白名单更新 banks / communities，并写入 data_versions。
+
+    若配置为可选 ADMIN_TOKEN，需携带请求头 X-Admin-Token。
+    """
+    result = feedback_service.review_correction(
+        db, correction_id, approve=body.approve, reviewer=body.reviewer
     )
+    if "error" in result:
+        if result["error"] == "correction not found":
+            raise HTTPException(status_code=404, detail="纠错记录不存在")
+        raise HTTPException(status_code=409, detail="该纠错已审核，不能重复处理")
+    return result

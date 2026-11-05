@@ -30,14 +30,14 @@
         <div v-for="p in dataSources" :key="p.key" class="platform-row">
           <span class="p-dot" :style="{ '--pc': p.color }"></span>
           <span class="p-name">{{ p.name }}</span>
-          <span class="p-state" :class="{ off: !p.active }">{{ p.active ? '已接入' : '待接入' }}</span>
+          <span class="p-state" :class="p.tone">{{ p.state }}</span>
         </div>
       </div>
 
       <div class="side-footer">
         <span class="sys-dot" :class="{ off: !healthy }"></span>
         <span>{{ healthy ? '服务运行中' : '服务异常' }}</span>
-        <span class="ver">v0.2.0</span>
+        <span class="ver">v{{ version }}</span>
       </div>
     </aside>
 
@@ -65,7 +65,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { fetchHotRegions } from './api/poi.js'
+import { fetchHealth } from './api/poi.js'
 import MapView from './views/MapView.vue'
 import ListView from './views/ListView.vue'
 import StatsView from './views/StatsView.vue'
@@ -74,6 +74,8 @@ import './styles/global.css'
 
 const active = ref('map')
 const healthy = ref(true)
+const version = ref('1.0.0')
+const aiMode = ref('rules')
 
 const views = [
   {
@@ -102,11 +104,16 @@ const views = [
   },
 ]
 
-const dataSources = [
-  { key: 'amap', name: '高德地图', color: '#3370ff', active: true },
-  { key: 'correction', name: '用户纠错', color: '#07c160', active: true },
-  { key: 'estate', name: '房产网站', color: '#ff8800', active: false },
-]
+// 数据源状态如实标注合规策略：房产字段不爬房产网站，由模拟数据 + 用户纠错补齐
+const dataSources = computed(() => [
+  { key: 'amap', name: '高德官方 API', color: '#3370ff', state: '已接入', tone: 'ok' },
+  { key: 'correction', name: '用户纠错', color: '#07c160', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#ff8800', state: '模拟+纠错', tone: 'muted' },
+  {
+    key: 'ai', name: 'AI 审核', color: '#a855f7',
+    state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
+  },
+])
 
 const current = computed(() => views.find((v) => v.key === active.value))
 
@@ -121,9 +128,12 @@ const today = new Date().toLocaleDateString('zh-CN', {
 })
 
 onMounted(async () => {
+  // 真实探活：后端 /api/health 会连库检查，数据库异常时状态灯变红
   try {
-    await fetchHotRegions()
-    healthy.value = true
+    const r = await fetchHealth()
+    healthy.value = r.status === 'ok'
+    version.value = r.version || version.value
+    aiMode.value = r.ai || 'rules'
   } catch {
     healthy.value = false
   }
@@ -260,8 +270,8 @@ onMounted(async () => {
   color: #4ade80;
 }
 
-.p-state.off {
-  color: #6b7484;
+.p-state.muted {
+  color: #8a93a3;
 }
 
 /* 底部 */

@@ -4,52 +4,87 @@
     <div ref="mapEl" class="map-canvas"></div>
 
     <!-- 图层切换 -->
-    <div class="layer-switch">
-      <button class="layer-btn" :class="{ on: layers.bank }" @click="toggleLayer('bank')">
+    <div class="layer-switch" role="group" aria-label="图层切换">
+      <button
+        class="layer-btn"
+        :class="{ on: layers.bank }"
+        :aria-pressed="layers.bank"
+        title="显示 / 隐藏银行网点"
+        @click="toggleLayer('bank')"
+      >
         <span class="dot bank"></span> 银行
       </button>
-      <button class="layer-btn" :class="{ on: layers.community }" @click="toggleLayer('community')">
+      <button
+        class="layer-btn"
+        :class="{ on: layers.community }"
+        :aria-pressed="layers.community"
+        title="显示 / 隐藏小区"
+        @click="toggleLayer('community')"
+      >
         <span class="dot community"></span> 小区
       </button>
-      <button class="layer-btn ghost" @click="resetView">重置视图</button>
+      <button class="layer-btn ghost" title="重置地图视角" aria-label="重置视图" @click="resetView">重置视图</button>
     </div>
 
-    <!-- 信息弹窗（自定义） -->
+    <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
+    <div v-if="mapHint && !pageError && !loading" class="map-hint" role="status">
+      {{ mapHint }}
+    </div>
+
+    <!-- 全局错误态：用 Vue 状态渲染，不再使用 innerHTML -->
+    <div v-if="pageError" class="map-error" role="alert">
+      <span class="err-text">{{ pageError }}</span>
+      <button class="mini-btn" title="重新加载" @click="retry">重试</button>
+      <button class="close" aria-label="关闭提示" @click="pageError = ''">×</button>
+    </div>
+
+    <!-- 信息弹窗（自定义，尽量跟随 marker 的像素位置） -->
     <div v-if="popup.visible" class="info-popup" :style="popup.style">
-      <button class="close" @click="popup.visible = false">×</button>
+      <button class="close" aria-label="关闭弹窗" @click="popup.visible = false">×</button>
       <template v-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
         <p v-if="popup.data.phone">📞 {{ popup.data.phone }}</p>
-        <button class="mini-btn" @click="showNearby('bank', popup.data)">查看周边小区</button>
+        <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
       </template>
       <template v-else>
         <h4>{{ popup.data.name }}</h4>
         <p v-if="popup.data.avg_price">💰 均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡</p>
         <p v-if="popup.data.built_year">🏗️ {{ popup.data.built_year }}年建成</p>
         <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
-        <button class="mini-btn" @click="showNearby('community', popup.data)">查看周边银行</button>
+        <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
       </template>
     </div>
 
     <!-- 关联查询结果面板 -->
-    <div v-if="nearby.visible" class="nearby-panel">
+    <div v-if="nearby.visible" class="nearby-panel" role="region" :aria-label="nearby.title">
       <div class="nearby-head">
         <strong>{{ nearby.title }}</strong>
-        <button class="close" @click="nearby.visible = false">×</button>
+        <button class="close" aria-label="关闭面板" @click="nearby.visible = false">×</button>
       </div>
-      <div class="nearby-list">
-        <div v-for="item in nearby.items" :key="item.id" class="nearby-item">
-          <span class="n-name">{{ item.name }}</span>
-          <span class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+      <div class="nearby-list" role="list" aria-label="周边结果列表">
+        <!-- 加载态 -->
+        <p v-if="nearby.loading" class="empty">正在查询周边数据…</p>
+        <!-- 错误态 -->
+        <div v-else-if="nearby.error" class="nearby-error" role="alert">
+          <p>{{ nearby.error }}</p>
+          <button class="mini-btn" title="重新查询" @click="retryNearby">重试</button>
         </div>
-        <p v-if="!nearby.items.length" class="empty">周边暂无数据</p>
+        <!-- 空态 -->
+        <p v-else-if="!nearby.items.length" class="empty">附近暂时没有找到相关点位，换个点试试吧</p>
+        <!-- 数据列表 -->
+        <template v-else>
+          <div v-for="item in nearby.items" :key="item.id" class="nearby-item" role="listitem">
+            <span class="n-name">{{ item.name }}</span>
+            <span class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+          </div>
+        </template>
       </div>
     </div>
 
     <!-- 加载态 -->
-    <div v-if="loading" class="loading-mask">加载中…</div>
+    <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
   </div>
 </template>
 
@@ -60,32 +95,27 @@ import { fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities } from '../api
 
 const mapEl = ref(null)
 const loading = ref(false)
+const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
+const mapHint = ref('') // 空地图提示文案
 let map = null
 let markers = []
 
 const layers = reactive({ bank: true, community: true })
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {} })
-const nearby = reactive({ visible: false, title: '', items: [] })
+const nearby = reactive({
+  visible: false,
+  title: '',
+  items: [],
+  loading: false,
+  error: '',
+  type: '',
+  data: null, // 保存查询参数，便于「重试」
+})
 
 const city = '深圳'
+const CENTER = [114.057868, 22.543099]
 
-onMounted(async () => {
-  try {
-    const AMap = await loadAMap()
-    map = new AMap.Map(mapEl.value, {
-      zoom: 12,
-      center: [114.057868, 22.543099], // 深圳中心
-      viewMode: '2D',
-    })
-    await loadPoints()
-  } catch (e) {
-    loading.value = false
-    console.error('地图初始化失败：', e.message)
-    if (mapEl.value) {
-      mapEl.value.innerHTML = `<div style="padding:40px;text-align:center;color:#86909c">地图加载失败：${e.message}</div>`
-    }
-  }
-})
+onMounted(initMap)
 
 onBeforeUnmount(() => {
   if (map) {
@@ -94,23 +124,66 @@ onBeforeUnmount(() => {
   }
 })
 
-async function loadPoints() {
+// 初始化地图：失败时用 Vue 状态提示，不再写 innerHTML，避免 XSS
+async function initMap() {
+  pageError.value = ''
+  mapHint.value = ''
   loading.value = true
   try {
+    const AMap = await loadAMap()
+    if (!map) {
+      map = new AMap.Map(mapEl.value, {
+        zoom: 12,
+        center: CENTER, // 深圳中心
+        viewMode: '2D',
+      })
+    }
+  } catch (e) {
+    pageError.value = '地图加载失败：' + (e?.message || '请检查网络或高德 Key 配置')
+    loading.value = false
+    return
+  }
+  // 点位加载自身接管 loading 的收尾
+  await loadPoints()
+}
+
+async function loadPoints() {
+  pageError.value = ''
+  mapHint.value = ''
+  loading.value = true
+  try {
+    // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
+    if (!layers.bank && !layers.community) {
+      clearMarkers()
+      mapHint.value = '当前未开启任何图层，点击左上角「银行」或「小区」即可显示点位'
+      return
+    }
     const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
     const data = await fetchMapPoints({ city, layers: layerStr })
     renderMarkers(data)
+    const count = (data?.banks?.length || 0) + (data?.communities?.length || 0)
+    if (!count) {
+      mapHint.value = '该区域暂时没有银行或小区数据，可在「数据运营」里触发一次抓取'
+    }
+  } catch (e) {
+    pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
     loading.value = false
   }
 }
 
-function renderMarkers(data) {
-  markers.forEach((m) => map.remove(m))
+function clearMarkers() {
+  if (map) markers.forEach((m) => map.remove(m))
   markers = []
+}
+
+function renderMarkers(data) {
+  clearMarkers()
+  const banks = data?.banks || []
+  const communities = data?.communities || []
 
   if (layers.bank) {
-    data.banks.forEach((b) => {
+    banks.forEach((b) => {
       const marker = new window.AMap.Marker({
         position: [b.lng, b.lat],
         title: b.name,
@@ -126,7 +199,7 @@ function renderMarkers(data) {
     })
   }
   if (layers.community) {
-    data.communities.forEach((c) => {
+    communities.forEach((c) => {
       const marker = new window.AMap.Marker({
         position: [c.lng, c.lat],
         title: c.name,
@@ -143,28 +216,55 @@ function renderMarkers(data) {
   }
 }
 
-function toggleLayer() {
+// 真正切换对应图层状态，再重新拉点
+function toggleLayer(key) {
+  if (key !== 'bank' && key !== 'community') return
+  layers[key] = !layers[key]
+  popup.visible = false
   loadPoints()
 }
 
 function resetView() {
   if (map) {
-    map.setZoomAndCenter(12, [114.057868, 22.543099])
+    map.setZoomAndCenter(12, CENTER)
   }
 }
 
+// 弹窗跟随 marker 像素位置；lngLatToContainer 不可用时回退固定定位
 function openPopup(type, data) {
-  // 用地图容器内坐标定位弹窗（简化：固定左上角）
   popup.type = type
   popup.data = data
-  popup.style = { top: '80px', right: '20px' }
+  let left = 20
+  let top = 80
+  try {
+    const lng = Number(data.lng)
+    const lat = Number(data.lat)
+    if (map && Number.isFinite(lng) && Number.isFinite(lat) && typeof map.lngLatToContainer === 'function') {
+      const p = map.lngLatToContainer([lng, lat])
+      const w = mapEl.value?.clientWidth || 0
+      const h = mapEl.value?.clientHeight || 0
+      const popupW = 280
+      if (w && h && p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+        // 限幅，避免弹窗超出地图容器
+        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - popupW - 8, 8))
+        top = Math.min(Math.max(p.y - 24, 8), Math.max(h - 150, 8))
+      }
+    }
+  } catch (e) {
+    // 定位失败时保留默认固定位置，不影响弹窗使用
+  }
+  popup.style = { left: `${left}px`, top: `${top}px` }
   popup.visible = true
 }
 
 async function showNearby(type, data) {
+  nearby.type = type
+  nearby.data = data
   nearby.visible = true
   nearby.title = type === 'bank' ? `${data.name} 服务范围内的小区` : `${data.name} 周边的银行`
   nearby.items = []
+  nearby.error = ''
+  nearby.loading = true
   try {
     if (type === 'bank') {
       const res = await fetchNearbyCommunities(data.id)
@@ -174,8 +274,20 @@ async function showNearby(type, data) {
       nearby.items = res.banks || []
     }
   } catch (e) {
-    nearby.items = []
+    // 不再静默清空，给出可读错误 + 重试入口
+    nearby.error = '周边数据加载失败：' + (e?.message || '网络异常，请稍后重试')
+  } finally {
+    nearby.loading = false
   }
+}
+
+function retryNearby() {
+  if (nearby.type && nearby.data) showNearby(nearby.type, nearby.data)
+}
+
+function retry() {
+  if (map) loadPoints()
+  else initMap()
 }
 </script>
 
@@ -197,6 +309,8 @@ async function showNearby(type, data) {
   left: 16px;
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 32px);
   z-index: 10;
 }
 .layer-btn {
@@ -226,6 +340,40 @@ async function showNearby(type, data) {
 }
 .dot.bank { background: #f53f3f; }
 .dot.community { background: #3370ff; }
+
+/* 空地图 / 错误提示 */
+.map-hint,
+.map-error {
+  position: absolute;
+  left: 50%;
+  top: 70px;
+  transform: translateX(-50%);
+  z-index: 15;
+  background: var(--surface);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-2);
+  font-size: 13px;
+  color: var(--t2);
+  max-width: calc(100% - 32px);
+  text-align: center;
+}
+.map-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+.map-error .err-text {
+  flex: 1;
+  text-align: left;
+  word-break: break-word;
+}
+.map-error .close {
+  position: static;
+}
+
 .info-popup {
   position: absolute;
   z-index: 20;
@@ -233,17 +381,19 @@ async function showNearby(type, data) {
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   padding: 16px 18px;
-  min-width: 220px;
-  max-width: 280px;
+  min-width: 200px;
+  max-width: min(280px, calc(100vw - 32px));
 }
 .info-popup h4 {
   font-size: 15px;
   margin-bottom: 6px;
+  word-break: break-word;
 }
 .info-popup p {
   font-size: 12.5px;
   color: var(--t2);
   margin: 4px 0;
+  word-break: break-word;
 }
 .info-popup .tag {
   display: inline-block;
@@ -278,7 +428,8 @@ async function showNearby(type, data) {
   background: var(--surface);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
-  width: 260px;
+  width: min(260px, calc(100vw - 32px));
+  max-width: calc(100% - 32px);
   max-height: 320px;
   display: flex;
   flex-direction: column;
@@ -291,6 +442,9 @@ async function showNearby(type, data) {
   border-bottom: 1px solid var(--border);
   font-size: 14px;
 }
+.nearby-head strong {
+  word-break: break-word;
+}
 .nearby-list {
   overflow-y: auto;
   padding: 8px 0;
@@ -298,11 +452,22 @@ async function showNearby(type, data) {
 .nearby-item {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 16px;
   font-size: 13px;
 }
-.n-name { color: var(--t1); }
-.n-dist { color: var(--t3); font-size: 12px; }
+.n-name { color: var(--t1); word-break: break-word; }
+.n-dist { color: var(--t3); font-size: 12px; flex-shrink: 0; }
+.nearby-error {
+  padding: 16px;
+  text-align: center;
+  color: var(--danger);
+  font-size: 12.5px;
+  word-break: break-word;
+}
+.nearby-error .mini-btn {
+  background: var(--danger);
+}
 .empty {
   text-align: center;
   color: var(--t3);
@@ -318,5 +483,16 @@ async function showNearby(type, data) {
   justify-content: center;
   z-index: 30;
   color: var(--t2);
+}
+
+@media (max-width: 768px) {
+  .info-popup,
+  .nearby-panel {
+    max-width: calc(100vw - 32px);
+  }
+  .nearby-panel {
+    right: 8px;
+    top: 72px;
+  }
 }
 </style>

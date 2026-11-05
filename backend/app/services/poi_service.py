@@ -13,6 +13,22 @@ from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community, QueryLog
 
+# 排序字段白名单：避免 getattr() 取到 metadata / __table__ 等非列属性导致 500，
+# 同时把可按业务字段排序的能力明确写进接口契约。
+BANK_SORTABLE = {"id", "name", "district", "bank_type", "created_at", "updated_at"}
+COMMUNITY_SORTABLE = {
+    "id", "name", "district", "built_year", "avg_price",
+    "property_fee", "created_at", "updated_at",
+}
+
+
+def _sort_column(model, sort_by: str, allowed: set[str], default):
+    """只在白名单内解析排序列，非法值静默回退到主键排序。"""
+    if sort_by not in allowed:
+        return default
+    col = getattr(model, sort_by, None)
+    return col if col is not None else default
+
 
 def _haversine(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     """计算两点球面距离（米）。"""
@@ -89,7 +105,7 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
         q = q.filter(Bank.name.ilike(f"%{keyword}%"))
 
     total = q.count()
-    sort_col = getattr(Bank, sort_by, Bank.id)
+    sort_col = _sort_column(Bank, sort_by, BANK_SORTABLE, Bank.id)
     q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
     items = [_bank_to_dict(b) for b in
@@ -123,7 +139,7 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
         q = q.filter(Community.name.ilike(f"%{keyword}%"))
 
     total = q.count()
-    sort_col = getattr(Community, sort_by, Community.id)
+    sort_col = _sort_column(Community, sort_by, COMMUNITY_SORTABLE, Community.id)
     q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
     items = [_community_to_dict(c) for c in

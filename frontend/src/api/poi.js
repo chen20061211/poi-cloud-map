@@ -5,6 +5,12 @@ const http = axios.create({
   timeout: 20000,
 })
 
+// ============ 系统 ============
+// 侧边栏状态灯：真实探活（含数据库连通性），不再用业务接口冒充健康检查
+export function fetchHealth() {
+  return http.get('/health').then((r) => r.data)
+}
+
 // ============ 抓取 ============
 export function triggerCrawl(params = {}) {
   return http.post('/poi/crawl', null, { params }).then((r) => r.data)

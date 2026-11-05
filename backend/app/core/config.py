@@ -1,21 +1,44 @@
-"""应用配置：从环境变量 / .env 读取。"""
+"""应用配置：统一从环境变量 / .env 读取，所有可选项都有安全默认值。
+
+部署约定：
+- Docker Compose 读取**根目录 .env**，把变量注入容器环境；
+- 本地直接运行后端时读取 backend/.env；
+- 前端 VITE_* 变量在 build 阶段由 Vite 内联进静态产物。
+所有新增配置项均为「可选」，不配置时系统仍可在纯净服务器零依赖启动。
+"""
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     APP_NAME: str = "POI云图·银行小区信息采集与查询系统"
+    APP_VERSION: str = "1.0.0"  # 前端侧边栏、/health 与 API 文档共用
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/messagehub"
 
-    # 高德地图开放平台（POI 抓取）
+    # ---- 高德地图开放平台（POI 抓取，必填）----
     AMAP_KEY: str = ""
-    AMAP_CITY: str = "深圳"  # 默认抓取城市，可扩展
+    AMAP_CITY: str = "深圳"
 
+    # ---- 安全配置 ----
     SECRET_KEY: str = "change-me-in-production"
+    # 审核接口鉴权：为空表示不启用（便于演示与纯净部署）；
+    # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
+    ADMIN_TOKEN: str = ""
+    # 允许的前端来源，逗号分隔；"*" 表示不限制（此时自动关闭 credentials）
+    CORS_ORIGINS: str = "*"
+
+    # ---- 可选 AI 服务（辅助纠错审核）----
+    # 不配置 LLM_API_KEY 时自动降级为本地规则引擎，系统功能不受影响。
+    LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.deepseek.com/v1"
+    LLM_MODEL: str = "deepseek-chat"
+    LLM_TIMEOUT: float = 6.0
 
 
 settings = Settings()

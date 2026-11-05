@@ -1,104 +1,183 @@
-# POI 云图 —— 银行·小区信息采集与查询系统（赛题四）
+# POI 云图 · 银行 / 小区信息采集与查询系统（赛题四）
 
-自动抓取银行、小区 POI 信息，提供地图式 + 列表式多维度查询，形成「数据抓取 → 清洗存储 → 查询展示 → 用户反馈 → 触发更新」的完整业务闭环。
+> 自动抓取银行、小区 POI 信息，提供地图式 + 列表式多维度查询，形成
+> **「抓取 → 清洗存储 → 查询展示 → 用户反馈 → 审核回写 → 触发更新」** 的完整业务闭环。
 
-## 核心能力
+| 项目 | 说明 |
+|------|------|
+| 赛题 | 四 · 银行/小区信息采集与查询系统 |
+| 技术栈 | Vue 3 + Vite + 高德 JS API ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 ／ Docker Compose |
+| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重） |
+| 部署状态 | 三容器一键部署，已在阿里云 ECS 完成端到端线上验收 |
+| 测试 | `25 passed`（见 `docs/项目文档.md` 4.1） |
 
-- **数据抓取**：高德地图「搜索 POI」API（合法、免费额度），支持定时 + 手动 + 反馈触发，增量更新与去重
-- **多维度查询**：地图式（图层切换/信息弹窗/关联查询）、列表式（筛选/排序/分页）、组合关联查询、统计图表
-- **业务闭环**：用户纠错/补充 → 审核 → 更新库 → 同步展示；查询热点驱动抓取频率调整
-- **合规**：官方 API 抓取，遵守限频，不爬房产网站（房产字段用模拟 + 用户纠错补齐）
+---
 
-## 技术栈
+## 一、核心能力
 
-- 后端：Python / FastAPI + SQLAlchemy
-- 前端：Vue 3 + Vite + 高德地图 JS API
-- 数据库：PostgreSQL 15
-- 部署：Docker / Docker Compose
+- **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
+- **多维度查询**：地图标注与图层切换、列表筛选排序分页、Haversine 组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
+- **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
+- **合规**：不爬房产网站。高德不返回的房产字段（均价 / 建成年代 / 物业费）由「模拟数据 + 用户纠错」补齐
+- **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
+- **工程化**：可选审核令牌鉴权、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
 
-## 目录结构
+---
+
+## 二、参赛材料索引
+
+官方《比赛设计文档》要求按阶段提交，本仓库文件与之一一对应：
+
+| 阶段 | 官方要求 | 本仓库文件 |
+|------|---------|-----------|
+| 初赛 11/20 | 设计文档精简版（≤10 页，含闭环流程图/架构图/接口/表结构） | `docs/初赛设计文档精简版.md` |
+| 初赛 11/20 | 可行性分析（技术 / 数据 / 时间 + 难点预案） | `docs/可行性分析.md` |
+| 初赛 11/20 | 初步验证（可复现证据） | `docs/项目文档.md` §4.4、§4.4.1 |
+| 初赛/决赛 | 源代码 + 提交历史（Gitee） | 本仓库 `git log` |
+| 决赛 12/20 | 完整设计文档（≤15 页，含架构图/接口/表结构/精确部署/AI 集成说明） | `docs/项目文档.md` |
+| 决赛 12/20 | 独立部署包 | `docker-compose.yml`、`deploy.sh`、`clean.sh`、三个 `.env.example` |
+| 决赛 12/20 | 演示视频 5–8 分钟（完整闭环） | `docs/演示脚本.md`（分镜 + 话术 + 命令） |
+| 答辩 | 架构 / 部署 / 闭环问答 | `docs/答辩问答手册.md` |
+| 备查 | 线上排障实录（不占主文档篇幅） | `docs/运维排障实录.md` |
+| 运维 | v1.0.0 后已有服务器同步（git / 令牌 / scp 三方案） | `docs/服务器同步指南.md` |
+
+> 主文档控制在官方 15 页上限内；排障、演示、答辩材料独立成篇，避免「冗余堆叠」扣分。
+
+---
+
+## 三、目录结构
 
 ```
 ├── backend/
 │   ├── app/
-│   │   ├── api/poi_routes.py    # POI API 路由（13个接口）
-│   │   ├── services/            # crawler(抓取) / poi_service(查询) / feedback_service(闭环)
-│   │   ├── models/poi.py        # 六张表模型
-│   │   └── core/                # 配置、数据库
-│   └── tests/                   # 单元测试（pytest）
+│   │   ├── main.py               # 入口：建表/幂等迁移/定时调度/健康检查/CORS
+│   │   ├── core/                 # config.py 配置、database.py 会话
+│   │   ├── models/poi.py         # 六张表模型
+│   │   ├── services/
+│   │   │   ├── crawler.py        # 高德抓取引擎（限频/去重/失败可观测）
+│   │   │   ├── poi_service.py    # 查询与 Haversine 关联
+│   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
+│   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
+│   │   └── api/poi_routes.py     # 13 个接口操作（Pydantic 契约）
+│   ├── tests/test_poi.py         # 25 项单元测试
+│   └── .env.example
 ├── frontend/
-│   └── src/
-│       ├── views/               # MapView / ListView / StatsView / AdminView
-│       ├── api/poi.js           # POI 接口封装
-│       └── utils/amap.js        # 高德地图加载器
-├── deploy.sh                    # 一键部署脚本
-├── clean.sh                     # 环境清理脚本
-├── docker-compose.yml
-└── docs/项目文档.md              # 六阶段完整文档
+│   ├── src/views/                # MapView / ListView / StatsView / AdminView
+│   ├── src/api/poi.js            # 接口封装
+│   ├── src/utils/amap.js         # 高德 JS API 加载器
+│   └── .env.example
+├── docs/                         # 参赛材料（见上表）+ images/ 三张正式图
+│   └── make_diagrams.py          # 可复现图件生成脚本（PNG + SVG）
+├── scripts/                      # backup.sh / restore.sh（容灾）
+├── docker-compose.yml            # 三容器编排 + healthcheck + 自恢复
+├── deploy.sh / clean.sh          # 一键部署 / 环境清理
+└── .env.example                  # Compose 变量模板
 ```
 
-## 快速开始
+---
 
-### 1. 配置密钥
+## 四、快速开始
 
-- `backend/.env`：填入高德 Key（`AMAP_KEY`）
-- `frontend/.env`：填入前端地图 Key（`VITE_AMAP_KEY`）
+### 1. 申请密钥
 
-高德 Key 申请：https://console.amap.com/ （创建应用 → 添加 Key，Web服务类型用于后端抓取，JS API 类型用于前端地图）
+<https://console.amap.com/> → 创建应用 → 添加两个 Key：
 
-### 2. 一键部署
+| 用途 | 类型 | 变量 |
+|------|------|------|
+| 后端抓取 | Web 服务 | `AMAP_KEY` |
+| 前端地图 | Web 端 (JS API) | `VITE_AMAP_KEY` + `VITE_AMAP_SECURITY_CODE` |
+
+> 密钥一律从控制台复制，不要用截图 OCR（易混淆字符）。三个 `.env` 均被 `.gitignore` 忽略，不入库。
+
+### 2. 一键部署（推荐）
 
 ```bash
-./deploy.sh          # 首次部署 / 更新部署
-./deploy.sh --clean  # 清理旧容器镜像后重新部署
+AMAP_KEY=<后端Key> \
+VITE_AMAP_KEY=<前端Key> \
+VITE_AMAP_SECURITY_CODE=<安全密钥> \
+./deploy.sh
 ```
 
-或手动：
+脚本会：检查 Docker → 尝试 `git pull` → 生成三处 `.env` → 校验 Key → 构建启动 → 健康检查 → 打印访问地址。
+可选增强用环境变量传入即可（不传不影响运行）：`ADMIN_TOKEN`、`LLM_API_KEY`、`LLM_BASE_URL`、`CORS_ORIGINS`、`HTTP_PORT`。
+
+手动等价步骤：
 
 ```bash
+cp .env.example .env && cp backend/.env.example backend/.env && cp frontend/.env.example frontend/.env
+# 填好三个 Key
 docker compose up -d --build
 ```
 
+> 国内服务器首次构建请先配置镜像加速，见 `docs/项目文档.md` §5.1.1。
+
 ### 3. 首次抓取
 
-打开前端「数据运营」页 → 手动触发抓取（银行 / 小区），或调用：
-
 ```bash
-curl -X POST "http://localhost:8000/api/poi/crawl?category=bank"
+# 经 nginx 反代访问（backend 未对宿主机暴露 8000 端口）
+curl -X POST "http://localhost/api/poi/crawl?category=bank&keyword=%E9%93%B6%E8%A1%8C"
+# 等该任务 done 后再发第二个（抓取有全局串行锁）
+curl -X POST "http://localhost/api/poi/crawl?category=community&keyword=%E5%B0%8F%E5%8C%BA"
 ```
 
-### 4. 运行测试
+或直接在前端「数据运营」页点击「手动触发抓取」，页面会轮询任务状态。
+
+### 4. 验证
+
+| 地址 | 说明 |
+|------|------|
+| `http://localhost/` | 前端（地图 / 列表 / 统计 / 数据运营） |
+| `http://localhost/api/docs` | Swagger 接口文档（即核心接口定义） |
+| `http://localhost/api/health` | 健康检查（含数据库连通性、AI 模式、版本） |
+
+### 5. 测试
 
 ```bash
 cd backend
-python -m pytest tests/ -v
+python -m pytest tests/ -v       # 25 passed
 ```
 
-### 5. 环境清理（赛题切换后重置）
+### 6. 环境清理
 
 ```bash
-./clean.sh           # 清理容器/镜像（保留数据）
-./clean.sh --with-db # 连旧数据库表一并清理（危险，需确认）
+./clean.sh            # 清理容器/镜像（保留数据卷）
+./clean.sh --with-db  # 连数据库卷一并清理（危险，需确认）
 ```
 
-## API 概览
+---
+
+## 五、API 概览（13 个接口操作 / 12 个路径）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/poi/crawl` | 触发抓取 |
-| GET | `/api/poi/crawl/tasks` | 抓取任务列表 |
-| GET | `/api/poi/banks` | 银行列表（筛选/分页） |
+| GET | `/api/poi/crawl/tasks` | 抓取任务状态与失败原因 |
+| GET | `/api/poi/banks` | 银行列表（筛选/排序/分页） |
 | GET | `/api/poi/communities` | 小区列表（价格/年代筛选） |
-| GET | `/api/poi/map` | 地图坐标点 |
-| GET | `/api/poi/community/{id}/nearby-banks` | 小区周边银行 |
+| GET | `/api/poi/map` | 地图点位（图层 `bank,community`） |
+| GET | `/api/poi/community/{id}/nearby-banks` | 小区周边银行（按距离升序） |
 | GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
-| GET | `/api/poi/stats/*` | 统计图表数据 |
-| POST | `/api/poi/corrections` | 提交纠错 |
-| GET | `/api/poi/corrections` | 纠错队列列表 |
-| POST | `/api/poi/corrections/{id}/review` | 审核纠错 |
+| GET | `/api/poi/stats/bank-density` | 各区银行密度 |
+| GET | `/api/poi/stats/price-distribution` | 小区均价分布 |
+| GET | `/api/poi/stats/hot-regions` | 查询热点区域 |
+| POST | `/api/poi/corrections` | 提交纠错（返回 AI 审核建议） |
+| GET | `/api/poi/corrections` | 纠错审核队列 |
+| POST | `/api/poi/corrections/{id}/review` | 审核并回写主表 |
+| GET | `/api/health` | 健康检查 |
 
-完整接口文档见 `http://localhost:8000/docs`（FastAPI 自动生成）。
+完整参数、响应模型与错误码见 Swagger；字段级表结构见 `docs/项目文档.md` §2.3。
 
-## 项目文档
+---
 
-详见 `docs/项目文档.md`（含需求分析 / 设计 / 实现 / 测试 / 部署 / 业务闭环六阶段）。
+## 六、安全、合规与高可用要点
+
+| 主题 | 实现 |
+|------|------|
+| 纠错越权 | `EDITABLE_FIELDS` 白名单，禁止改写 `id` / `poi_id` / `version_id` / 内部属性；数值字段二次校验范围 |
+| 接口入参 | Pydantic 模型 + `Literal` / `ge` / `le` / `max_length`；排序字段白名单；错误返回标准 4xx |
+| 审核鉴权 | 可选 `ADMIN_TOKEN`（请求头 `X-Admin-Token`），未配置时不启用以便演示 |
+| CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
+| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段模拟 + 用户纠错，不爬第三方站点 |
+| AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
+| 高可用 | 三服务 `restart: unless-stopped`、分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
+| 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复，可挂 crontab |
