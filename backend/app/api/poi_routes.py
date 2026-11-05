@@ -81,8 +81,8 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
                 "trigger_type": t.trigger_type, "status": t.status,
                 "total_count": t.total_count, "new_count": t.new_count,
                 "error": t.error,
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-                "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+                "created_at": poi_service.iso_utc(t.created_at),
+                "finished_at": poi_service.iso_utc(t.finished_at),
             }
             for t in tasks
         ]
@@ -258,7 +258,7 @@ def list_corrections(
                 "old_value": c.old_value, "new_value": c.new_value,
                 "note": c.note, "ai_suggestion": c.ai_suggestion or "",
                 "status": c.status, "reviewer": c.reviewer,
-                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "created_at": poi_service.iso_utc(c.created_at),
             }
             for c in items
         ]

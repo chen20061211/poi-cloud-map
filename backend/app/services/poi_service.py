@@ -7,6 +7,7 @@
 - 统计图表数据（银行密度、小区价格分布）
 """
 import math
+from datetime import timezone
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -53,6 +54,20 @@ def _log_query(db: Session, query_type: str, keyword: str, city: str,
         db.rollback()
 
 
+def iso_utc(dt) -> str | None:
+    """统一输出带 UTC 时区标记的 ISO 时间。
+
+    数据库里存的是 datetime.utcnow() 产生的 naive UTC 时间，直接 isoformat()
+    不带时区信息，浏览器会按本地时区解析，导致管理端显示比实际早 8 小时。
+    这里补上 Z 后缀明确标记为 UTC，由前端按本地时区渲染。
+    """
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        return dt.isoformat() + "Z"
+    return dt.astimezone(timezone.utc).isoformat()
+
+
 def _bank_to_dict(b: Bank) -> dict:
     """显式序列化银行 POI。
 
@@ -69,8 +84,8 @@ def _bank_to_dict(b: Bank) -> dict:
         "business_hours": b.business_hours, "phone": b.phone,
         "tags": b.tags or [], "source": b.source,
         "version_id": b.version_id, "is_active": b.is_active,
-        "created_at": b.created_at.isoformat() if b.created_at else None,
-        "updated_at": b.updated_at.isoformat() if b.updated_at else None,
+        "created_at": iso_utc(b.created_at),
+        "updated_at": iso_utc(b.updated_at),
     }
 
 
@@ -84,8 +99,8 @@ def _community_to_dict(c: Community) -> dict:
         "property_fee": c.property_fee, "facilities": c.facilities or [],
         "source": c.source, "version_id": c.version_id,
         "is_active": c.is_active,
-        "created_at": c.created_at.isoformat() if c.created_at else None,
-        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        "created_at": iso_utc(c.created_at),
+        "updated_at": iso_utc(c.updated_at),
     }
 
 

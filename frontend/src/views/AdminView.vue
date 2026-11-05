@@ -36,7 +36,7 @@
           <span class="t-cat">{{ t.category === 'bank' ? '银行' : '小区' }}</span>
           <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
           <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
-          <span class="t-time">{{ t.created_at?.slice(5, 16) }}</span>
+          <span class="t-time">{{ fmtTime(t.created_at) }}</span>
         </div>
       </div>
       <!-- 任务列表：加载 / 错误 / 空 -->
@@ -235,6 +235,16 @@ async function review(id, approve) {
 
 function statusText(s) {
   return { pending: '待审核', running: '抓取中', done: '已完成', failed: '失败', approved: '已通过', rejected: '已拒绝' }[s] || s
+}
+
+// 后端返回带 Z 的 UTC 时间，这里转成浏览器本地时区再显示，
+// 避免管理端时间比实际慢 8 小时（此前直接截字符串，等于显示 UTC）。
+function fmtTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso).slice(5, 16)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 </script>
 
