@@ -478,6 +478,35 @@ def test_search_pois_ranks_and_caps_results():
     assert result["items"][0]["distance"] is not None
 
 
+def test_search_alias_uses_expanded_term_for_scoring():
+    """简称「招行」匹配带括号后缀的真实名称时，评分须用展开后的全称。
+
+    回归背景：真实银行名如「招商银行(深圳龙岗支行)」带括号后缀，
+    若评分仍用原始简称「招行」去比字符相似度，SequenceMatcher 会被长后缀
+    稀释到 0.28 附近，低于 0.3 阈值导致简称搜索返回空集（线上已复现）。
+    """
+    from app.models.poi import Bank
+    from app.services import search_service
+
+    db = MagicMock()
+    ban_q = MagicMock()
+    ban_q.filter.return_value = ban_q
+    ban_q.limit.return_value = ban_q
+    ban_q.all.return_value = [
+        Bank(id=1, poi_id="B1", name="招商银行(深圳龙岗支行)",
+             address="", lng=114.0, lat=22.5, tags=[]),
+    ]
+    com_q = MagicMock()
+    com_q.filter.return_value = com_q
+    com_q.limit.return_value = com_q
+    com_q.all.return_value = []
+    db.query.side_effect = [ban_q, com_q]
+
+    result = search_service.search_pois(db, "招行", limit=5)
+    assert result["total"] == 1
+    assert result["items"][0]["name"] == "招商银行(深圳龙岗支行)"
+
+
 def test_search_pois_pinyin_mode_drops_unrelated_rows():
     """纯字母查询走拼音匹配，非拼音命中的候选不得混入结果。"""
     from app.models.poi import Bank

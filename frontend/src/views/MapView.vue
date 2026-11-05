@@ -174,8 +174,8 @@
       </div>
     </div>
 
-    <!-- 加载态 -->
-    <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
+    <!-- 加载态：只在首屏 / 手动切换图层时全屏遮罩；拖动缩放静默刷新不遮罩 -->
+    <div v-if="loading && !silentLoad" class="loading-mask" role="status" aria-live="polite">加载中…</div>
 
     <!-- 视野读数：中心坐标 + 缩放级别 + 已载入点位数 -->
     <div class="map-readout mono" aria-hidden="true">
@@ -198,13 +198,15 @@ import {
 const mapEl = ref(null)
 const searchEl = ref(null)
 const loading = ref(false)
+const silentLoad = ref(false) // 拖动/缩放触发的静默刷新：不弹全屏遮罩，避免拖动时反复闪遮罩造成卡顿感
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
 // 点聚合：一次创建几千个 DOM Marker 会卡死首屏与拖动，
-// 聚合后只渲染视野内的少量徽章，放大后才出现单个图钉
-let cluster = null
-let pointData = [] // 喂给聚合器的点位：{lnglat, _type, _raw}
+// 点位用普通 Marker 直接铺在地图上（不聚合）：蓝色水滴=小区、红色图钉=银行，
+// 每个点独立显示、无数字聚合圆圈。markers 保存全部 marker 实例，供框选高亮遍历。
+let markers = [] // 全量 AMap.Marker 实例
+let pointData = [] // 全量点位：{lng, lat, _type, _raw}，供框选高亮/淡化时遍历
 let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
 let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
 
@@ -218,7 +220,9 @@ let myCircle = null // 定位精度圈
 let searchTimer = null
 let searchSeq = 0 // 请求序号：丢弃过期响应，避免快速输入时结果乱序
 
-const layers = reactive({ bank: true, community: true })
+// 图层默认关闭：首屏不加载任何点位，避免一进页面就渲染大量 Marker 卡顿，
+// 用户按需点开「银行」「小区」按钮才加载对应图层。
+const layers = reactive({ bank: false, community: false })
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {} })
 const nearby = reactive({
   visible: false,
@@ -518,6 +522,30 @@ async function initMap() {
       })
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
+      // 地图拖动/缩放时，让已打开的弹窗跟随图钉重新定位（rAF 节流，避免拖动高频触发 DOM 抖动）
+      let popupRaf = null
+      const schedulePopup = () => {
+        if (popupRaf) return
+        popupRaf = requestAnimationFrame(() => {
+          popupRaf = null
+          positionPopup()
+        })
+      }
+      map.on('moveend', schedulePopup)
+      map.on('zoomend', schedulePopup)
+      map.on('mapmove', schedulePopup) // 拖动过程中实时跟随，弹窗不滞后于图钉
+      // 视野变化时按「当前视野 + 缩放级别」重新拉点：低缩放只显示几个大点位，
+      // 放大后逐级展开，且只渲染视野内的点，避免全量渲染卡顿（防抖，停止拖动 300ms 后再请求）
+      let loadTimer = null
+      const scheduleLoad = () => {
+        if (loadTimer) clearTimeout(loadTimer)
+        loadTimer = setTimeout(() => {
+          loadTimer = null
+          loadPoints(true) // 静默刷新：拖动/缩放不弹全屏遮罩
+        }, 300)
+      }
+      map.on('moveend', scheduleLoad)
+      map.on('zoomend', scheduleLoad)
       syncView()
     }
   } catch (e) {
@@ -538,12 +566,22 @@ function syncView() {
   view.zoom = map.getZoom()
 }
 
-async function loadPoints() {
+// 根据缩放级别决定「每个区县每类最多显示几个点」：参考高德地图市级视图，
+// 低缩放每区只露 2-3 个代表点，放大到街道/楼栋级再逐级展开更多。
+function perDistrictForZoom(zoom) {
+  if (zoom <= 11) return 2     // 全市：每区每类只显示 2 个代表点
+  if (zoom <= 13) return 3     // 城区：每区 3 个
+  if (zoom <= 15) return 8     // 街道：每区 8 个
+  return 0                     // 楼栋级：不按区抽稀（返回 0 = 全量）
+}
+
+async function loadPoints(silent = false) {
   pageError.value = ''
   mapHint.value = ''
   // 点位重建后旧的框选结果与高亮状态会失真，先收起
   if (box.visible || boxRect) closeBox()
   loading.value = true
+  silentLoad.value = silent
   try {
     // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
     if (!layers.bank && !layers.community) {
@@ -552,7 +590,28 @@ async function loadPoints() {
       return
     }
     const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
-    const data = await fetchMapPoints({ city, layers: layerStr })
+
+    // 视野裁剪 + 按区县重要度抽稀：只请求当前视野内的点，低缩放每区只留几个代表点
+    const params = { city, layers: layerStr }
+    let zoom = 12
+    if (map) {
+      zoom = map.getZoom() || 12
+      const b = map.getBounds()
+      if (b) {
+        params.min_lng = b.getSouthWest().getLng()
+        params.min_lat = b.getSouthWest().getLat()
+        params.max_lng = b.getNorthEast().getLng()
+        params.max_lat = b.getNorthEast().getLat()
+      }
+    }
+    const pd = perDistrictForZoom(zoom)
+    if (pd > 0) params.per_district = pd
+
+    const data = await fetchMapPoints(params)
+    // 静默刷新且结果与当前一致时跳过重建，避免拖动轻微位移时反复清空重铺导致闪烁
+    if (silent && samePointSet(data)) {
+      return
+    }
     renderMarkers(data)
     const count = (data?.banks?.length || 0) + (data?.communities?.length || 0)
     if (!count) {
@@ -562,11 +621,30 @@ async function loadPoints() {
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
     loading.value = false
+    silentLoad.value = false
   }
 }
 
+// 判断新返回的点位集合与当前已渲染点位是否完全一致（按 type:id 集合比较），
+// 用于静默刷新时跳过无意义的重建，减少拖动后的闪烁与卡顿。
+function samePointSet(data) {
+  const banks = data?.banks || []
+  const communities = data?.communities || []
+  const next = new Set()
+  for (const b of banks) next.add(`bank:${b.id}`)
+  for (const c of communities) next.add(`community:${c.id}`)
+  if (next.size !== pointData.length) return false
+  for (const p of pointData) {
+    if (!next.has(`${p._type}:${p._raw?.id}`)) return false
+  }
+  return true
+}
+
 function clearMarkers() {
-  if (cluster) cluster.setData([])
+  for (const m of markers) {
+    try { m.setMap(null) } catch (e) { /* 忽略已销毁 */ }
+  }
+  markers = []
   pointData = []
 }
 
@@ -601,42 +679,47 @@ function renderMarkers(data) {
   counts.bank = layers.bank ? banks.length : 0
   counts.community = layers.community ? communities.length : 0
 
+  clearMarkers()
+
   pointData = [
-    ...(layers.bank ? banks.map((b) => ({ lnglat: [b.lng, b.lat], _type: 'bank', _raw: b })) : []),
-    ...(layers.community ? communities.map((c) => ({ lnglat: [c.lng, c.lat], _type: 'community', _raw: c })) : []),
+    ...(layers.bank ? banks.map((b) => ({ lng: b.lng, lat: b.lat, _type: 'bank', _raw: b })) : []),
+    ...(layers.community ? communities.map((c) => ({ lng: c.lng, lat: c.lat, _type: 'community', _raw: c })) : []),
   ]
 
-  if (cluster) {
-    cluster.setData(pointData)
-    return
+  const icons = getPinIcons()
+
+  // 普通 Marker 逐个铺点：蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈。
+  // 点击直接弹详情；高亮期间未命中的点淡化。
+  for (const p of pointData) {
+    const marker = new window.AMap.Marker({
+      position: [p.lng, p.lat],
+      icon: icons[p._type],
+      anchor: 'bottom-center',
+      title: p._raw?.name || '',
+      zIndex: 100,
+      extData: p,
+    })
+    marker.setMap(map)
+    marker.on('click', () => openPopup(p._type, p._raw))
+    markers.push(marker)
   }
-  cluster = new window.AMap.MarkerCluster(map, pointData, {
-    gridSize: 64,
-    // 单点：复用缓存图钉；框选高亮期间未命中的点淡化
-    renderMarker(ctx) {
-      // 高德 MarkerCluster 单点渲染里，原始点位挂在 ctx.data，
-      // 而非 ctx.dataItem（那是聚合器内部结构，可能为 undefined）
-      const item = ctx.data || ctx.dataItem
-      const { _type, _raw } = item || {}
-      if (!_type || !_raw) return
-      ctx.marker.setAnchor('bottom-center')
-      ctx.marker.setIcon(getPinIcons()[_type])
-      ctx.marker.setTitle(_raw.name)
-      if (highlightIds && !highlightIds.has(`${_type}:${_raw.id}`)) {
-        ctx.marker.setOpacity(0.22)
-      }
-      ctx.marker.on('click', () => openPopup(_type, _raw))
-    },
-    // 聚合徽章：白底红圈计数，内联样式（注入到地图 DOM，scoped 样式够不着）
-    renderClusterMarker(ctx) {
-      ctx.marker.setContent(
-        `<div style="min-width:34px;height:34px;padding:0 9px;border-radius:999px;` +
-        `background:#fff;border:2px solid #d43d2a;color:#16140f;text-align:center;` +
-        `font:600 13px/30px 'JetBrains Mono',Consolas,monospace;` +
-        `box-shadow:0 4px 12px rgba(22,20,15,.18)">${ctx.count}</div>`
-      )
-    },
-  })
+
+  applyHighlight()
+}
+
+// 依据 highlightIds 淡化未命中的点（框选高亮）；null 表示恢复全部
+function applyHighlight() {
+  for (const m of markers) {
+    const p = m.getExtData && m.getExtData() ? m.getExtData() : null
+    if (!p) continue
+    const dim = highlightIds && !highlightIds.has(`${p._type}:${p._raw?.id}`)
+    try {
+      // 普通 AMap.Marker 无 setOpacity，用 setOptions 设置透明度
+      m.setOptions({ opacity: dim ? 0.22 : 1 })
+    } catch (e) {
+      // 忽略不支持透明度的版本
+    }
+  }
 }
 
 // 真正切换对应图层状态，再重新拉点
@@ -653,31 +736,40 @@ function resetView() {
   }
 }
 
-// 弹窗跟随 marker 像素位置；lngLatToContainer 不可用时回退固定定位
-function openPopup(type, data) {
-  popup.type = type
-  popup.data = data
-  let left = 20
-  let top = 80
+// 根据弹窗绑定的经纬度，把弹窗摆到地图容器内对应像素位置；
+// 地图拖动/缩放后重新调用即可让弹窗始终跟随图钉。
+function positionPopup() {
+  if (!popup.visible || !popup.data) return
+  const lng = Number(popup.data.lng)
+  const lat = Number(popup.data.lat)
+  const w = mapEl.value?.clientWidth || 0
+  const h = mapEl.value?.clientHeight || 0
+  if (!map || !Number.isFinite(lng) || !Number.isFinite(lat) || !w || !h) return
+
+  let left = Math.max((w - 280) / 2, 8)
+  let top = Math.max((h - 150) / 2, 8)
   try {
-    const lng = Number(data.lng)
-    const lat = Number(data.lat)
-    if (map && Number.isFinite(lng) && Number.isFinite(lat) && typeof map.lngLatToContainer === 'function') {
-      const p = map.lngLatToContainer([lng, lat])
-      const w = mapEl.value?.clientWidth || 0
-      const h = mapEl.value?.clientHeight || 0
-      const popupW = 280
-      if (w && h && p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        // 限幅，避免弹窗超出地图容器
-        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - popupW - 8, 8))
+    if (typeof map.lngLatToContainer === 'function') {
+      // 高德 2.0 需传 AMap.LngLat 对象；返回容器像素坐标
+      const p = map.lngLatToContainer(new window.AMap.LngLat(lng, lat))
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)
+          && p.x >= -w && p.x <= w * 2 && p.y >= -h && p.y <= h * 2) {
+        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - 280 - 8, 8))
         top = Math.min(Math.max(p.y - 24, 8), Math.max(h - 150, 8))
       }
     }
   } catch (e) {
-    // 定位失败时保留默认固定位置，不影响弹窗使用
+    // 转换失败保留居中兜底位置
   }
   popup.style = { left: `${left}px`, top: `${top}px` }
+}
+
+// 打开弹窗：绑定数据 + 初次定位
+function openPopup(type, data) {
+  popup.type = type
+  popup.data = data
   popup.visible = true
+  positionPopup()
 }
 
 async function showNearby(type, data) {
@@ -791,20 +883,19 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
   }
 }
 
-// 框选高亮：命中点位保持原样，未命中点位在聚合器的单点渲染里淡化。
-// 聚合模式下没有常驻的全量 marker 可遍历，改存命中集合并触发重渲染。
+// 框选高亮：命中点位保持原样，未命中点位淡化。
 function highlightBoxed() {
   highlightIds = new Set([
     ...box.banks.map((b) => `bank:${b.id}`),
     ...box.communities.map((c) => `community:${c.id}`),
   ])
-  if (cluster) cluster.setData(pointData)
+  applyHighlight()
 }
 
 // 关闭框选结果时恢复全部点位，避免淡化状态残留
 function resetHighlight() {
   highlightIds = null
-  if (cluster) cluster.setData(pointData)
+  applyHighlight()
 }
 
 function closeBox() {
@@ -1101,8 +1192,8 @@ function closeBox() {
 }
 .nearby-panel {
   position: absolute;
-  right: 16px;
-  top: 166px;
+  left: 16px;
+  top: 180px;
   z-index: 20;
   background: var(--glass);
 
@@ -1264,8 +1355,8 @@ function closeBox() {
     max-width: calc(100vw - 32px);
   }
   .nearby-panel {
-    right: 8px;
-    top: 214px;
+    left: 8px;
+    top: 220px;
   }
 }
 </style>

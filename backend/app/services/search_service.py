@@ -137,11 +137,15 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
     items = []
     for type_, row in rows:
         name = row.name or ""
-        score = max(_relevance(kw, name, row.address or ""),
-                    _pinyin_relevance(kw, name))
-        # 纯字母查询只保留拼音命中，避免全量候选里混入无关项
-        if ascii_query and score < 0.8:
-            continue
+        # 关键修复：用户输入「招行」时 SQL 阶段已用别名「招商银行」召回，
+        # 但评分若仍拿原始词「招行」去比字符相似度，会得到 0.28 被 0.3 阈值误杀。
+        # 因此评分也用「别名展开后的完整词」取最高分，命中全称时相关度天然为 1.0。
+        score = max(_relevance(t, name, row.address or "") for t in terms)
+        if ascii_query:
+            # 纯字母查询叠加拼音匹配，且只保留拼音命中，避免混入无关项
+            score = max(score, _pinyin_relevance(kw, name))
+            if score < 0.8:
+                continue
         if score < 0.3:
             continue
         distance = None

@@ -9,7 +9,7 @@
 import math
 from datetime import timezone
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community, DataVersion, QueryLog
@@ -216,25 +216,101 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
 
 
 def map_points(db: Session, city: str | None = None, district: str | None = None,
-               layers: list[str] | None = None) -> dict:
-    """地图查询：返回银行/小区的坐标点，供前端标注。"""
+               layers: list[str] | None = None,
+               min_lng: float | None = None, min_lat: float | None = None,
+               max_lng: float | None = None, max_lat: float | None = None,
+               limit: int | None = None,
+               per_district: int | None = None) -> dict:
+    """地图查询：返回银行/小区的坐标点，供前端标注。
+
+    支持「视野裁剪 + 重要度抽稀」，用于低缩放级别下避免一次性渲染成千上万个
+    Marker 导致卡顿：
+    - 传 min_lng/min_lat/max_lng/max_lat 时只返回落在该矩形视野内的点；
+    - 传 per_district 时，按「区县(district)」分组，每组只取重要度最高的前 N 个，
+      参考高德地图「市级视图每区只露几个代表点」的设计；
+    - 传 limit 时作为每类返回条数的硬上限兜底。
+    重要度：小区按均价降序（价格高=大/高端小区优先），银行按网点层级
+    （总行>分行>支行>ATM）优先。未传任何裁剪参数时保持原有全量返回行为。
+    """
     layers = layers or ["bank", "community"]
+    has_bounds = all(v is not None for v in (min_lng, min_lat, max_lng, max_lat))
     result = {"banks": [], "communities": []}
+
     if "bank" in layers:
         q = db.query(Bank).filter(Bank.is_active.is_(True))
         if city:
             q = q.filter(Bank.city.in_(_city_names(city)))
         if district:
             q = q.filter(Bank.district == district)
-        result["banks"] = [_map_bank(b) for b in q.all()]
+        if has_bounds:
+            q = q.filter(
+                Bank.lng >= min_lng, Bank.lng <= max_lng,
+                Bank.lat >= min_lat, Bank.lat <= max_lat,
+            )
+        q = q.order_by(_bank_rank().desc(), Bank.id.asc())
+        rows = q.all()
+        if per_district:
+            rows = _top_per_district(rows, per_district, key=lambda b: b.district)
+        if limit:
+            rows = rows[:limit]
+        result["banks"] = [_map_bank(b) for b in rows]
+
     if "community" in layers:
         q = db.query(Community).filter(Community.is_active.is_(True))
         if city:
             q = q.filter(Community.city.in_(_city_names(city)))
         if district:
             q = q.filter(Community.district == district)
-        result["communities"] = [_map_community(c) for c in q.all()]
+        if has_bounds:
+            q = q.filter(
+                Community.lng >= min_lng, Community.lng <= max_lng,
+                Community.lat >= min_lat, Community.lat <= max_lat,
+            )
+        q = q.order_by(_community_rank().desc(), Community.id.asc())
+        rows = q.all()
+        if per_district:
+            rows = _top_per_district(rows, per_district, key=lambda c: c.district)
+        if limit:
+            rows = rows[:limit]
+        result["communities"] = [_map_community(c) for c in rows]
+
     return result
+
+
+def _top_per_district(rows: list, n: int, key) -> list:
+    """已按重要度排序的行里，按区县分组各取前 n 个，合并后保持原顺序稳定。
+
+    rows 必须先按重要度降序排好，这里只是「每组取前 n」，不会改变组内优先级。
+    """
+    if not rows or n <= 0:
+        return rows
+    seen: dict[str, int] = {}
+    out: list = []
+    for r in rows:
+        k = key(r) or ""
+        if seen.get(k, 0) < n:
+            seen[k] = seen.get(k, 0) + 1
+            out.append(r)
+    return out
+
+
+def _bank_rank():
+    """银行网点重要度：总行>分行>支行>其它，用 CASE 转数值便于排序。
+
+    层级越高越「大」，在低缩放级别（视野大）时优先展示代表性强的大网点。
+    """
+    return case(
+        (Bank.name.ilike("%总行%"), 4),
+        (Bank.name.ilike("%分行%"), 3),
+        (Bank.name.ilike("%支行%"), 2),
+        (Bank.name.ilike("%营业厅%"), 2),
+        else_=1,
+    )
+
+
+def _community_rank():
+    """小区重要度：均价越高越优先（大/高端小区），无均价的排最后。"""
+    return func.coalesce(Community.avg_price, 0)
 
 
 def points_in_bounds(db: Session, min_lng: float, min_lat: float,

@@ -177,18 +177,34 @@ def search_pois(
 
 
 # ============ 地图查询 ============
-@router.get("/map", summary="地图点位（按图层返回经纬度）")
+@router.get("/map", summary="地图点位（按图层返回经纬度，支持视野裁剪+重要度抽稀）")
 def get_map_points(
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
     layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
+    min_lng: float | None = Query(None, ge=73, le=135, description="视野西边界经度"),
+    min_lat: float | None = Query(None, ge=3, le=54, description="视野南边界纬度"),
+    max_lng: float | None = Query(None, ge=73, le=135, description="视野东边界经度"),
+    max_lat: float | None = Query(None, ge=3, le=54, description="视野北边界纬度"),
+    limit: int | None = Query(None, ge=1, le=500, description="每类最多返回条数（硬上限兜底）"),
+    per_district: int | None = Query(None, ge=1, le=50, description="每个区县每类最多返回条数（重要度优先）"),
     db: Session = Depends(get_db),
 ):
-    """坐标系为 GCJ-02，与高德 JS API 一致，可直接用于 Marker 标注。"""
+    """坐标系为 GCJ-02，与高德 JS API 一致，可直接用于 Marker 标注。
+
+    传 min_lng/min_lat/max_lng/max_lat 时按视野裁剪；传 per_district 时按区县
+    抽稀（每区只留重要度最高的几个，参考高德市级视图设计）；传 limit 作硬上限。
+    """
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
                   if s.strip() in allowed] or None
-    return poi_service.map_points(db, city, district, layer_list)
+    bounds = [min_lng, min_lat, max_lng, max_lat]
+    if any(v is not None for v in bounds) and not all(v is not None for v in bounds):
+        raise HTTPException(status_code=400, detail="视野边界需同时提供 min_lng/min_lat/max_lng/max_lat")
+    return poi_service.map_points(
+        db, city, district, layer_list,
+        min_lng, min_lat, max_lng, max_lat, limit, per_district,
+    )
 
 
 # ============ 地图框选查询 ============
