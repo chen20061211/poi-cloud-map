@@ -201,7 +201,12 @@ const loading = ref(false)
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
-let markers = []
+// 点聚合：一次创建几千个 DOM Marker 会卡死首屏与拖动，
+// 聚合后只渲染视野内的少量徽章，放大后才出现单个图钉
+let cluster = null
+let pointData = [] // 喂给聚合器的点位：{lnglat, _type, _raw}
+let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
+let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
@@ -561,9 +566,8 @@ async function loadPoints() {
 }
 
 function clearMarkers() {
-  // markers 结构：{ marker, type, data }，保留 POI 引用供框选高亮比对
-  if (map) markers.forEach((item) => map.remove(item.marker))
-  markers = []
+  if (cluster) cluster.setData([])
+  pointData = []
 }
 
 // 自定义图志点位：银行=图钉红，小区=藏青，底部尖端对准坐标
@@ -583,39 +587,52 @@ function pinIcon(kind) {
   })
 }
 
+// 两枚图钉只建一次：聚合器逐个渲染单点时复用，避免几千次重复构造 Icon
+function getPinIcons() {
+  if (!pinIcons) {
+    pinIcons = { bank: pinIcon('bank'), community: pinIcon('community') }
+  }
+  return pinIcons
+}
+
 function renderMarkers(data) {
-  clearMarkers()
   const banks = data?.banks || []
   const communities = data?.communities || []
   counts.bank = layers.bank ? banks.length : 0
   counts.community = layers.community ? communities.length : 0
 
-  if (layers.bank) {
-    banks.forEach((b) => {
-      const marker = new window.AMap.Marker({
-        position: [b.lng, b.lat],
-        title: b.name,
-        anchor: 'bottom-center',
-        icon: pinIcon('bank'),
-      })
-      marker.on('click', () => openPopup('bank', b))
-      marker.setMap(map)
-      markers.push({ marker, type: 'bank', data: b })
-    })
+  pointData = [
+    ...(layers.bank ? banks.map((b) => ({ lnglat: [b.lng, b.lat], _type: 'bank', _raw: b })) : []),
+    ...(layers.community ? communities.map((c) => ({ lnglat: [c.lng, c.lat], _type: 'community', _raw: c })) : []),
+  ]
+
+  if (cluster) {
+    cluster.setData(pointData)
+    return
   }
-  if (layers.community) {
-    communities.forEach((c) => {
-      const marker = new window.AMap.Marker({
-        position: [c.lng, c.lat],
-        title: c.name,
-        anchor: 'bottom-center',
-        icon: pinIcon('community'),
-      })
-      marker.on('click', () => openPopup('community', c))
-      marker.setMap(map)
-      markers.push({ marker, type: 'community', data: c })
-    })
-  }
+  cluster = new window.AMap.MarkerCluster(map, pointData, {
+    gridSize: 64,
+    // 单点：复用缓存图钉；框选高亮期间未命中的点淡化
+    renderMarker(ctx) {
+      const { _type, _raw } = ctx.dataItem
+      ctx.marker.setAnchor('bottom-center')
+      ctx.marker.setIcon(getPinIcons()[_type])
+      ctx.marker.setTitle(_raw.name)
+      if (highlightIds && !highlightIds.has(`${_type}:${_raw.id}`)) {
+        ctx.marker.setOpacity(0.22)
+      }
+      ctx.marker.on('click', () => openPopup(_type, _raw))
+    },
+    // 聚合徽章：白底红圈计数，内联样式（注入到地图 DOM，scoped 样式够不着）
+    renderClusterMarker(ctx) {
+      ctx.marker.setContent(
+        `<div style="min-width:34px;height:34px;padding:0 9px;border-radius:999px;` +
+        `background:#fff;border:2px solid #d43d2a;color:#16140f;text-align:center;` +
+        `font:600 13px/30px 'JetBrains Mono',Consolas,monospace;` +
+        `box-shadow:0 4px 12px rgba(22,20,15,.18)">${ctx.count}</div>`
+      )
+    },
+  })
 }
 
 // 真正切换对应图层状态，再重新拉点
@@ -770,25 +787,20 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
   }
 }
 
-// 框选高亮：命中点位保持原样并置顶，未命中点位淡化，形成视觉聚焦
+// 框选高亮：命中点位保持原样，未命中点位在聚合器的单点渲染里淡化。
+// 聚合模式下没有常驻的全量 marker 可遍历，改存命中集合并触发重渲染。
 function highlightBoxed() {
-  const hitIds = new Set([
+  highlightIds = new Set([
     ...box.banks.map((b) => `bank:${b.id}`),
     ...box.communities.map((c) => `community:${c.id}`),
   ])
-  markers.forEach(({ marker, type, data }) => {
-    const hit = hitIds.has(`${type}:${data.id}`)
-    if (typeof marker.setOpacity === 'function') marker.setOpacity(hit ? 1 : 0.22)
-    if (typeof marker.setzIndex === 'function') marker.setzIndex(hit ? 200 : 100)
-  })
+  if (cluster) cluster.setData(pointData)
 }
 
 // 关闭框选结果时恢复全部点位，避免淡化状态残留
 function resetHighlight() {
-  markers.forEach(({ marker }) => {
-    if (typeof marker.setOpacity === 'function') marker.setOpacity(1)
-    if (typeof marker.setzIndex === 'function') marker.setzIndex(100)
-  })
+  highlightIds = null
+  if (cluster) cluster.setData(pointData)
 }
 
 function closeBox() {
