@@ -369,7 +369,25 @@ function fmtTime(iso) {
   box-shadow: var(--shadow-1);
   max-width: 100%;
 }
-.panel h4 { font-size: 15px; margin-bottom: 14px; }
+/* 面板标题：左侧信号条，统一四个功能区的标题语言 */
+.panel h4 {
+  position: relative;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  margin-bottom: 14px;
+  padding-left: 10px;
+}
+.panel h4::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--brand);
+  box-shadow: 0 0 8px rgba(61, 214, 245, 0.5);
+}
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls .inp { flex: 1; min-width: 220px; }
@@ -379,8 +397,14 @@ function fmtTime(iso) {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-size: 13px;
-  background: var(--surface);
+  background: var(--surface-muted);
+  color: var(--t1);
   min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.inp:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.12);
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
 
@@ -411,17 +435,17 @@ function fmtTime(iso) {
 .task-list { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .task-row {
   display: flex; align-items: center; gap: 12px;
-  padding: 9px 12px; background: var(--bg); border-radius: var(--radius-sm);
+  padding: 9px 12px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius-sm);
   font-size: 12.5px; flex-wrap: wrap;
 }
 .t-cat { font-weight: 600; }
 .t-status { padding: 2px 8px; border-radius: 4px; font-size: 11px; }
-.t-status.done { background: #e8f7ee; color: #00b42a; }
+.t-status.done { background: rgba(52, 211, 153, 0.12); color: var(--success); }
 .t-status.running { background: var(--brand-50); color: var(--brand); }
-.t-status.failed { background: #ffece8; color: #f53f3f; }
-.t-status.pending { background: #fff7e8; color: #ff8800; }
-.t-count { color: var(--t2); }
-.t-time { margin-left: auto; color: var(--t3); }
+.t-status.failed { background: rgba(248, 113, 113, 0.12); color: var(--danger); }
+.t-status.pending { background: var(--accent-50); color: var(--warning); }
+.t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 /* 下拉选择框 */
 .inp.sel { min-width: 120px; cursor: pointer; }
@@ -430,18 +454,18 @@ function fmtTime(iso) {
 .version-list { display: flex; flex-direction: column; gap: 8px; }
 .version-row {
   display: flex; align-items: center; gap: 12px;
-  padding: 9px 12px; background: var(--bg); border-radius: var(--radius-sm);
+  padding: 9px 12px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius-sm);
   font-size: 12.5px; flex-wrap: wrap;
 }
 .v-src {
   padding: 2px 8px; border-radius: 4px; font-size: 11px;
   background: var(--brand-50); color: var(--brand);
 }
-.v-src.user_correction { background: #fff7e8; color: #ff8800; }
-.v-src.estimated { background: #f2f3f5; color: var(--t2); }
+.v-src.user_correction { background: var(--accent-50); color: var(--warning); }
+.v-src.estimated { background: var(--surface-2); color: var(--t3); }
 .v-cat { font-weight: 600; }
-.v-count { color: var(--t2); }
-.v-time { margin-left: auto; color: var(--t3); }
+.v-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.v-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 /* 加载 / 错误 / 空状态 */
 .state-line { margin-top: 12px; font-size: 12.5px; color: var(--t3); word-break: break-word; }
@@ -452,7 +476,10 @@ function fmtTime(iso) {
 .correction-list { display: flex; flex-direction: column; gap: 10px; }
 .correction-item {
   padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  transition: border-color 0.16s ease;
 }
+.correction-item:hover { border-color: var(--border-strong); }
 .corr-main { display: flex; align-items: center; gap: 10px; font-size: 13px; flex-wrap: wrap; }
 .corr-name { font-weight: 600; word-break: break-word; min-width: 0; }
 .corr-field { color: var(--t3); font-size: 12px; }
@@ -476,12 +503,12 @@ function fmtTime(iso) {
 .ai-text { word-break: break-word; white-space: pre-wrap; }
 
 .corr-actions { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
-.btn.ok { background: #00b42a; color: #fff; }
-.btn.reject { background: #f53f3f; color: #fff; }
+.btn.ok { background: var(--success); color: #04160f; font-weight: 600; }
+.btn.reject { background: var(--danger); color: #2a0606; font-weight: 600; }
 .btn.ok:disabled, .btn.reject:disabled { opacity: 0.55; cursor: not-allowed; }
 .corr-status { font-size: 12px; }
-.corr-status.approved { color: #00b42a; }
-.corr-status.rejected { color: #f53f3f; }
+.corr-status.approved { color: var(--success); }
+.corr-status.rejected { color: var(--danger); }
 .corr-status-text { font-size: 12px; color: var(--t3); }
 
 /* 操作反馈条 */
@@ -498,7 +525,9 @@ function fmtTime(iso) {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
   font-size: 13px;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
   max-width: calc(100vw - 32px);
   word-break: break-word;

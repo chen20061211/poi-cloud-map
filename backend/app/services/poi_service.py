@@ -23,6 +23,17 @@ COMMUNITY_SORTABLE = {
 }
 
 
+def _city_names(city: str) -> tuple[str, ...]:
+    """城市名兼容写法：高德入库为「深圳市」，前端常传「深圳」。
+
+    两种写法都纳入匹配，避免地图/统计因少一个字返回空集。
+    """
+    c = (city or "").strip()
+    if not c:
+        return ()
+    return (c, c[:-1]) if c.endswith("市") else (c, c + "市")
+
+
 def _sort_column(model, sort_by: str, allowed: set[str], default):
     """只在白名单内解析排序列，非法值静默回退到主键排序。"""
     if sort_by not in allowed:
@@ -146,7 +157,7 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     """银行列表查询。"""
     q = db.query(Bank).filter(Bank.is_active.is_(True))
     if city:
-        q = q.filter(Bank.city == city)
+        q = q.filter(Bank.city.in_(_city_names(city)))
     if district:
         q = q.filter(Bank.district == district)
     if bank_type:
@@ -176,7 +187,7 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     """小区列表查询，支持价格范围、建成年代筛选。"""
     q = db.query(Community).filter(Community.is_active.is_(True))
     if city:
-        q = q.filter(Community.city == city)
+        q = q.filter(Community.city.in_(_city_names(city)))
     if district:
         q = q.filter(Community.district == district)
     if price_min is not None:
@@ -212,14 +223,14 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
     if "bank" in layers:
         q = db.query(Bank).filter(Bank.is_active.is_(True))
         if city:
-            q = q.filter(Bank.city == city)
+            q = q.filter(Bank.city.in_(_city_names(city)))
         if district:
             q = q.filter(Bank.district == district)
         result["banks"] = [_map_bank(b) for b in q.all()]
     if "community" in layers:
         q = db.query(Community).filter(Community.is_active.is_(True))
         if city:
-            q = q.filter(Community.city == city)
+            q = q.filter(Community.city.in_(_city_names(city)))
         if district:
             q = q.filter(Community.district == district)
         result["communities"] = [_map_community(c) for c in q.all()]
@@ -313,7 +324,7 @@ def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
     """统计：各区县银行网点密度（数量）。"""
     q = db.query(Bank.district, func.count(Bank.id)).filter(Bank.is_active.is_(True))
     if city:
-        q = q.filter(Bank.city == city)
+        q = q.filter(Bank.city.in_(_city_names(city)))
     rows = q.group_by(Bank.district).all()
     return [{"district": d or "未知", "count": c} for d, c in rows]
 
@@ -324,7 +335,7 @@ def price_distribution(db: Session, city: str | None = None) -> list[dict]:
         Community.is_active.is_(True), Community.avg_price.isnot(None)
     )
     if city:
-        q = q.filter(Community.city == city)
+        q = q.filter(Community.city.in_(_city_names(city)))
     prices = [p for (p,) in q.all() if p is not None]
 
     buckets = [

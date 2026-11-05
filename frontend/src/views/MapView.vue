@@ -9,7 +9,7 @@
         <input
           v-model="search.keyword"
           class="search-inp"
-          placeholder="搜索地址或名称，如：福田区XX路 / 招商银行 / zs"
+          placeholder="搜索地址或名称，如：招商银行 / zs"
           aria-label="按地址或名称搜索点位"
           title="检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口"
           @keyup.enter="doSearch"
@@ -176,6 +176,13 @@
 
     <!-- 加载态 -->
     <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
+
+    <!-- 视野读数：中心坐标 + 缩放级别，控制台信号感 -->
+    <div class="map-readout mono" aria-hidden="true">
+      <span>{{ view.lng.toFixed(4) }}°E</span>
+      <span>{{ view.lat.toFixed(4) }}°N</span>
+      <span class="z">Z{{ view.zoom }}</span>
+    </div>
   </div>
 </template>
 
@@ -231,6 +238,8 @@ let boxRect = null // 当前框选矩形覆盖物
 
 const city = '深圳'
 const CENTER = [114.057868, 22.543099]
+// 当前视野读数（地图 moveend / zoomend 时同步）
+const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
 
 onMounted(() => {
   initMap()
@@ -458,9 +467,9 @@ function showMyLocation(position, accuracy) {
     myCircle = new window.AMap.Circle({
       center: position,
       radius: accuracy,
-      strokeColor: '#3370ff',
+      strokeColor: '#3dd6f5',
       strokeWeight: 1,
-      fillColor: '#3370ff',
+      fillColor: '#3dd6f5',
       fillOpacity: 0.12,
     })
     myCircle.setMap(map)
@@ -479,7 +488,12 @@ async function initMap() {
         zoom: 12,
         center: CENTER, // 深圳中心
         viewMode: '2D',
+        // 深色底图，与整站深色控制台统一
+        mapStyle: 'amap://styles/darkblue',
       })
+      map.on('moveend', syncView)
+      map.on('zoomend', syncView)
+      syncView()
     }
   } catch (e) {
     pageError.value = '地图加载失败：' + (e?.message || '请检查网络或高德 Key 配置')
@@ -488,6 +502,15 @@ async function initMap() {
   }
   // 点位加载自身接管 loading 的收尾
   await loadPoints()
+}
+
+// 同步视野读数
+function syncView() {
+  if (!map) return
+  const c = map.getCenter()
+  view.lng = c.getLng()
+  view.lat = c.getLat()
+  view.zoom = map.getZoom()
 }
 
 async function loadPoints() {
@@ -523,6 +546,23 @@ function clearMarkers() {
   markers = []
 }
 
+// 自定义深色地图上的点位图标：银行=琥珀，小区=信号青，底部尖端对准坐标
+function pinIcon(kind) {
+  const isBank = kind === 'bank'
+  const color = isBank ? '#f5b841' : '#3dd6f5'
+  const glyph = isBank
+    // ¥ 符号
+    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#08111f" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
+    // 房屋轮廓
+    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#08111f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#08111f" stroke-width="1.4"/>${glyph}</svg>`
+  return new window.AMap.Icon({
+    size: new window.AMap.Size(28, 36),
+    image: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
+    imageSize: new window.AMap.Size(28, 36),
+  })
+}
+
 function renderMarkers(data) {
   clearMarkers()
   const banks = data?.banks || []
@@ -533,11 +573,8 @@ function renderMarkers(data) {
       const marker = new window.AMap.Marker({
         position: [b.lng, b.lat],
         title: b.name,
-        icon: new window.AMap.Icon({
-          size: new window.AMap.Size(20, 20),
-          image: 'https://a.amap.com/jsapi_demos/static/demo-center/icons/poi-marker-red.png',
-          imageSize: new window.AMap.Size(20, 20),
-        }),
+        anchor: 'bottom-center',
+        icon: pinIcon('bank'),
       })
       marker.on('click', () => openPopup('bank', b))
       marker.setMap(map)
@@ -549,11 +586,8 @@ function renderMarkers(data) {
       const marker = new window.AMap.Marker({
         position: [c.lng, c.lat],
         title: c.name,
-        icon: new window.AMap.Icon({
-          size: new window.AMap.Size(20, 20),
-          image: 'https://a.amap.com/jsapi_demos/static/demo-center/icons/poi-marker-default.png',
-          imageSize: new window.AMap.Size(20, 20),
-        }),
+        anchor: 'bottom-center',
+        icon: pinIcon('community'),
       })
       marker.on('click', () => openPopup('community', c))
       marker.setMap(map)
@@ -657,7 +691,7 @@ function toggleBoxSelect() {
   boxing.value = true
   box.visible = false
   mouseTool = new window.AMap.MouseTool(map)
-  mouseTool.rectangle({ strokeColor: '#3370ff', fillColor: '#3370ff', fillOpacity: 0.12 })
+  mouseTool.rectangle({ strokeColor: '#3dd6f5', fillColor: '#3dd6f5', fillOpacity: 0.12 })
   mouseTool.on('draw', (event) => {
     // 画完矩形后立即退出框选模式，并查询范围内点位
     const rect = event.obj
@@ -752,12 +786,12 @@ function closeBox() {
   position: relative;
   height: 100%;
   min-height: 480px;
+  background: var(--stage-bg);
 }
 .map-canvas {
   width: 100%;
   height: 100%;
-  border-radius: var(--radius);
-  overflow: hidden;
+  background: var(--stage-bg);
 }
 /* 地址 / 名称搜索栏 + 定位按钮：地图顶部一行 */
 .map-search {
@@ -775,12 +809,19 @@ function closeBox() {
   display: flex;
   flex: 1;
   min-width: 0;
-  height: 36px;
-  background: var(--surface);
+  height: 38px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: 999px;
   box-shadow: var(--shadow-1);
   overflow: hidden;
+  transition: border-color 0.16s ease;
+}
+.search-box:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.14);
 }
 .search-inp {
   flex: 1;
@@ -795,16 +836,20 @@ function closeBox() {
 .search-btn {
   border: none;
   background: var(--brand);
-  color: #fff;
-  padding: 0 16px;
+  color: var(--brand-ink);
+  font-weight: 600;
+  padding: 0 18px;
   font-size: 13px;
   white-space: nowrap;
 }
+.search-btn:hover {
+  background: var(--brand-400);
+}
 .search-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 .layer-btn.locate {
-  height: 36px;
+  height: 38px;
   padding: 0 14px;
   white-space: nowrap;
 }
@@ -815,13 +860,16 @@ function closeBox() {
 }
 .search-drop {
   position: absolute;
-  top: 42px;
+  top: 44px;
   left: 0;
   right: 0;
   margin: 0;
-  padding: 4px;
+  padding: 5px;
   list-style: none;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
   max-height: 260px;
@@ -857,7 +905,9 @@ function closeBox() {
   white-space: nowrap;
 }
 .s-dist {
-  color: var(--t3);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
   font-size: 11.5px;
   flex-shrink: 0;
 }
@@ -869,7 +919,7 @@ function closeBox() {
 }
 .layer-switch {
   position: absolute;
-  top: 62px;
+  top: 66px;
   left: 16px;
   display: flex;
   gap: 8px;
@@ -883,11 +933,18 @@ function closeBox() {
   gap: 6px;
   padding: 7px 14px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-1);
   font-size: 13px;
   color: var(--t2);
+  transition: all 0.16s ease;
+}
+.layer-btn:hover {
+  color: var(--t1);
+  border-color: var(--border-strong);
 }
 .layer-btn.on {
   border-color: var(--brand);
@@ -898,9 +955,9 @@ function closeBox() {
   color: var(--t3);
 }
 .layer-btn.box.active {
-  border-color: #3370ff;
-  color: #3370ff;
-  background: rgba(51, 112, 255, 0.08);
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-50);
 }
 .box-panel {
   right: 16px;
@@ -911,8 +968,8 @@ function closeBox() {
   height: 8px;
   border-radius: 50%;
 }
-.dot.bank { background: #f53f3f; }
-.dot.community { background: #3370ff; }
+.dot.bank { background: var(--accent); }
+.dot.community { background: var(--brand) }
 
 /* 空地图 / 错误提示 */
 .map-hint,
@@ -922,7 +979,10 @@ function closeBox() {
   top: 112px;
   transform: translateX(-50%);
   z-index: 15;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
   padding: 10px 16px;
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
@@ -950,7 +1010,10 @@ function closeBox() {
 .info-popup {
   position: absolute;
   z-index: 20;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   padding: 16px 18px;
@@ -999,7 +1062,8 @@ function closeBox() {
   padding: 5px 12px;
   border-radius: 6px;
   background: var(--brand);
-  color: #fff;
+  color: var(--brand-ink);
+  font-weight: 600;
   font-size: 12px;
 }
 .nearby-panel {
@@ -1007,7 +1071,10 @@ function closeBox() {
   right: 16px;
   top: 112px;
   z-index: 20;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   width: min(260px, calc(100vw - 32px));
@@ -1039,7 +1106,13 @@ function closeBox() {
   font-size: 13px;
 }
 .n-name { color: var(--t1); word-break: break-word; }
-.n-dist { color: var(--t3); font-size: 12px; flex-shrink: 0; }
+.n-dist {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
+  font-size: 12px;
+  flex-shrink: 0;
+}
 .nearby-error {
   padding: 16px;
   text-align: center;
@@ -1059,12 +1132,47 @@ function closeBox() {
 .loading-mask {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, 0.6);
+  background: rgba(7, 12, 22, 0.62);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 30;
   color: var(--t2);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+}
+
+/* 视野读数：右下角浮标 */
+.map-readout {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  font-size: 11px;
+  color: var(--t2);
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.map-readout .z {
+  color: var(--brand);
+  border-left: 1px solid var(--border);
+  padding-left: 8px;
+}
+
+@media (max-width: 900px) {
+  /* 窄屏顶部空间要留给搜索栏，读数浮标隐藏 */
+  .map-readout {
+    display: none;
+  }
 }
 
 @media (max-width: 768px) {

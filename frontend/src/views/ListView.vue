@@ -284,25 +284,46 @@ async function submitFeedback() {
 
 <style scoped>
 .list-view { display: flex; flex-direction: column; height: 100%; min-width: 0; }
-.filter-bar { margin-bottom: 16px; }
+/* 筛选栏：一块深色控制台卡片，替代原来散落在背景上的控件 */
+.filter-bar {
+  margin-bottom: 16px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
 .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
 .tab {
   padding: 8px 20px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--surface-muted);
   border: 1px solid var(--border);
   color: var(--t2);
   font-size: 13px;
+  transition: all 0.16s ease;
 }
-.tab.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.tab:hover { color: var(--t1); border-color: var(--border-strong); }
+.tab.on {
+  background: var(--brand);
+  color: var(--brand-ink);
+  font-weight: 600;
+  border-color: var(--brand);
+}
 .filters { display: flex; gap: 10px; flex-wrap: wrap; }
 .inp {
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-size: 13px;
-  background: var(--surface);
+  background: var(--surface-muted);
+  color: var(--t1);
   min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.inp:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.12);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -316,6 +337,11 @@ async function submitFeedback() {
   border-radius: var(--radius);
   padding: 14px 18px;
   box-shadow: var(--shadow-1);
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
@@ -323,10 +349,18 @@ async function submitFeedback() {
   font-size: 11px;
   color: var(--brand);
   background: var(--brand-50);
+  border: 1px solid rgba(61, 214, 245, 0.18);
   padding: 2px 8px;
   border-radius: 4px;
 }
-.c-price { font-size: 13px; color: #f53f3f; font-weight: 600; }
+/* 均价用琥珀色，与地图上银行点位的强调色同一套语言 */
+.c-price {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
 .c-est {
   font-size: 10.5px;
   font-weight: 400;
@@ -348,7 +382,7 @@ async function submitFeedback() {
 .sk-line {
   height: 12px;
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--bg) 25%, #eef1f6 50%, var(--bg) 75%);
+  background: linear-gradient(90deg, var(--surface-muted) 25%, var(--surface-2) 50%, var(--surface-muted) 75%);
   background-size: 200% 100%;
   animation: sk 1.2s ease infinite;
 }
@@ -364,7 +398,12 @@ async function submitFeedback() {
 .state-block.empty .empty-sub { color: var(--t3); font-size: 12.5px; margin-bottom: 0; }
 
 .pager { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px 0; flex-wrap: wrap; }
-.page-info { font-size: 13px; color: var(--t3); }
+.page-info {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  color: var(--t3);
+}
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* 操作反馈条 */
@@ -381,7 +420,9 @@ async function submitFeedback() {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
   font-size: 13px;
-  background: var(--surface);
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
   max-width: calc(100vw - 32px);
   word-break: break-word;
@@ -391,12 +432,13 @@ async function submitFeedback() {
 .toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
 
 .feedback-mask {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.35);
+  position: fixed; inset: 0; background: rgba(3, 7, 14, 0.72);
+  backdrop-filter: blur(3px);
   display: flex; align-items: center; justify-content: center; z-index: 100;
   padding: 16px;
 }
 .feedback-dialog {
-  background: var(--surface); border-radius: var(--radius);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 22px; width: min(360px, calc(100vw - 32px)); max-width: 100%;
   max-height: calc(100vh - 32px); overflow-y: auto;
   box-shadow: var(--shadow-2);

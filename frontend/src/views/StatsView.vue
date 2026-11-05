@@ -200,7 +200,25 @@ function percent(count, arr) {
   box-shadow: var(--shadow-1);
   min-width: 0;
 }
-.stat-card h4 { font-size: 15px; margin-bottom: 12px; }
+/* 卡片标题用左侧信号条收束，避免三个白卡并排的模板感 */
+.stat-card h4 {
+  position: relative;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  margin-bottom: 14px;
+  padding-left: 10px;
+}
+.stat-card h4::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--brand);
+  box-shadow: 0 0 8px rgba(61, 214, 245, 0.5);
+}
 /* 图表摘要：总量 + 峰值，先给结论再看图形 */
 .chart-sum {
   display: flex;
@@ -211,9 +229,14 @@ function percent(count, arr) {
   color: var(--t2);
   margin-bottom: 14px;
 }
-.chart-sum b { font-size: 15px; color: var(--t1); }
+.chart-sum b {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  color: var(--t1);
+}
 .chart-sum .chip {
-  background: var(--bg);
+  background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 2px 8px;
@@ -235,25 +258,27 @@ function percent(count, arr) {
   flex: 1;
   min-width: 0;
   height: 14px;
-  background-color: var(--bg);
+  background-color: var(--surface-muted);
   /* 25% 一条淡参考线，读数时有基准而不靠裸条长度猜 */
   background-image: repeating-linear-gradient(
     to right,
     transparent 0 25%,
-    rgba(0, 0, 0, 0.06) 25% calc(25% + 1px)
+    rgba(148, 178, 255, 0.08) 25% calc(25% + 1px)
   );
   border-radius: 7px;
   overflow: hidden;
 }
 .bar-fill { height: 100%; background: var(--brand); border-radius: 7px; transition: width 0.4s ease; }
-.bar-fill.price { background: #f53f3f; }
-.bar-fill.hot { background: #ff8800; }
+.bar-fill.price { background: var(--accent); }
+.bar-fill.hot { background: var(--series-hot); }
 .bar-val {
   width: 86px;
   display: flex;
   justify-content: flex-end;
   align-items: baseline;
   gap: 4px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--t2);
   flex-shrink: 0;
@@ -266,7 +291,7 @@ function percent(count, arr) {
 .skeleton-row .sk-bar {
   display: block;
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--bg) 25%, #eef1f6 50%, var(--bg) 75%);
+  background: linear-gradient(90deg, var(--surface-muted) 25%, var(--surface-2) 50%, var(--surface-muted) 75%);
   background-size: 200% 100%;
   animation: sk 1.2s ease infinite;
 }

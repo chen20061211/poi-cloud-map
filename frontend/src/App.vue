@@ -106,11 +106,11 @@ const views = [
 
 // 数据源状态如实标注合规策略：房产字段不爬房产网站，由模拟数据 + 用户纠错补齐
 const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#3370ff', state: '已接入', tone: 'ok' },
-  { key: 'correction', name: '用户纠错', color: '#07c160', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#ff8800', state: '模拟+纠错', tone: 'muted' },
+  { key: 'amap', name: '高德官方 API', color: '#3dd6f5', state: '已接入', tone: 'ok' },
+  { key: 'correction', name: '用户纠错', color: '#34d399', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#f5b841', state: '模拟+纠错', tone: 'muted' },
   {
-    key: 'ai', name: 'AI 审核', color: '#a855f7',
+    key: 'ai', name: 'AI 审核', color: '#a78bfa',
     state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
   },
 ])
@@ -150,7 +150,10 @@ onMounted(async () => {
 .sidebar {
   width: 232px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #161d2b, #131a26);
+  background:
+    radial-gradient(120% 46% at 50% -6%, rgba(61, 214, 245, 0.1), transparent 62%),
+    var(--side-bg);
+  border-right: 1px solid var(--border);
   color: var(--side-text);
   display: flex;
   flex-direction: column;
@@ -168,11 +171,12 @@ onMounted(async () => {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #3370ff, #6c9bff);
-  color: #fff;
+  background: linear-gradient(135deg, rgba(61, 214, 245, 0.22), rgba(61, 214, 245, 0.04));
+  border: 1px solid rgba(61, 214, 245, 0.36);
+  color: var(--brand);
   display: grid;
   place-items: center;
-  box-shadow: 0 4px 12px rgba(51, 112, 255, 0.4);
+  box-shadow: 0 0 18px rgba(61, 214, 245, 0.16);
   flex-shrink: 0;
 }
 
@@ -183,8 +187,8 @@ onMounted(async () => {
 
 .brand-text h1 {
   font-size: 16px;
-  color: #fff;
-  letter-spacing: 0.2px;
+  color: var(--t1);
+  letter-spacing: 0.04em;
 }
 
 .brand-text p {
@@ -201,6 +205,7 @@ onMounted(async () => {
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -219,15 +224,28 @@ onMounted(async () => {
 }
 
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #fff;
+  background: rgba(148, 178, 255, 0.07);
+  color: var(--t1);
 }
 
+/* 选中态：左侧信号条 + 青色底，替代原来的蓝色渐变胶囊 */
 .nav-item.active {
-  background: linear-gradient(120deg, #3370ff, #4c85ff);
-  color: #fff;
+  background: var(--brand-50);
+  color: var(--brand-400);
   font-weight: 600;
-  box-shadow: 0 4px 12px rgba(51, 112, 255, 0.35);
+}
+
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--brand);
+  box-shadow: 0 0 10px var(--brand);
 }
 
 /* 平台状态 */
@@ -261,17 +279,17 @@ onMounted(async () => {
 }
 
 .p-name {
-  color: #d4dae4;
+  color: var(--t2);
 }
 
 .p-state {
   margin-left: auto;
   font-size: 11px;
-  color: #4ade80;
+  color: var(--success);
 }
 
 .p-state.muted {
-  color: #8a93a3;
+  color: var(--t3);
 }
 
 /* 底部 */
@@ -282,29 +300,29 @@ onMounted(async () => {
   gap: 8px;
   font-size: 12px;
   padding: 12px 8px 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid var(--border);
 }
 
 .sys-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4ade80;
+  background: var(--success);
   animation: sys-pulse 2s ease infinite;
 }
 
 .sys-dot.off {
-  background: #f87171;
+  background: var(--danger);
   animation: none;
 }
 
 @keyframes sys-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.4);
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(74, 222, 128, 0);
+    box-shadow: 0 0 0 4px rgba(52, 211, 153, 0);
   }
 }
 
@@ -327,14 +345,15 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 28px 16px;
+  padding: 18px 28px 16px;
   background: transparent;
+  border-bottom: 1px solid var(--border);
 }
 
 .topbar h2 {
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .topbar p {
@@ -344,23 +363,24 @@ onMounted(async () => {
 }
 
 .date-chip {
-  font-size: 12.5px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
   color: var(--t2);
-  background: var(--surface);
+  background: var(--surface-muted);
   border: 1px solid var(--border);
   padding: 7px 14px;
   border-radius: 999px;
-  box-shadow: var(--shadow-1);
 }
 
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 0 28px 28px;
+  padding: 18px 28px 28px;
 }
 
 .content.full-bleed {
-  padding: 0 20px 20px;
+  padding: 0;
   overflow: hidden;
   display: flex;
 }
@@ -381,6 +401,8 @@ onMounted(async () => {
     align-items: center;
     gap: 12px;
     padding: 10px 14px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
   }
 
   .brand {
