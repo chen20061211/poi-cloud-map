@@ -26,7 +26,9 @@ async def _scheduled_crawl_loop():
     from app.services import feedback_service
     from app.core.database import SessionLocal
 
-    await asyncio.sleep(30)  # 启动后稍等，避免与初始化抢占资源
+    # 启动宽限期：部署后通常马上会手动触发一轮抓取，
+    # 若调度器 30 秒后又自动开一轮，会叠加 QPS 触发高德 10021 限流并产生重复任务。
+    await asyncio.sleep(10 * 60)
     while True:
         try:
             # 1. 统计查询热点，优先抓取热门区域

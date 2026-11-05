@@ -15,6 +15,7 @@
 """
 import asyncio
 import logging
+import threading
 import time
 from datetime import datetime
 
@@ -29,7 +30,11 @@ logger = logging.getLogger("poi-crawler")
 
 AMAP_SEARCH_URL = "https://restapi.amap.com/v3/place/text"
 AMAP_PAGE_SIZE = 25  # 高德单页上限
-REQUEST_INTERVAL = 0.15  # 页间隔（秒），控制请求频率
+# 个人开发者 Key 约 3 QPS 上限；0.4s 页间隔 ≈ 2.5 QPS，留安全余量
+REQUEST_INTERVAL = 0.4
+# 全局串行锁：手动 / 定时 / 反馈触发的抓取任务排队执行，
+# 避免多个任务并发叠加请求把总 QPS 推过限额（实测会触发 infocode=10021）
+_crawl_lock = threading.Lock()
 
 # 银行关键词（先按「银行」大类抓，再细分常见银行类型做补充）
 BANK_KEYWORDS = ["银行", "ATM", "中国工商银行", "中国建设银行", "中国农业银行",
@@ -156,20 +161,40 @@ async def _crawl_keyword(
     new = 0
     errors: list[str] = []
     page = 1
+    MAX_RETRIES = 3
     async with httpx.AsyncClient(timeout=15.0) as client:
         while True:
-            try:
-                data = await _search_poi(client, keyword, city, page)
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"请求失败: {e}")
-                logger.warning("抓取关键词 %s 第 %s 页失败: %s", keyword, page, e)
+            # 带指数退避的请求：网络抖动可重试；高德 10021(QPS超限) 退避后重试，
+            # 其余业务错误（如 INVALID_USER_KEY）直接结束该关键词并记录原因。
+            data = None
+            for attempt in range(MAX_RETRIES + 1):
+                try:
+                    candidate = await _search_poi(client, keyword, city, page)
+                except Exception as e:  # noqa: BLE001
+                    if attempt < MAX_RETRIES:
+                        await asyncio.sleep(1.0 * (2 ** attempt))
+                        continue
+                    errors.append(f"请求失败: {e}")
+                    logger.warning("抓取关键词 %s 第 %s 页失败: %s", keyword, page, e)
+                    break
+
+                if candidate.get("status") == "1":
+                    data = candidate
+                    break
+
+                info = candidate.get("info")
+                infocode = str(candidate.get("infocode", ""))
+                if infocode == "10021" and attempt < MAX_RETRIES:
+                    wait = 1.0 * (2 ** attempt)
+                    logger.info("触发高德 QPS 限流，%.0fs 后重试（%s/%s）", wait, attempt + 1, MAX_RETRIES)
+                    await asyncio.sleep(wait)
+                    continue
+
+                errors.append(f"高德返回异常: {info} (infocode={infocode})")
+                logger.warning("高德返回异常(status=%s, info=%s)", candidate.get("status"), info)
                 break
 
-            if data.get("status") != "1":
-                errors.append(
-                    f"高德返回异常: {data.get('info')} (infocode={data.get('infocode')})"
-                )
-                logger.warning("高德返回异常(status=%s, info=%s)", data.get("status"), data.get("info"))
+            if data is None:
                 break
 
             pois = data.get("pois") or []
@@ -252,7 +277,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
         db.close()
 
     # 在独立线程里跑 asyncio 事件循环，避免阻塞 FastAPI
-    def _run():
+    def _execute():
         _db = SessionLocal()
         try:
             keywords = [keyword] if keyword else (
@@ -304,6 +329,10 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
         finally:
             _db.close()
 
-    import threading
+    def _run():
+        # 全局串行：手动/定时/反馈触发的任务排队，避免并发叠加超过高德 QPS 限额
+        with _crawl_lock:
+            _execute()
+
     threading.Thread(target=_run, daemon=True).start()
     return task_id
