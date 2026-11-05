@@ -129,7 +129,7 @@ def test_crawl_keyword_dedupes_repeated_poi(monkeypatch):
         {"status": "1", "pois": []},
     ]
 
-    async def fake_search(client, keyword, city, page):
+    async def fake_search(client, keyword, city, page, poi_types=None):
         return pages[page - 1] if page <= len(pages) else {"status": "1", "pois": []}
 
     async def no_sleep(_seconds):

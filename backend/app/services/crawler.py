@@ -1,8 +1,9 @@
 """高德地图 POI 抓取引擎（赛题四核心）。
 
 数据源：高德地图开放平台「搜索 POI」接口（合法、有免费额度）。
-- 银行网点：keywords=银行 / 各银行名，types 过滤
-- 小区：keywords=小区 / 住宅小区
+- 银行网点：keywords=银行 / 各银行名，可按区县 adcode 限定范围
+- 小区：按区县 adcode + 高德分类编码 120302（住宅小区）抓取，
+  逐区县分别执行，避免全城检索只覆盖中心城区
 
 合规与限流：
 - 使用官方 Web 服务 API（非爬虫），遵守调用频次（默认 QPS 限制）
@@ -42,6 +43,24 @@ BANK_KEYWORDS = ["银行", "ATM", "中国工商银行", "中国建设银行", "�
                  "中国银行", "招商银行", "交通银行", "中信银行", "平安银行",
                  "浦发银行", "民生银行", "兴业银行", "中国邮政储蓄银行"]
 COMMUNITY_KEYWORDS = ["小区", "住宅小区"]
+
+# 深圳市各区县 adcode。高德 place/text 的 city 参数支持传 adcode，
+# 传入后检索范围即限定在该区县——这是「按热点区县动态抓取」真正生效的关键。
+SHENZHEN_ADCODE = {
+    "罗湖区": "440303", "福田区": "440304", "南山区": "440305",
+    "宝安区": "440306", "龙岗区": "440307", "盐田区": "440308",
+    "龙华区": "440309", "坪山区": "440310", "光明区": "440311",
+    "大鹏新区": "440343",
+}
+# 深圳城市别名，用于判断区县 adcode 映射是否适用
+SHENZHEN_ALIASES = ("深圳", "深圳市", "440300")
+DISTRICTS = list(SHENZHEN_ADCODE.keys())
+
+# 高德 POI 分类编码：120302 = 住宅小区。
+# 关键词「小区」只匹配名称里带「小区」二字的 POI，会漏掉「XX花园 / XX新村 / XX苑」
+# 等大量真实住宅，导致福田 238 个 vs 坪山 3 个的覆盖失衡；
+# 改用分类编码抓取，可覆盖该区县全部住宅小区。
+COMMUNITY_POI_TYPE = "120302"
 
 
 def _clean_text(value):
@@ -88,17 +107,37 @@ def _parse_business_hours(poi: dict) -> str:
     return _clean_text(ext.get("opentime2", "")) or _clean_text(ext.get("open_time", ""))
 
 
-async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: int) -> dict:
-    """调用高德文本搜索接口，返回一页结果。"""
+def _search_scope(city: str, district: str | None) -> tuple[str, bool]:
+    """把（城市, 区县）解析为高德 city 参数，返回 (检索范围, 是否区县级)。
+
+    深圳十区映射到 adcode 后，检索范围才真正收窄到指定区县；
+    其它城市或未知区县退化为城市级检索，保证不因映射缺失而抓不到数据。
+    """
+    if district and city in SHENZHEN_ALIASES and district in SHENZHEN_ADCODE:
+        return SHENZHEN_ADCODE[district], True
+    return city, False
+
+
+async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: int,
+                      poi_types: str | None = None) -> dict:
+    """调用高德文本搜索接口，返回一页结果。
+
+    `city` 可传城市名或 adcode；`poi_types` 用于按高德分类编码检索
+    （keywords 与 types 至少填一个，这里按需省略空 keyword）。
+    """
     params = {
         "key": settings.AMAP_KEY,
-        "keywords": keyword,
         "city": city,
         "offset": AMAP_PAGE_SIZE,
         "page": page,
         # base 模式不返回 biz_ext，营业时间恒为空；all 模式才带 opentime2
         "extensions": "all",
+        "citylimit": "true",
     }
+    if keyword:
+        params["keywords"] = keyword
+    if poi_types:
+        params["types"] = poi_types
     resp = await client.get(AMAP_SEARCH_URL, params=params)
     resp.raise_for_status()
     return resp.json()
@@ -151,13 +190,19 @@ def _normalize_community(poi: dict) -> dict:
 
 
 async def _crawl_keyword(
-    db: Session, keyword: str, city: str, category: str
+    db: Session, keyword: str, city: str, category: str,
+    district: str | None = None, poi_types: str | None = None,
 ) -> tuple[int, int, str]:
-    """按关键词抓取一整套 POI，返回 (total, new, error)。
+    """按关键词 / 分类抓取一整套 POI，返回 (total, new, error)。
+
+    `district` 会被解析成区县 adcode 作为高德 city 参数，使检索范围真正
+    限定在指定区县；`poi_types` 用于按分类编码抓取（小区用 120302）。
 
     error 为空表示正常结束；非空记录高德返回的错误（如 INVALID_USER_KEY），
     供上层写入 crawl_tasks.error，避免「0 条数据却显示成功」的静默失败。
     """
+    scope, _ = _search_scope(city, district)
+    label = keyword or poi_types or ""
     total = 0
     new = 0
     errors: list[str] = []
@@ -173,13 +218,13 @@ async def _crawl_keyword(
             data = None
             for attempt in range(MAX_RETRIES + 1):
                 try:
-                    candidate = await _search_poi(client, keyword, city, page)
+                    candidate = await _search_poi(client, keyword, scope, page, poi_types)
                 except Exception as e:  # noqa: BLE001
                     if attempt < MAX_RETRIES:
                         await asyncio.sleep(1.0 * (2 ** attempt))
                         continue
                     errors.append(f"请求失败: {e}")
-                    logger.warning("抓取关键词 %s 第 %s 页失败: %s", keyword, page, e)
+                    logger.warning("抓取 %s 第 %s 页失败: %s", label, page, e)
                     break
 
                 if candidate.get("status") == "1":
@@ -296,18 +341,33 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
     def _execute():
         _db = SessionLocal()
         try:
-            keywords = [keyword] if keyword else (
-                BANK_KEYWORDS if category == "bank" else COMMUNITY_KEYWORDS
-            )
+            # 抓取计划：[(区县, 关键词, POI 分类编码)]
+            # - 指定 keyword（反馈触发）→ 单次定向抓取
+            # - 指定 district（热点调度）→ 该区县全量抓取
+            # - 小区未指定区县 → 逐区县分别抓取，避免全城检索被中心城区挤占
+            #   （旧逻辑只按「小区」关键词全城抓，导致福田占 53%、坪山仅 3 个）
+            if keyword:
+                plan = [(district, keyword, None)]
+            elif category == "bank":
+                scopes = [district] if district else [None]
+                plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
+            else:
+                scopes = [district] if district else DISTRICTS
+                plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
+
             total = 0
             new = 0
             errors = []
-            for kw in keywords:
-                t, n, err = asyncio.run(_crawl_keyword(_db, kw, city, category))
+            labels = []
+            for d, kw, poi_types in plan:
+                labels.append(f"{d or city}:{kw or poi_types}")
+                t, n, err = asyncio.run(
+                    _crawl_keyword(_db, kw, city, category, district=d, poi_types=poi_types)
+                )
                 total += t
                 new += n
                 if err:
-                    errors.append(f"{kw}: {err}")
+                    errors.append(f"{d or city}/{kw or poi_types}: {err}")
                 _db.commit()
 
             # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
@@ -317,9 +377,10 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             # 记录数据版本
             version = DataVersion(
                 source="amap", category=category, city=city,
-                keyword=",".join(keywords), record_count=new,
+                keyword=",".join(labels), record_count=new,
                 status="failed" if failed else "done",
-                detail={"total": total, "errors": errors[:3]},
+                detail={"total": total, "errors": errors[:3],
+                        "districts": [d for d, _, _ in plan if d]},
             )
             _db.add(version)
             _db.commit()
