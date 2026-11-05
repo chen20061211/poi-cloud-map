@@ -152,6 +152,30 @@ def get_map_points(
     return poi_service.map_points(db, city, district, layer_list)
 
 
+# ============ 地图框选查询 ============
+@router.get("/bounds", summary="框选查询：返回矩形范围内的银行 / 小区")
+def points_in_bounds(
+    min_lng: float = Query(..., ge=73, le=135, description="矩形西南角经度"),
+    min_lat: float = Query(..., ge=3, le=54, description="矩形西南角纬度"),
+    max_lng: float = Query(..., ge=73, le=135, description="矩形东北角经度"),
+    max_lat: float = Query(..., ge=3, le=54, description="矩形东北角纬度"),
+    layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
+    db: Session = Depends(get_db),
+):
+    """鼠标在地图上框选矩形后，返回矩形内全部 POI（含银行与小区）。
+
+    经纬度须满足 min < max，否则返回 400；坐标系为 GCJ-02，与前端高德地图一致。
+    """
+    if min_lng >= max_lng or min_lat >= max_lat:
+        raise HTTPException(status_code=400, detail="min 值必须小于 max 值")
+    allowed = {"bank", "community"}
+    layer_list = [s.strip() for s in (layers or "").split(",")
+                  if s.strip() in allowed] or None
+    return poi_service.points_in_bounds(
+        db, min_lng, min_lat, max_lng, max_lat, layer_list
+    )
+
+
 # ============ 组合关联查询（Haversine）============
 @router.get("/community/{community_id}/nearby-banks", summary="某小区周边银行")
 def nearby_banks(

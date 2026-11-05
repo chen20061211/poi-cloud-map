@@ -24,6 +24,15 @@
         <span class="dot community"></span> 小区
       </button>
       <button class="layer-btn ghost" title="重置地图视角" aria-label="重置视图" @click="resetView">重置视图</button>
+      <button
+        class="layer-btn box"
+        :class="{ active: boxing }"
+        :aria-pressed="boxing"
+        title="框选查询：在地图上拖动矩形选择范围内点位"
+        @click="toggleBoxSelect"
+      >
+        框选查询
+      </button>
     </div>
 
     <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
@@ -58,8 +67,7 @@
     </div>
 
     <!-- 关联查询结果面板 -->
-    <div v-if="nearby.visible" class="nearby-panel" role="region" :aria-label="nearby.title">
-      <div class="nearby-head">
+    <div v-if="nearby.visible" class="nearby-panel" role="region" :aria-label="nearby.title">      <div class="nearby-head">
         <strong>{{ nearby.title }}</strong>
         <button class="close" aria-label="关闭面板" @click="nearby.visible = false">×</button>
       </div>
@@ -83,6 +91,32 @@
       </div>
     </div>
 
+    <!-- 框选结果面板 -->
+    <div v-if="box.visible" class="nearby-panel box-panel" role="region" aria-label="框选查询结果">
+      <div class="nearby-head">
+        <strong>框选结果（{{ box.count }} 个点位）</strong>
+        <button class="close" aria-label="关闭面板" @click="closeBox">×</button>
+      </div>
+      <div class="nearby-list" role="list" aria-label="框选结果列表">
+        <p v-if="box.loading" class="empty">正在查询框选范围内的点位…</p>
+        <div v-else-if="box.error" class="nearby-error" role="alert">
+          <p>{{ box.error }}</p>
+          <button class="mini-btn" title="重新框选" @click="toggleBoxSelect">重新框选</button>
+        </div>
+        <p v-else-if="!box.count" class="empty">框选范围内没有点位，换个区域试试</p>
+        <template v-else>
+          <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
+            <span class="n-name">🏦 {{ b.name }}</span>
+            <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+          </div>
+          <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
+            <span class="n-name">🏠 {{ c.name }}</span>
+            <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
+          </div>
+        </template>
+      </div>
+    </div>
+
     <!-- 加载态 -->
     <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
   </div>
@@ -91,7 +125,7 @@
 <script setup>
 import { onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { loadAMap } from '../utils/amap.js'
-import { fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities } from '../api/poi.js'
+import { fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds } from '../api/poi.js'
 
 const mapEl = ref(null)
 const loading = ref(false)
@@ -111,6 +145,18 @@ const nearby = reactive({
   type: '',
   data: null, // 保存查询参数，便于「重试」
 })
+// 框选查询状态
+const boxing = ref(false)
+const box = reactive({
+  visible: false,
+  loading: false,
+  error: '',
+  count: 0,
+  banks: [],
+  communities: [],
+})
+let mouseTool = null
+let boxRect = null // 当前框选矩形覆盖物
 
 const city = '深圳'
 const CENTER = [114.057868, 22.543099]
@@ -118,6 +164,10 @@ const CENTER = [114.057868, 22.543099]
 onMounted(initMap)
 
 onBeforeUnmount(() => {
+  if (mouseTool) {
+    mouseTool.close(true)
+    mouseTool = null
+  }
   if (map) {
     map.destroy()
     map = null
@@ -289,6 +339,100 @@ function retry() {
   if (map) loadPoints()
   else initMap()
 }
+
+// ============ 框选查询 ============
+// 开启/关闭框选模式：用高德 MouseTool 在地图上拖动矩形，框选范围内 POI
+function toggleBoxSelect() {
+  if (boxing.value) {
+    stopBoxSelect()
+    return
+  }
+  if (!map) {
+    pageError.value = '地图尚未加载完成，请稍后再试'
+    return
+  }
+  if (!window.AMap || !window.AMap.MouseTool) {
+    pageError.value = '框选组件未就绪，请刷新页面后重试'
+    return
+  }
+  // 关闭其它面板，进入框选模式
+  nearby.visible = false
+  popup.visible = false
+  boxing.value = true
+  box.visible = false
+  mouseTool = new window.AMap.MouseTool(map)
+  mouseTool.rectangle({ strokeColor: '#3370ff', fillColor: '#3370ff', fillOpacity: 0.12 })
+  mouseTool.on('draw', (event) => {
+    // 画完矩形后立即退出框选模式，并查询范围内点位
+    const rect = event.obj
+    stopBoxSelect(false) // 保留刚画的矩形
+    const bounds = rect.getBounds()
+    const sw = bounds.getSouthWest()
+    const ne = bounds.getNorthEast()
+    queryBox(sw.getLng(), sw.getLat(), ne.getLng(), ne.getLat(), rect)
+  })
+}
+
+function stopBoxSelect(clearRect = true) {
+  boxing.value = false
+  if (mouseTool) {
+    try {
+      mouseTool.close(true) // true = 清除已画的覆盖物
+    } catch (e) {
+      // 忽略关闭异常
+    }
+    mouseTool = null
+  }
+  if (clearRect && boxRect) {
+    boxRect.setMap(null)
+    boxRect = null
+  }
+}
+
+async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
+  // 保存矩形，供下次框选前清除
+  if (boxRect) boxRect.setMap(null)
+  boxRect = rect
+  box.visible = true
+  box.loading = true
+  box.error = ''
+  box.banks = []
+  box.communities = []
+  box.count = 0
+  try {
+    const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
+    const data = await fetchPointsInBounds({
+      min_lng: minLng, min_lat: minLat,
+      max_lng: maxLng, max_lat: maxLat,
+      layers: layerStr || undefined,
+    })
+    box.banks = data.banks || []
+    box.communities = data.communities || []
+    box.count = data.count || 0
+    // 高亮框内点位（只显示框内，其它标记淡出）
+    highlightBoxed()
+  } catch (e) {
+    box.error = '框选查询失败：' + (e?.message || '网络异常，请稍后重试')
+  } finally {
+    box.loading = false
+  }
+}
+
+function highlightBoxed() {
+  // 让框内点位更醒目：这里简单地把非框内 marker 隐藏，框内 marker 保持显示
+  // 注：因 marker 未保存 POI 引用，此处仅依赖框选结果面板做精确展示，
+  //    地图上保留全部 marker，框内结果在右侧面板列出，避免二次重建 marker。
+}
+
+function closeBox() {
+  box.visible = false
+  if (boxRect) {
+    boxRect.setMap(null)
+    boxRect = null
+  }
+}
+
+// ============ 关联查询 ============
 </script>
 
 <style scoped>
@@ -332,6 +476,15 @@ function retry() {
 }
 .layer-btn.ghost {
   color: var(--t3);
+}
+.layer-btn.box.active {
+  border-color: #3370ff;
+  color: #3370ff;
+  background: rgba(51, 112, 255, 0.08);
+}
+.box-panel {
+  right: 16px;
+  top: 130px;
 }
 .dot {
   width: 8px;

@@ -34,6 +34,11 @@ export function fetchMapPoints(params = {}) {
   return http.get('/poi/map', { params }).then((r) => r.data)
 }
 
+// 框选查询：返回矩形范围内（min_lng/min_lat/max_lng/max_lat）的银行与小区
+export function fetchPointsInBounds(params = {}) {
+  return http.get('/poi/bounds', { params }).then((r) => r.data)
+}
+
 // ============ 关联查询 ============
 export function fetchNearbyBanks(communityId, radius = 1000) {
   return http.get(`/poi/community/${communityId}/nearby-banks`, { params: { radius } }).then((r) => r.data)

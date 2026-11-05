@@ -182,6 +182,47 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
     return result
 
 
+def points_in_bounds(db: Session, min_lng: float, min_lat: float,
+                     max_lng: float, max_lat: float,
+                     layers: list[str] | None = None) -> dict:
+    """框选查询：返回落在指定经纬度矩形范围内的银行 / 小区。
+
+    供地图「鼠标框选」使用：用户在地图上拉一个矩形，系统返回矩形内全部 POI，
+    前端据此高亮点位并列表展示。坐标与高德 GCJ-02 一致，直接比较经纬度即可。
+    """
+    layers = layers or ["bank", "community"]
+    result = {"banks": [], "communities": [], "count": 0}
+    if "bank" in layers:
+        q = db.query(Bank).filter(
+            Bank.is_active.is_(True),
+            Bank.lng >= min_lng, Bank.lng <= max_lng,
+            Bank.lat >= min_lat, Bank.lat <= max_lat,
+        )
+        result["banks"] = [
+            {"id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
+             "bank_type": b.bank_type, "address": b.address,
+             "district": b.district, "phone": b.phone}
+            for b in q.all()
+        ]
+    if "community" in layers:
+        q = db.query(Community).filter(
+            Community.is_active.is_(True),
+            Community.lng >= min_lng, Community.lng <= max_lng,
+            Community.lat >= min_lat, Community.lat <= max_lat,
+        )
+        result["communities"] = [
+            {"id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
+             "avg_price": c.avg_price, "built_year": c.built_year,
+             "district": c.district, "address": c.address}
+            for c in q.all()
+        ]
+    result["count"] = len(result["banks"]) + len(result["communities"])
+    _log_query(db, "box", "", "", "",
+               {"min_lng": min_lng, "min_lat": min_lat,
+                "max_lng": max_lng, "max_lat": max_lat}, result["count"])
+    return result
+
+
 def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -> dict:
     """组合关联查询：某小区周边指定半径内的银行网点。"""
     community = db.query(Community).filter(Community.id == community_id).first()

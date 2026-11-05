@@ -335,3 +335,43 @@ def test_correction_has_ai_suggestion_column():
     from app.models.poi import Correction
 
     assert isinstance(Correction.__table__.c.ai_suggestion.type, Text)
+
+
+# ============ 地图框选查询 ============
+def test_points_in_bounds_filters_by_latlng():
+    """框选查询应按经纬度矩形过滤，返回范围内银行/小区并计数。"""
+    from app.models.poi import Bank
+    from app.services import poi_service
+
+    db = MagicMock()
+    q_bank = MagicMock()
+    q_bank.filter.return_value = q_bank
+    q_bank.all.return_value = [
+        Bank(id=1, poi_id="B1", name="银行A", lng=114.0, lat=22.5, tags=[]),
+    ]
+    q_community = MagicMock()
+    q_community.filter.return_value = q_community
+    q_community.all.return_value = []
+    # points_in_bounds 先 query(Bank) 再 query(Community)
+    db.query.side_effect = [q_bank, q_community]
+
+    result = poi_service.points_in_bounds(db, 113.9, 22.4, 114.1, 22.6)
+    assert result["count"] == 1
+    assert len(result["banks"]) == 1
+    assert result["banks"][0]["name"] == "银行A"
+    assert result["communities"] == []
+
+
+def test_points_in_bounds_respects_layers():
+    """只查 bank 图层时，不应查询小区表。"""
+    from app.services import poi_service
+
+    db = MagicMock()
+    q_bank = MagicMock()
+    q_bank.filter.return_value = q_bank
+    q_bank.all.return_value = []
+    db.query.return_value = q_bank
+
+    result = poi_service.points_in_bounds(db, 113.9, 22.4, 114.1, 22.6, layers=["bank"])
+    assert result["communities"] == []
+    assert db.query.call_count == 1  # 只查了 bank，没查 community

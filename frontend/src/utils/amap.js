@@ -20,7 +20,7 @@ export function loadAMap() {
       window._AMapSecurityConfig = { securityJsCode }
     }
     const script = document.createElement('script')
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch`
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch,AMap.MouseTool`
     script.async = true
     script.onload = () => {
       if (window.AMap) {
