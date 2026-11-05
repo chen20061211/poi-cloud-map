@@ -3,6 +3,52 @@
     <!-- 地图容器 -->
     <div ref="mapEl" class="map-canvas"></div>
 
+    <!-- 地址 / 名称搜索：只检索本地已采集的 POI，不调用高德接口，零配额消耗 -->
+    <div ref="searchEl" class="map-search">
+      <div class="search-box">
+        <input
+          v-model="search.keyword"
+          class="search-inp"
+          placeholder="搜索地址或名称，如：福田区XX路 / 招商银行 / zs"
+          aria-label="按地址或名称搜索点位"
+          title="检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口"
+          @keyup.enter="doSearch"
+          @focus="search.open = search.results.length > 0 || !!search.error"
+        />
+        <button class="search-btn" :disabled="search.loading" title="搜索" @click="doSearch">
+          {{ search.loading ? '搜索中…' : '搜索' }}
+        </button>
+      </div>
+      <button
+        class="layer-btn locate"
+        :class="{ active: locating }"
+        :disabled="locating"
+        title="定位到我的当前位置"
+        @click="locate"
+      >
+        {{ locating ? '定位中…' : '📍 我的位置' }}
+      </button>
+
+      <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
+      <ul v-if="search.open && (search.results.length || search.error)" class="search-drop" role="listbox" aria-label="搜索结果">
+        <li v-if="search.error" class="search-empty">{{ search.error }}</li>
+        <li
+          v-for="r in search.results"
+          :key="r.type + ':' + r.id"
+          class="search-item"
+          role="option"
+          tabindex="0"
+          @click="pickResult(r)"
+          @keyup.enter="pickResult(r)"
+        >
+          <span class="s-type" aria-hidden="true">{{ r.type === 'bank' ? '🏦' : '🏠' }}</span>
+          <span class="s-name">{{ r.name }}</span>
+          <span class="s-addr">{{ r.address || r.district }}</span>
+          <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
+        </li>
+      </ul>
+    </div>
+
     <!-- 图层切换 -->
     <div class="layer-switch" role="group" aria-label="图层切换">
       <button
@@ -134,16 +180,30 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, reactive, ref } from 'vue'
+import { onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { loadAMap } from '../utils/amap.js'
-import { fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds } from '../api/poi.js'
+import {
+  fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
+  fetchPoiSearch,
+} from '../api/poi.js'
 
 const mapEl = ref(null)
+const searchEl = ref(null)
 const loading = ref(false)
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
 let markers = []
+
+// 地址 / 名称搜索状态（检索本地库，不调高德）
+const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
+const locating = ref(false)
+const myPos = ref(null) // 最近一次定位结果，用于搜索按距离排序
+let geolocation = null // 高德定位实例，首次点击时创建
+let myMarker = null // 「我的位置」独立标记，避免与业务 POI 混淆
+let myCircle = null // 定位精度圈
+let searchTimer = null
+let searchSeq = 0 // 请求序号：丢弃过期响应，避免快速输入时结果乱序
 
 const layers = reactive({ bank: true, community: true })
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {} })
@@ -175,6 +235,7 @@ const CENTER = [114.057868, 22.543099]
 onMounted(() => {
   initMap()
   document.addEventListener('visibilitychange', refreshOnFocus)
+  document.addEventListener('click', onDocClick)
 })
 
 // 切回页面时重新拉点位（审核通过的新增/纠错会改主表）；
@@ -187,15 +248,224 @@ function refreshOnFocus() {
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshOnFocus)
+  document.removeEventListener('click', onDocClick)
+  if (searchTimer) clearTimeout(searchTimer)
   if (mouseTool) {
     mouseTool.close(true)
     mouseTool = null
+  }
+  if (myMarker) {
+    myMarker.setMap(null)
+    myMarker = null
+  }
+  if (myCircle) {
+    myCircle.setMap(null)
+    myCircle = null
   }
   if (map) {
     map.destroy()
     map = null
   }
 })
+
+// 点击地图 / 页面其它区域时收起搜索结果，避免下拉一直浮在地图上
+function onDocClick(e) {
+  if (!search.open) return
+  if (searchEl.value && !searchEl.value.contains(e.target)) search.open = false
+}
+
+// ============ 地址 / 名称搜索 ============
+// 后端 /poi/search 已做模糊 + pg_trgm + 拼音 + 别名匹配；
+// 全程只查本地 PostgreSQL，不产生高德调用费用。
+// 输入防抖 300ms，并用自增序号丢弃过期响应，避免快速输入时结果乱序。
+watch(() => search.keyword, (val) => {
+  if (searchTimer) clearTimeout(searchTimer)
+  const kw = (val || '').trim()
+  if (!kw) {
+    search.results = []
+    search.error = ''
+    search.open = false
+    return
+  }
+  // 单个字母检索范围过大，等用户多打一位再查
+  if (kw.length < 2 && /^[a-z]$/i.test(kw)) return
+  searchTimer = setTimeout(() => doSearch(), 300)
+})
+
+async function doSearch() {
+  const kw = search.keyword.trim()
+  if (!kw) {
+    search.results = []
+    search.error = '请输入地址或名称关键词'
+    search.open = true
+    return
+  }
+  const seq = ++searchSeq
+  search.loading = true
+  search.error = ''
+  search.results = []
+  try {
+    const params = { keyword: kw, limit: 10 }
+    // 已定位时带上坐标：同相关度的结果里，离用户近的排前面
+    if (myPos.value) {
+      params.lng = myPos.value.lng
+      params.lat = myPos.value.lat
+    }
+    const res = await fetchPoiSearch(params)
+    if (seq !== searchSeq) return // 已有更新的请求，丢弃本次结果
+    search.results = res.items || []
+    if (!search.results.length) {
+      search.error = `本地库暂无匹配「${kw}」的地址或名称，可换小区名、银行名、街道名或拼音首字母试试`
+    }
+  } catch (e) {
+    if (seq === searchSeq) {
+      search.error = '检索失败：' + (e?.message || '网络异常，请稍后重试')
+    }
+  } finally {
+    if (seq === searchSeq) {
+      search.loading = false
+      search.open = true
+    }
+  }
+}
+
+
+// 选中一条搜索结果：必要时打开对应图层，飞到该点并弹窗
+async function pickResult(item) {
+  const type = item.type
+  const lng = Number(item.lng)
+  const lat = Number(item.lat)
+  search.open = false
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+    pageError.value = '该点位缺少坐标，暂无法在地图上定位'
+    return
+  }
+  // 列表接口返回的小区没有 facility_types（地图接口才有），本地补一份给弹窗用
+  const data = {
+    ...item,
+    facility_types: item.facility_types
+      || [...new Set((item.facilities || []).map((f) => f?.type).filter(Boolean))],
+  }
+  // 目标图层被关掉时先打开，否则点位不显示、弹窗也无对应 marker
+  if (!layers[type]) {
+    layers[type] = true
+    await loadPoints()
+  }
+  if (map) {
+    map.setZoomAndCenter(16, [lng, lat])
+    // 等地图完成缩放再按新像素位置摆弹窗，避免弹窗停在旧坐标
+    setTimeout(() => openPopup(type, data), 60)
+  } else {
+    openPopup(type, data)
+  }
+}
+
+// ============ 我的位置 ============
+// 用高德 Geolocation 插件：浏览器定位失败时还能走 IP 粗定位；
+// needAddress 关掉，避免额外触发逆地理编码调用。
+// 定位前先用 Permissions API 读权限状态：已拒绝时不再无效弹窗，
+// 直接提示用户去地址栏权限里放行，这一操作在 HTTP 页面上同样有效。
+async function locate() {
+  if (!map) {
+    pageError.value = '地图尚未加载完成，请稍后再试'
+    return
+  }
+  if (!window.AMap?.Geolocation || !navigator.geolocation) {
+    pageError.value = '当前浏览器不支持定位，请使用 Chrome / Edge 等现代浏览器'
+    return
+  }
+  const insecure = window.isSecureContext === false
+  const permission = await geoPermissionState()
+
+  if (!geolocation) {
+    geolocation = new window.AMap.Geolocation({
+      enableHighAccuracy: true,
+      timeout: 10000,
+      needAddress: false,
+      showButton: false,
+      showMarker: false,
+      showCircle: false,
+      panToLocation: false,
+      zoomToAccuracy: false,
+    })
+  }
+  locating.value = true
+  // 前置说明：成功会清掉；失败时用户仍能看到原因
+  if (permission === 'denied') {
+    pageError.value = '定位权限已被拒绝，正在尝试网络定位；如需精确定位，请点地址栏左侧图标把「位置」改为允许'
+  } else if (insecure) {
+    pageError.value = '当前是 HTTP 访问，浏览器限制精确定位，将尝试网络粗定位；部署 HTTPS 后可精确定位'
+  } else {
+    pageError.value = ''
+  }
+
+  geolocation.getCurrentPosition((status, result) => {
+    locating.value = false
+    if (status === 'complete' && result?.position) {
+      pageError.value = ''
+      myPos.value = { lng: result.position.lng, lat: result.position.lat }
+      map.setZoomAndCenter(16, result.position)
+      showMyLocation(result.position, result.accuracy)
+    } else {
+      pageError.value = '定位失败：' + locateErrorText(result, permission, insecure)
+    }
+  })
+}
+
+// 读取浏览器定位权限：granted / prompt / denied；不支持的浏览器返回 unknown
+async function geoPermissionState() {
+  try {
+    if (!navigator.permissions?.query) return 'unknown'
+    const status = await navigator.permissions.query({ name: 'geolocation' })
+    return status.state
+  } catch {
+    // Safari / Firefox 部分版本不支持 geolocation 描述符，按未知处理
+    return 'unknown'
+  }
+}
+
+// 把高德错误与浏览器权限状态拼成一句可操作的中文提示
+function locateErrorText(result, permission, insecure) {
+  const msg = result?.message || '未能获取当前位置'
+  const tips = []
+  if (permission === 'denied') {
+    tips.push('定位权限已被拒绝，请在地址栏权限设置里改为允许')
+  } else if (permission === 'prompt') {
+    tips.push('请在浏览器弹窗中选择「允许」')
+  }
+  if (insecure) {
+    tips.push('当前是 HTTP 访问，精确定位需要 HTTPS 或 localhost')
+  }
+  return tips.length ? `${msg}（${tips.join('；')}）` : msg
+}
+
+
+function showMyLocation(position, accuracy) {
+  if (myMarker) {
+    myMarker.setPosition(position)
+  } else {
+    myMarker = new window.AMap.Marker({
+      position,
+      title: '我的位置',
+      zIndex: 300,
+      label: { content: '我的位置', direction: 'top' },
+    })
+    myMarker.setMap(map)
+  }
+  // 精度圈：让用户知道定位大概范围，不把中心点当成精确坐标
+  if (accuracy && window.AMap.Circle) {
+    if (myCircle) myCircle.setMap(null)
+    myCircle = new window.AMap.Circle({
+      center: position,
+      radius: accuracy,
+      strokeColor: '#3370ff',
+      strokeWeight: 1,
+      fillColor: '#3370ff',
+      fillOpacity: 0.12,
+    })
+    myCircle.setMap(map)
+  }
+}
 
 // 初始化地图：失败时用 Vue 状态提示，不再写 innerHTML，避免 XSS
 async function initMap() {
@@ -489,9 +759,117 @@ function closeBox() {
   border-radius: var(--radius);
   overflow: hidden;
 }
-.layer-switch {
+/* 地址 / 名称搜索栏 + 定位按钮：地图顶部一行 */
+.map-search {
   position: absolute;
   top: 16px;
+  left: 16px;
+  right: 16px;
+  max-width: 480px;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  z-index: 12;
+}
+.search-box {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.search-inp {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0 14px;
+  font-size: 13px;
+  color: var(--t1);
+}
+.search-btn {
+  border: none;
+  background: var(--brand);
+  color: #fff;
+  padding: 0 16px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.search-btn:disabled {
+  opacity: 0.6;
+}
+.layer-btn.locate {
+  height: 36px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+.layer-btn.locate.active {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-50);
+}
+.search-drop {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-2);
+  max-height: 260px;
+  overflow-y: auto;
+}
+.search-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.search-item:hover,
+.search-item:focus {
+  background: var(--brand-50);
+  outline: none;
+}
+.s-name {
+  color: var(--t1);
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s-addr {
+  color: var(--t3);
+  font-size: 11.5px;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s-dist {
+  color: var(--t3);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.search-empty {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  color: var(--t3);
+  word-break: break-word;
+}
+.layer-switch {
+  position: absolute;
+  top: 62px;
   left: 16px;
   display: flex;
   gap: 8px;
@@ -526,7 +904,7 @@ function closeBox() {
 }
 .box-panel {
   right: 16px;
-  top: 130px;
+  top: 112px;
 }
 .dot {
   width: 8px;
@@ -541,7 +919,7 @@ function closeBox() {
 .map-error {
   position: absolute;
   left: 50%;
-  top: 70px;
+  top: 112px;
   transform: translateX(-50%);
   z-index: 15;
   background: var(--surface);
@@ -627,7 +1005,7 @@ function closeBox() {
 .nearby-panel {
   position: absolute;
   right: 16px;
-  top: 80px;
+  top: 112px;
   z-index: 20;
   background: var(--surface);
   border-radius: var(--radius);
@@ -690,13 +1068,22 @@ function closeBox() {
 }
 
 @media (max-width: 768px) {
+  .map-search {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+  }
+  .layer-switch {
+    top: 54px;
+    left: 8px;
+  }
   .info-popup,
   .nearby-panel {
     max-width: calc(100vw - 32px);
   }
   .nearby-panel {
     right: 8px;
-    top: 72px;
+    top: 104px;
   }
 }
 </style>

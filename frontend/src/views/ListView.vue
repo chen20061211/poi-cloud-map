@@ -13,7 +13,7 @@
         <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" @click="switchType('community')">小区</button>
       </div>
       <div class="filters">
-        <input v-model="keyword" class="inp" placeholder="搜索名称" aria-label="按名称搜索" @keyup.enter="load" />
+        <input v-model="keyword" class="inp" placeholder="搜索名称 / 地址" aria-label="按名称或地址搜索" @keyup.enter="load" />
         <select v-model="district" class="inp sel" aria-label="按区县筛选" @change="page = 1; load()">
           <option value="">全部区县</option>
           <option v-for="d in DISTRICTS" :key="d" :value="d">{{ d }}</option>

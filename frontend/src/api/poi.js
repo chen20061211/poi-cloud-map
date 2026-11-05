@@ -34,6 +34,11 @@ export function fetchMapPoints(params = {}) {
   return http.get('/poi/map', { params }).then((r) => r.data)
 }
 
+// 地址 / 名称智能搜索：本地库模糊匹配（含拼音），可带 lng/lat 返回距离
+export function fetchPoiSearch(params = {}) {
+  return http.get('/poi/search', { params }).then((r) => r.data)
+}
+
 // 框选查询：返回矩形范围内（min_lng/min_lat/max_lng/max_lat）的银行与小区
 export function fetchPointsInBounds(params = {}) {
   return http.get('/poi/bounds', { params }).then((r) => r.data)

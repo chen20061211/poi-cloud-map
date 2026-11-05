@@ -7,3 +7,5 @@ pydantic-settings>=2.2,<3.0
 python-dotenv>=1.0
 httpx>=0.27,<1.0
 alembic>=1.13
+# 搜索栏拼音匹配（招商银行 → zsyh / zhaoshangyinhang），纯 Python 无编译依赖
+pypinyin>=0.53,<1.0

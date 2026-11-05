@@ -20,7 +20,8 @@ export function loadAMap() {
       window._AMapSecurityConfig = { securityJsCode }
     }
     const script = document.createElement('script')
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch,AMap.MouseTool`
+    // Geolocation：定位到用户当前位置（浏览器定位 + 高德坐标系转换）
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.DistrictSearch,AMap.MouseTool,AMap.Geolocation`
     script.async = true
     script.onload = () => {
       if (window.AMap) {

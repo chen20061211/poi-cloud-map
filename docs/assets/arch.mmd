@@ -1,0 +1,13 @@
+graph TB
+  U["浏览器 / 评委"] -->|HTTP :80| FE["frontend 容器：Nginx + Vue3 + Vite + 高德 JS API"]
+  FE -->|nginx 反代 /api/| API["backend 容器：FastAPI · 14 个 REST 接口 /api/poi/*"]
+  API --> CRAWL["抓取引擎 crawler：0.4s/页 · 全局串行锁 · 10021 退避"]
+  API --> QUERY["查询服务 poi_service：列表 / 地图 / 统计 / Haversine"]
+  API --> SEARCH["搜索服务 search_service：模糊 + pg_trgm + 拼音 + 距离排序"]
+  API --> FEED["反馈服务 feedback_service：纠错 / 审核 / 热点"]
+  LP["lifespan 定时调度：6h 一轮 · 热点优先 · 10min 宽限"] -.-> CRAWL
+  CRAWL -->|官方 API · AMAP_KEY| AMAP["高德 place/text"]
+  CRAWL --> DB["db 容器：PostgreSQL 15 · 六张表 · pgdata 卷持久化"]
+  QUERY --> DB
+  SEARCH --> DB
+  FEED --> DB

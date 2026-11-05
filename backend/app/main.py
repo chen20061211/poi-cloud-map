@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.api.poi_routes import router as poi_router
 from app.core.config import settings
 from app.core.database import Base, engine
+from app.services import search_service
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("main")
@@ -67,9 +68,32 @@ def _ensure_columns():
         logger.debug("补列跳过（通常表示列已存在）: %s", e)
 
 
+def _ensure_trgm_index():
+    """启用 pg_trgm 并给名称/地址建 GIN 索引（PostgreSQL 专用、幂等）。
+
+    搜索栏的中文召回用 ILIKE + pg_trgm 相似度兜错别字；扩展不可用时
+    关闭 TRGM_READY，搜索自动退化为纯 ILIKE，不会让接口报错。
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            for table in ("banks", "communities"):
+                for column in ("name", "address"):
+                    conn.execute(text(
+                        f'CREATE INDEX IF NOT EXISTS "ix_{table}_{column}_trgm" '
+                        f'ON "{table}" USING gin ("{column}" gin_trgm_ops)'
+                    ))
+        search_service.TRGM_READY = True
+        logger.info("pg_trgm 搜索索引就绪")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pg_trgm 不可用，搜索退化为 ILIKE：%s", exc)
+
+
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
-for _migration in (_migrate_text_columns, _ensure_columns):
+for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index):
     try:
         _migration()
     except Exception as e:  # noqa: BLE001

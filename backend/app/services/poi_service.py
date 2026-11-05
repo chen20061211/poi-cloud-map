@@ -9,7 +9,7 @@
 import math
 from datetime import timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community, DataVersion, QueryLog
@@ -152,7 +152,9 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     if bank_type:
         q = q.filter(Bank.bank_type.ilike(f"%{bank_type}%"))
     if keyword:
-        q = q.filter(Bank.name.ilike(f"%{keyword}%"))
+        # 名称或地址都参与匹配：用户往往只知道「XX路XX号」，不一定记得网点名
+        q = q.filter(or_(Bank.name.ilike(f"%{keyword}%"),
+                         Bank.address.ilike(f"%{keyword}%")))
 
     total = q.count()
     sort_col = _sort_column(Bank, sort_by, BANK_SORTABLE, Bank.id)
@@ -186,7 +188,9 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     if year_max is not None:
         q = q.filter(Community.built_year <= year_max)
     if keyword:
-        q = q.filter(Community.name.ilike(f"%{keyword}%"))
+        # 名称或地址都参与匹配（同 list_banks）
+        q = q.filter(or_(Community.name.ilike(f"%{keyword}%"),
+                         Community.address.ilike(f"%{keyword}%")))
 
     total = q.count()
     sort_col = _sort_column(Community, sort_by, COMMUNITY_SORTABLE, Community.id)

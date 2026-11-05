@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.services import crawler, feedback_service, poi_service
+from app.services import crawler, feedback_service, poi_service, search_service
 
 router = APIRouter(prefix="/poi", tags=["poi"])
 
@@ -135,6 +135,31 @@ def get_communities(
         db, city, district, price_min, price_max, year_min, year_max,
         keyword, page, page_size, sort_by, order
     )
+
+
+# ============ 地址 / 名称搜索（本地库，零高德配额）============
+@router.get("/search", summary="地址 / 名称智能搜索（模糊 + 拼音 + 距离）")
+def search_pois(
+    keyword: str = Query(..., min_length=1, max_length=100,
+                         description="地址、名称、银行简称或拼音首字母"),
+    lng: float | None = Query(None, ge=73, le=135, description="用户当前位置经度，与 lat 成对出现"),
+    lat: float | None = Query(None, ge=3, le=54, description="用户当前位置纬度，与 lng 成对出现"),
+    layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
+    limit: int = Query(10, ge=1, le=20, description="最多返回条数"),
+    db: Session = Depends(get_db),
+):
+    """只查本地 PostgreSQL，不调用高德接口。
+
+    中文按名称/地址子串召回并叠加 pg_trgm 相似度（兜错别字）；
+    字母输入按拼音首字母（zs）或全拼（zhaos）匹配；
+    传 lng/lat 时返回 distance（米），同相关度下近的排前面。
+    """
+    if (lng is None) != (lat is None):
+        raise HTTPException(status_code=400, detail="lng 与 lat 需同时提供")
+    allowed = {"bank", "community"}
+    layer_list = [s.strip() for s in (layers or "").split(",")
+                  if s.strip() in allowed] or None
+    return search_service.search_pois(db, keyword, layer_list, lng, lat, limit)
 
 
 # ============ 地图查询 ============

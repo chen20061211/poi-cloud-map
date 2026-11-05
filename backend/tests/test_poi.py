@@ -375,3 +375,80 @@ def test_points_in_bounds_respects_layers():
     result = poi_service.points_in_bounds(db, 113.9, 22.4, 114.1, 22.6, layers=["bank"])
     assert result["communities"] == []
     assert db.query.call_count == 1  # 只查了 bank，没查 community
+
+
+# ============ 地址 / 名称智能搜索（本地库，零高德配额）============
+def test_search_pinyin_and_bank_alias():
+    """拼音（zs / zhaos）与银行简称（招行）应能命中全称。"""
+    from app.services.search_service import _aliases, _pinyin_relevance, pinyin_forms
+
+    initials, full = pinyin_forms("招商银行科技园支行")
+    assert initials == "zsyhkjyzx"
+    assert full.startswith("zhaoshang")
+    assert _pinyin_relevance("zs", "招商银行") == 1.0
+    assert _pinyin_relevance("zhaos", "招商银行") == 1.0
+    assert _pinyin_relevance("zk", "招商银行") == 0.0
+    assert _aliases("招行") == ["招行", "招商银行"]
+    # 单字不做别名展开，避免「招」把所有银行都拉出来
+    assert _aliases("招") == ["招"]
+
+
+def test_search_relevance_prefers_prefix_and_tolerates_typos():
+    """前缀命中最高分，错别字靠字符相似度兜底，无关项被阈值挡掉。"""
+    from app.services.search_service import _relevance
+
+    assert _relevance("招商银行", "招商银行科技园支行", "") == 1.0
+    assert _relevance("科技园", "招商银行科技园支行", "") == 0.9
+    assert _relevance("招商很行", "招商银行", "") >= 0.7
+    assert _relevance("学校", "招商银行", "") < 0.3
+
+
+def test_search_pois_ranks_and_caps_results():
+    """中文检索按相关度排序，带坐标时返回 distance，并遵守 limit。"""
+    from app.models.poi import Bank
+    from app.services import search_service
+
+    db = MagicMock()
+    ban_q = MagicMock()
+    ban_q.filter.return_value = ban_q
+    ban_q.limit.return_value = ban_q
+    ban_q.all.return_value = [
+        Bank(id=1, poi_id="B1", name="招商银行", address="深南大道",
+             lng=114.0, lat=22.5, tags=[]),
+        Bank(id=2, poi_id="B2", name="平安银行", address="",
+             lng=114.2, lat=22.6, tags=[]),
+    ]
+    com_q = MagicMock()
+    com_q.filter.return_value = com_q
+    com_q.limit.return_value = com_q
+    com_q.all.return_value = []
+    db.query.side_effect = [ban_q, com_q]
+
+    result = search_service.search_pois(db, "招商", lng=114.05, lat=22.55, limit=1)
+    assert result["total"] == 1
+    assert result["items"][0]["name"] == "招商银行"
+    assert result["items"][0]["type"] == "bank"
+    assert result["items"][0]["distance"] is not None
+
+
+def test_search_pois_pinyin_mode_drops_unrelated_rows():
+    """纯字母查询走拼音匹配，非拼音命中的候选不得混入结果。"""
+    from app.models.poi import Bank
+    from app.services import search_service
+
+    db = MagicMock()
+    ban_q = MagicMock()
+    ban_q.filter.return_value = ban_q
+    ban_q.limit.return_value = ban_q
+    ban_q.all.return_value = [
+        Bank(id=1, poi_id="B1", name="招商银行", lng=114.0, lat=22.5, tags=[]),
+        Bank(id=2, poi_id="B2", name="平安银行", lng=114.2, lat=22.6, tags=[]),
+    ]
+    com_q = MagicMock()
+    com_q.filter.return_value = com_q
+    com_q.limit.return_value = com_q
+    com_q.all.return_value = []
+    db.query.side_effect = [ban_q, com_q]
+
+    result = search_service.search_pois(db, "zs", limit=5)
+    assert [i["name"] for i in result["items"]] == ["招商银行"]
