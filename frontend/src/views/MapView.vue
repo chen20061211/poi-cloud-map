@@ -470,9 +470,9 @@ function showMyLocation(position, accuracy) {
     myCircle = new window.AMap.Circle({
       center: position,
       radius: accuracy,
-      strokeColor: '#a97e1c',
+      strokeColor: '#d43d2a',
       strokeWeight: 1,
-      fillColor: '#a97e1c',
+      fillColor: '#d43d2a',
       fillOpacity: 0.1,
     })
     myCircle.setMap(map)
@@ -549,10 +549,10 @@ function clearMarkers() {
   markers = []
 }
 
-// 自定义图志点位：银行=黄铜，小区=松绿，底部尖端对准坐标
+// 自定义图志点位：银行=图钉红，小区=藏青，底部尖端对准坐标
 function pinIcon(kind) {
   const isBank = kind === 'bank'
-  const color = isBank ? '#a97e1c' : '#1b5e43'
+  const color = isBank ? '#d43d2a' : '#1e3a5f'
   const glyph = isBank
     // ¥ 符号
     ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
@@ -696,7 +696,7 @@ function toggleBoxSelect() {
   boxing.value = true
   box.visible = false
   mouseTool = new window.AMap.MouseTool(map)
-  mouseTool.rectangle({ strokeColor: '#a97e1c', fillColor: '#a97e1c', fillOpacity: 0.1 })
+  mouseTool.rectangle({ strokeColor: '#d43d2a', fillColor: '#d43d2a', fillOpacity: 0.1 })
   mouseTool.on('draw', (event) => {
     // 画完矩形后立即退出框选模式，并查询范围内点位
     const rect = event.obj
@@ -801,7 +801,7 @@ function closeBox() {
 /* 地址 / 名称搜索栏 + 定位按钮：地图顶部一行 */
 .map-search {
   position: absolute;
-  top: 16px;
+  top: 76px;
   left: 16px;
   right: 16px;
   max-width: 480px;
@@ -825,7 +825,7 @@ function closeBox() {
 }
 .search-box:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(27, 94, 67, 0.14);
+  box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.14);
 }
 .search-inp {
   flex: 1;
@@ -922,7 +922,7 @@ function closeBox() {
 }
 .layer-switch {
   position: absolute;
-  top: 66px;
+  top: 126px;
   left: 16px;
   display: flex;
   gap: 8px;
@@ -970,15 +970,15 @@ function closeBox() {
   height: 8px;
   border-radius: 50%;
 }
-.dot.bank { background: var(--accent); }
-.dot.community { background: var(--brand) }
+.dot.bank { background: var(--brand); }
+.dot.community { background: var(--accent); }
 
 /* 空地图 / 错误提示 */
 .map-hint,
 .map-error {
   position: absolute;
   left: 50%;
-  top: 112px;
+  top: 166px;
   transform: translateX(-50%);
   z-index: 15;
   background: var(--glass);
@@ -1069,7 +1069,7 @@ function closeBox() {
 .nearby-panel {
   position: absolute;
   right: 16px;
-  top: 112px;
+  top: 166px;
   z-index: 20;
   background: var(--glass);
 
@@ -1131,7 +1131,7 @@ function closeBox() {
 .loading-mask {
   position: absolute;
   inset: 0;
-  background: rgba(243, 240, 230, 0.72);
+  background: rgba(239, 237, 231, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1144,7 +1144,7 @@ function closeBox() {
 /* 视野读数：右下角浮标 */
 .map-readout {
   position: absolute;
-  top: 18px;
+  top: 76px;
   right: 18px;
   z-index: 11;
   display: flex;
@@ -1178,8 +1178,8 @@ function closeBox() {
   height: 7px;
   border-radius: 50%;
 }
-.map-readout .d.bank { background: var(--accent); }
-.map-readout .d.comm { background: var(--brand); }
+.map-readout .d.bank { background: var(--brand); }
+.map-readout .d.comm { background: var(--accent); }
 
 @media (max-width: 900px) {
   /* 窄屏顶部空间要留给搜索栏，读数浮标隐藏 */
@@ -1189,13 +1189,14 @@ function closeBox() {
 }
 
 @media (max-width: 768px) {
+  /* 移动端顶部指挥条折成两行，浮层整体下移避让 */
   .map-search {
-    top: 8px;
+    top: 118px;
     left: 8px;
     right: 8px;
   }
   .layer-switch {
-    top: 54px;
+    top: 164px;
     left: 8px;
   }
   .info-popup,
@@ -1204,7 +1205,7 @@ function closeBox() {
   }
   .nearby-panel {
     right: 8px;
-    top: 104px;
+    top: 214px;
   }
 }
 </style>

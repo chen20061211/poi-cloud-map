@@ -1,58 +1,74 @@
 <template>
-  <div class="shell">
-    <!-- ============ 侧边栏 ============ -->
-    <aside class="sidebar">
+  <div class="app">
+    <!-- 地图始终铺满全屏，作为应用底图 -->
+    <MapView class="stage" />
+
+    <!-- 顶部指挥条 -->
+    <header class="topbar">
       <div class="brand">
-        <div class="brand-logo" aria-hidden="true"><span class="seal-char">图</span></div>
+        <div class="seal" aria-hidden="true"><span>图</span></div>
         <div class="brand-text">
           <h1>POI 云图</h1>
           <p>银行·小区信息采集与查询</p>
         </div>
       </div>
 
-      <nav class="nav">
-        <button v-for="(v, i) in views" :key="v.key" class="nav-item" :class="{ active: active === v.key }"
-          @click="active = v.key">
-          <span class="nav-no mono">{{ String(i + 1).padStart(2, '0') }}</span>
+      <nav class="seg" role="tablist" aria-label="视图切换">
+        <button
+          v-for="v in views"
+          :key="v.key"
+          class="seg-item"
+          :class="{ on: active === v.key }"
+          role="tab"
+          :aria-selected="active === v.key"
+          @click="active = v.key"
+        >
           {{ v.name }}
         </button>
       </nav>
 
-      <div class="side-section">
-        <p class="side-title">数据源状态</p>
-        <div v-for="p in dataSources" :key="p.key" class="platform-row">
-          <span class="p-dot" :style="{ '--pc': p.color }"></span>
-          <span class="p-name">{{ p.name }}</span>
-          <span class="p-state" :class="p.tone">{{ p.state }}</span>
+      <div class="top-right">
+        <div class="status-wrap">
+          <button
+            class="status-btn"
+            :aria-expanded="statusOpen"
+            title="数据源状态"
+            @click="statusOpen = !statusOpen"
+          >
+            <span class="sys-dot" :class="{ off: !healthy }"></span>
+            {{ healthy ? '运行正常' : '服务异常' }}
+          </button>
+          <div v-if="statusOpen" class="status-pop">
+            <p class="pop-title">数据源状态</p>
+            <div v-for="p in dataSources" :key="p.key" class="platform-row">
+              <span class="p-dot" :style="{ '--pc': p.color }"></span>
+              <span class="p-name">{{ p.name }}</span>
+              <span class="p-state" :class="p.tone">{{ p.state }}</span>
+            </div>
+            <p class="pop-ver mono">v{{ version }}</p>
+          </div>
         </div>
+        <span class="date-chip">{{ today }}</span>
       </div>
+    </header>
 
-      <div class="side-footer">
-        <span class="sys-dot" :class="{ off: !healthy }"></span>
-        <span>{{ healthy ? '服务运行中' : '服务异常' }}</span>
-        <span class="ver">v{{ version }}</span>
-      </div>
-    </aside>
-
-    <!-- ============ 主区域 ============ -->
-    <main class="main">
-      <header class="topbar">
-        <div>
-          <h2>{{ current.name }}</h2>
-          <p>{{ current.desc }}</p>
+    <!-- 左侧抽屉：列表 / 统计 / 运营，地图始终在背景中 -->
+    <transition name="drawer">
+      <section v-if="active !== 'map'" class="drawer" :aria-label="current.name">
+        <header class="drawer-head">
+          <div>
+            <h2>{{ current.name }}</h2>
+            <p>{{ current.desc }}</p>
+          </div>
+          <button class="close" aria-label="返回地图" title="返回地图" @click="active = 'map'">×</button>
+        </header>
+        <div class="drawer-body">
+          <ListView v-if="active === 'list'" />
+          <StatsView v-else-if="active === 'stats'" />
+          <AdminView v-else-if="active === 'admin'" />
         </div>
-        <div class="topbar-right">
-          <span class="date-chip">{{ today }}</span>
-        </div>
-      </header>
-
-      <section class="content" :class="{ 'full-bleed': isFullBleed }">
-        <MapView v-if="active === 'map'" />
-        <ListView v-else-if="active === 'list'" />
-        <StatsView v-else-if="active === 'stats'" />
-        <AdminView v-else-if="active === 'admin'" />
       </section>
-    </main>
+    </transition>
   </div>
 </template>
 
@@ -69,49 +85,27 @@ const active = ref('map')
 const healthy = ref(true)
 const version = ref('1.0.0')
 const aiMode = ref('rules')
+const statusOpen = ref(false)
 
 const views = [
-  {
-    key: 'map',
-    name: '地图查询',
-    desc: '地图式查询：标注银行与小区，支持图层切换与关联查询',
-    icon: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
-  },
-  {
-    key: 'list',
-    name: '列表查询',
-    desc: '列表式查询：按区域、类型、价格筛选，支持排序分页',
-    icon: 'M4 6h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-4 3v-3H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM8 10.5h8M8 14h5',
-  },
-  {
-    key: 'stats',
-    name: '统计图表',
-    desc: '银行密度、小区价格分布、查询热点等数据洞察',
-    icon: 'M5 20V10M12 20V4M19 20v-7',
-  },
-  {
-    key: 'admin',
-    name: '数据运营',
-    desc: '抓取触发、纠错审核、查询热点驱动的数据更新',
-    icon: 'M12 3l8 4.5-8 4.5-8-4.5zM4 12l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5',
-  },
+  { key: 'map', name: '地图', desc: '地图式查询：标注银行与小区，支持图层切换与关联查询' },
+  { key: 'list', name: '列表', desc: '列表式查询：按区域、类型、价格筛选，支持排序分页' },
+  { key: 'stats', name: '统计', desc: '银行密度、小区价格分布、查询热点等数据洞察' },
+  { key: 'admin', name: '运营', desc: '抓取触发、纠错审核、查询热点驱动的数据更新' },
 ]
 
 // 数据源状态如实标注合规策略：房产字段不爬房产网站，由模拟数据 + 用户纠错补齐
 const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#5ba4cf', state: '已接入', tone: 'ok' },
-  { key: 'correction', name: '用户纠错', color: '#6fbf8f', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#c9a227', state: '模拟+纠错', tone: 'muted' },
+  { key: 'amap', name: '高德官方 API', color: '#1e3a5f', state: '已接入', tone: 'ok' },
+  { key: 'correction', name: '用户纠错', color: '#2f7a55', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#c99212', state: '模拟+纠错', tone: 'muted' },
   {
-    key: 'ai', name: 'AI 审核', color: '#d98e6a',
+    key: 'ai', name: 'AI 审核', color: '#8a6fc9',
     state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
   },
 ])
 
 const current = computed(() => views.find((v) => v.key === active.value))
-
-// 地图视图需要占满内容区（无内边距）
-const isFullBleed = computed(() => active.value === 'map')
 
 const today = new Date().toLocaleDateString('zh-CN', {
   year: 'numeric',
@@ -134,166 +128,136 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.shell {
-  display: flex;
+.app {
+  position: relative;
   height: 100%;
+  overflow: hidden;
 }
 
-/* ============ 侧边栏 ============ */
-.sidebar {
-  width: 232px;
-  flex-shrink: 0;
-  background: var(--side-bg);
-  border-right: 1px solid var(--border);
-  color: var(--side-text);
+.stage {
+  position: absolute;
+  inset: 0;
+}
+
+/* ============ 顶部指挥条 ============ */
+.topbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 40;
   display: flex;
-  flex-direction: column;
-  padding: 22px 16px;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-1);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 2px 8px 18px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
-/* 品牌印章：黄铜方印 */
-.brand-logo {
-  width: 38px;
-  height: 38px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: #fbf3dc;
+/* 品牌印章：图钉红方印 */
+.seal {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--brand);
+  color: var(--brand-ink);
   display: grid;
   place-items: center;
   flex-shrink: 0;
 }
 
-.seal-char {
+.seal span {
   font-family: var(--serif);
-  font-size: 21px;
+  font-size: 19px;
   font-weight: 700;
   line-height: 1;
 }
 
 .brand-text h1 {
   font-family: var(--serif);
-  font-size: 17px;
-  color: var(--side-text-active);
+  font-size: 16px;
   letter-spacing: 0.06em;
 }
 
 .brand-text p {
   font-size: 11px;
-  margin-top: 2px;
-  opacity: 0.55;
+  color: var(--t3);
+  margin-top: 1px;
 }
 
-/* 导航 */
-.nav {
+/* 分段导航 */
+.seg {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  margin: 0 auto;
+  padding: 3px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
 }
 
-.nav-item {
-  position: relative;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 6px;
+.seg-item {
+  padding: 7px 20px;
+  border-radius: 999px;
   background: transparent;
-  color: var(--side-text);
-  font-size: 13.5px;
-  text-align: left;
+  color: var(--t3);
+  font-size: 13px;
   transition: all 0.16s ease;
+  white-space: nowrap;
 }
 
-.nav-no {
-  font-size: 11px;
-  color: var(--t4);
-  transition: color 0.16s ease;
+.seg-item:hover {
+  color: var(--t1);
 }
 
-.nav-item:hover {
-  background: rgba(245, 241, 228, 0.07);
-  color: var(--side-text-active);
-}
-
-/* 选中态：纸面卡片 + 黄铜编号，图志目录感 */
-.nav-item.active {
+.seg-item.on {
   background: var(--surface);
   color: var(--t1);
   font-weight: 600;
+  box-shadow: 0 1px 3px rgba(22, 20, 15, 0.12);
 }
 
-.nav-item.active .nav-no {
-  color: var(--accent);
-  font-weight: 700;
-}
-
-/* 平台状态 */
-.side-section {
-  margin-top: 26px;
-  padding: 0 8px;
-}
-
-.side-title {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-  opacity: 0.45;
-  margin-bottom: 10px;
-}
-
-.platform-row {
+/* 右侧状态 + 日期 */
+.top-right {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 0;
-  font-size: 13px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
-.p-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--pc);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc) 22%, transparent);
+.status-wrap {
+  position: relative;
 }
 
-.p-name {
-  color: #c4d2c7;
-}
-
-.p-state {
-  margin-left: auto;
-  font-size: 11px;
-  color: #6fbf8f;
-}
-
-.p-state.muted {
-  color: #8aa396;
-}
-
-/* 底部 */
-.side-footer {
-  margin-top: auto;
+.status-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  padding: 12px 8px 0;
-  border-top: 1px solid rgba(245, 241, 228, 0.14);
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--t2);
+}
+
+.status-btn:hover {
+  background: var(--surface-muted);
 }
 
 .sys-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #6fbf8f;
+  background: var(--success);
   animation: sys-pulse 2s ease infinite;
 }
 
@@ -305,48 +269,70 @@ onMounted(async () => {
 @keyframes sys-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(111, 191, 143, 0.4);
+    box-shadow: 0 0 0 0 rgba(47, 122, 85, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(111, 191, 143, 0);
+    box-shadow: 0 0 0 4px rgba(47, 122, 85, 0);
   }
 }
 
-.ver {
-  margin-left: auto;
-  opacity: 0.4;
+.status-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 248px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-2);
+  padding: 14px;
+  z-index: 50;
+}
+
+.pop-title {
   font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--t3);
+  margin-bottom: 10px;
 }
 
-/* ============ 主区域 ============ */
-.main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.topbar {
+.platform-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 18px 28px 16px;
-  background: transparent;
-  border-bottom: 1px solid var(--border);
+  gap: 9px;
+  padding: 6px 0;
+  font-size: 13px;
 }
 
-.topbar h2 {
-  font-family: var(--serif);
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+.p-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc) 20%, transparent);
 }
 
-.topbar p {
-  font-size: 12.5px;
+.p-name {
+  color: var(--t2);
+}
+
+.p-state {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--success);
+}
+
+.p-state.muted {
   color: var(--t3);
-  margin-top: 3px;
+}
+
+.pop-ver {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--t4);
 }
 
 .date-chip {
@@ -358,67 +344,123 @@ onMounted(async () => {
   border: 1px solid var(--border);
   padding: 7px 14px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
-.content {
-  flex: 1;
-  overflow-y: auto;
-  padding: 18px 28px 28px;
-}
-
-.content.full-bleed {
-  padding: 0;
-  overflow: hidden;
+/* ============ 左侧抽屉 ============ */
+.drawer {
+  position: absolute;
+  top: 76px;
+  left: 12px;
+  bottom: 12px;
+  width: min(560px, calc(100vw - 24px));
+  z-index: 35;
   display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
 }
-.content.full-bleed > * {
+
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.drawer-head h2 {
+  font-family: var(--serif);
+  font-size: 20px;
+  letter-spacing: 0.04em;
+}
+
+.drawer-head p {
+  font-size: 12px;
+  color: var(--t3);
+  margin-top: 3px;
+}
+
+.close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--t3);
+  flex-shrink: 0;
+}
+
+.close:hover {
+  background: var(--surface-muted);
+  color: var(--t1);
+}
+
+.drawer-body {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.drawer-body > * {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 抽屉滑入 */
+.drawer-enter-active,
+.drawer-leave-active {
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+.drawer-enter-from,
+.drawer-leave-to {
+  transform: translateX(-18px);
+  opacity: 0;
 }
 
 @media (max-width: 768px) {
-  .shell {
-    flex-direction: column;
-  }
-
-  /* 窄屏：侧边栏折叠为顶部导航条 */
-  .sidebar {
-    width: 100%;
-    flex-direction: row;
-    align-items: center;
-    gap: 12px;
-    padding: 10px 14px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .brand {
-    padding: 0;
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .brand-text p {
     display: none;
   }
 
-  .nav {
-    flex-direction: row;
-    margin-left: auto;
+  .seg {
+    order: 3;
+    width: 100%;
+    margin: 0;
+    overflow-x: auto;
   }
 
-  .nav-item {
-    padding: 8px 11px;
-    font-size: 13px;
+  .seg-item {
+    flex: 1;
+    padding: 7px 10px;
+    text-align: center;
   }
 
-  .side-section,
-  .side-footer {
+  .date-chip {
     display: none;
   }
 
-  .topbar,
-  .content {
-    padding-left: 16px;
-    padding-right: 16px;
+  .drawer {
+    top: 118px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    border-radius: 14px 14px 0 0;
   }
 }
 </style>

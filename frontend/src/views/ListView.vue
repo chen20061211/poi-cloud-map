@@ -323,7 +323,7 @@ async function submitFeedback() {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(27, 94, 67, 0.12);
+  box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.12);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -349,11 +349,11 @@ async function submitFeedback() {
   font-size: 11px;
   color: var(--brand);
   background: var(--brand-50);
-  border: 1px solid rgba(27, 94, 67, 0.2);
+  border: 1px solid rgba(212, 61, 42, 0.2);
   padding: 2px 8px;
   border-radius: 4px;
 }
-/* 均价用琥珀色，与地图上银行点位的强调色同一套语言 */
+/* 均价用藏青，与地图上小区点位的强调色同一套语言 */
 .c-price {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
