@@ -37,6 +37,42 @@ def _log_query(db: Session, query_type: str, keyword: str, city: str,
         db.rollback()
 
 
+def _bank_to_dict(b: Bank) -> dict:
+    """显式序列化银行 POI。
+
+    必须先把 ORM 对象转成普通 dict 再记录查询日志：_log_query 内的
+    db.commit() 会按 expire_on_commit=True 使 Session 中所有实例过期，
+    若直接返回 ORM 对象，FastAPI 序列化时字段已被清空，接口会返回 [{},{}]
+    （前端列表页表现为空白行）。显式序列化同时可控制字段、避免暴露内部状态。
+    """
+    return {
+        "id": b.id, "poi_id": b.poi_id, "name": b.name,
+        "address": b.address, "province": b.province, "city": b.city,
+        "district": b.district, "lng": b.lng, "lat": b.lat,
+        "bank_type": b.bank_type, "service_type": b.service_type,
+        "business_hours": b.business_hours, "phone": b.phone,
+        "tags": b.tags or [], "source": b.source,
+        "version_id": b.version_id, "is_active": b.is_active,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+        "updated_at": b.updated_at.isoformat() if b.updated_at else None,
+    }
+
+
+def _community_to_dict(c: Community) -> dict:
+    """显式序列化小区 POI（原因同 _bank_to_dict）。"""
+    return {
+        "id": c.id, "poi_id": c.poi_id, "name": c.name,
+        "address": c.address, "province": c.province, "city": c.city,
+        "district": c.district, "lng": c.lng, "lat": c.lat,
+        "built_year": c.built_year, "avg_price": c.avg_price,
+        "property_fee": c.property_fee, "facilities": c.facilities or [],
+        "source": c.source, "version_id": c.version_id,
+        "is_active": c.is_active,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+    }
+
+
 def list_banks(db: Session, city: str | None = None, district: str | None = None,
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
@@ -55,7 +91,9 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     total = q.count()
     sort_col = getattr(Bank, sort_by, Bank.id)
     q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
-    items = q.offset((page - 1) * page_size).limit(page_size).all()
+    # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
+    items = [_bank_to_dict(b) for b in
+             q.offset((page - 1) * page_size).limit(page_size).all()]
 
     _log_query(db, "list", keyword or "", city or "", district or "",
                {"bank_type": bank_type}, total)
@@ -87,7 +125,9 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     total = q.count()
     sort_col = getattr(Community, sort_by, Community.id)
     q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
-    items = q.offset((page - 1) * page_size).limit(page_size).all()
+    # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
+    items = [_community_to_dict(c) for c in
+             q.offset((page - 1) * page_size).limit(page_size).all()]
 
     _log_query(db, "list", keyword or "", city or "", district or "",
                {"price_min": price_min, "price_max": price_max}, total)

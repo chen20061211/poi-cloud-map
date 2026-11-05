@@ -44,9 +44,15 @@ echo "✅ Docker 环境就绪"
 
 # ---- 2. 拉取最新代码 ----
 echo "📥 拉取最新代码..."
-# 非交互：未配置 credential helper 时不要让脚本卡在输入账号密码上
-GIT_TERMINAL_PROMPT=0 git pull 2>/dev/null || \
-  echo "  (需认证或非 git 环境，跳过 pull；使用当前已拉取的代码)"
+# 非交互：未配置凭据时不要让脚本卡在输入账号密码上。
+# 但必须醒目提示「正在跑旧代码」——实测服务器曾因静默跳过 pull 一直用旧镜像。
+if GIT_TERMINAL_PROMPT=0 git pull 2>/dev/null; then
+  echo "  当前版本: $(git rev-parse --short HEAD)"
+else
+  echo "  ⚠️  git pull 失败（多为未配置 Gitee 凭据），将使用当前已拉取的代码"
+  echo "     当前版本: $(git rev-parse --short HEAD)"
+  echo "     若仓库有更新，请先配置私人令牌或把仓库设为公开后重新执行，避免部署旧代码"
+fi
 
 # ---- 3. 初始化配置文件（.env 均被 gitignore，服务器上需生成）----
 [ -f .env ]            || cp .env.example .env

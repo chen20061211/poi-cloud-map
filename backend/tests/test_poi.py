@@ -167,3 +167,43 @@ def test_free_text_columns_are_unbounded():
     )
     for col in columns:
         assert isinstance(col.type, Text), f"{col.table.name}.{col.name} 应有无限长度"
+
+
+# ============ 列表序列化（回归：commit 使 ORM 对象过期，接口返回 [{},{}]） ============
+def test_poi_to_dict_returns_plain_fields():
+    """显式序列化应输出完整字段，且不暴露 SQLAlchemy 内部状态。"""
+    from app.models.poi import Bank, Community
+    from app.services.poi_service import _bank_to_dict, _community_to_dict
+
+    b = _bank_to_dict(Bank(id=1, poi_id="B1", name="招商银行", lng=113.9,
+                           lat=22.5, phone="0755-123", tags=["银行"]))
+    assert b["name"] == "招商银行" and b["phone"] == "0755-123"
+    assert b["tags"] == ["银行"]
+    assert not any(k.startswith("_sa_") for k in b)
+
+    c = _community_to_dict(Community(id=2, poi_id="C1", name="阳光花园",
+                                     lng=113.9, lat=22.5, avg_price=50000.0))
+    assert c["name"] == "阳光花园" and c["avg_price"] == 50000.0
+
+
+def test_list_banks_returns_dicts_not_expired_orm():
+    """_log_query 会 commit 并使 ORM 实例过期；若 items 仍是对象，
+    FastAPI 序列化后就是空 {}（前端列表页空白）。验证返回的是已序列化 dict。"""
+    from app.services import poi_service
+    from app.models.poi import Bank
+
+    db = MagicMock()
+    q = db.query.return_value
+    q.filter.return_value = q
+    q.count.return_value = 1
+    q.order_by.return_value = q
+    q.offset.return_value = q
+    q.limit.return_value = q
+    q.all.return_value = [Bank(id=1, poi_id="B1", name="招商银行",
+                               lng=113.9, lat=22.5, tags=[])]
+
+    result = poi_service.list_banks(db, page_size=2)
+    assert result["total"] == 1
+    assert isinstance(result["items"][0], dict)
+    assert result["items"][0]["name"] == "招商银行"
+    assert db.commit.called  # 确实走过了会 expire 的 commit 路径
