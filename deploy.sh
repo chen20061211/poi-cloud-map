@@ -44,7 +44,9 @@ echo "✅ Docker 环境就绪"
 
 # ---- 2. 拉取最新代码 ----
 echo "📥 拉取最新代码..."
-git pull 2>/dev/null || echo "  (非 git 环境，跳过 pull)"
+# 非交互：未配置 credential helper 时不要让脚本卡在输入账号密码上
+GIT_TERMINAL_PROMPT=0 git pull 2>/dev/null || \
+  echo "  (需认证或非 git 环境，跳过 pull；使用当前已拉取的代码)"
 
 # ---- 3. 初始化配置文件（.env 均被 gitignore，服务器上需生成）----
 [ -f .env ]            || cp .env.example .env
