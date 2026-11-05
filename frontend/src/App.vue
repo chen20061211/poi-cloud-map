@@ -3,12 +3,7 @@
     <!-- ============ 侧边栏 ============ -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-logo">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z" />
-            <path d="M9 3v15M15 6v15" />
-          </svg>
-        </div>
+        <div class="brand-logo" aria-hidden="true"><span class="seal-char">图</span></div>
         <div class="brand-text">
           <h1>POI 云图</h1>
           <p>银行·小区信息采集与查询</p>
@@ -16,11 +11,9 @@
       </div>
 
       <nav class="nav">
-        <button v-for="v in views" :key="v.key" class="nav-item" :class="{ active: active === v.key }"
+        <button v-for="(v, i) in views" :key="v.key" class="nav-item" :class="{ active: active === v.key }"
           @click="active = v.key">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path :d="v.icon" />
-          </svg>
+          <span class="nav-no mono">{{ String(i + 1).padStart(2, '0') }}</span>
           {{ v.name }}
         </button>
       </nav>
@@ -106,11 +99,11 @@ const views = [
 
 // 数据源状态如实标注合规策略：房产字段不爬房产网站，由模拟数据 + 用户纠错补齐
 const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#3dd6f5', state: '已接入', tone: 'ok' },
-  { key: 'correction', name: '用户纠错', color: '#34d399', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#f5b841', state: '模拟+纠错', tone: 'muted' },
+  { key: 'amap', name: '高德官方 API', color: '#274690', state: '已接入', tone: 'ok' },
+  { key: 'correction', name: '用户纠错', color: '#2f7a55', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#a87b1f', state: '模拟+纠错', tone: 'muted' },
   {
-    key: 'ai', name: 'AI 审核', color: '#a78bfa',
+    key: 'ai', name: 'AI 审核', color: '#c0432b',
     state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
   },
 ])
@@ -150,14 +143,12 @@ onMounted(async () => {
 .sidebar {
   width: 232px;
   flex-shrink: 0;
-  background:
-    radial-gradient(120% 46% at 50% -6%, rgba(61, 214, 245, 0.1), transparent 62%),
-    var(--side-bg);
+  background: var(--side-bg);
   border-right: 1px solid var(--border);
   color: var(--side-text);
   display: flex;
   flex-direction: column;
-  padding: 20px 14px;
+  padding: 22px 16px;
 }
 
 .brand {
@@ -167,28 +158,30 @@ onMounted(async () => {
   padding: 2px 8px 18px;
 }
 
+/* 品牌印章：朱砂方印，替代图标 */
 .brand-logo {
   width: 38px;
   height: 38px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(61, 214, 245, 0.22), rgba(61, 214, 245, 0.04));
-  border: 1px solid rgba(61, 214, 245, 0.36);
-  color: var(--brand);
+  border-radius: 7px;
+  background: var(--brand);
+  color: var(--brand-ink);
   display: grid;
   place-items: center;
-  box-shadow: 0 0 18px rgba(61, 214, 245, 0.16);
   flex-shrink: 0;
 }
 
-.brand-logo svg {
-  width: 21px;
-  height: 21px;
+.seal-char {
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .brand-text h1 {
-  font-size: 16px;
+  font-family: var(--serif);
+  font-size: 17px;
   color: var(--t1);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
 }
 
 .brand-text p {
@@ -207,10 +200,10 @@ onMounted(async () => {
 .nav-item {
   position: relative;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 9px;
+  border-radius: 6px;
   background: transparent;
   color: var(--side-text);
   font-size: 13.5px;
@@ -218,34 +211,28 @@ onMounted(async () => {
   transition: all 0.16s ease;
 }
 
-.nav-item svg {
-  width: 17px;
-  height: 17px;
+.nav-no {
+  font-size: 11px;
+  color: var(--t4);
+  transition: color 0.16s ease;
 }
 
 .nav-item:hover {
-  background: rgba(148, 178, 255, 0.07);
+  background: rgba(32, 29, 22, 0.05);
   color: var(--t1);
 }
 
-/* 选中态：左侧信号条 + 青色底，替代原来的蓝色渐变胶囊 */
+/* 选中态：纸面卡片 + 朱砂编号，图志目录感 */
 .nav-item.active {
-  background: var(--brand-50);
-  color: var(--brand-400);
+  background: var(--surface);
+  color: var(--t1);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
-.nav-item.active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 2px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--brand);
-  box-shadow: 0 0 10px var(--brand);
+.nav-item.active .nav-no {
+  color: var(--brand);
+  font-weight: 700;
 }
 
 /* 平台状态 */
@@ -319,10 +306,10 @@ onMounted(async () => {
 @keyframes sys-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.4);
+    box-shadow: 0 0 0 0 rgba(47, 122, 85, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(52, 211, 153, 0);
+    box-shadow: 0 0 0 4px rgba(47, 122, 85, 0);
   }
 }
 
@@ -351,9 +338,10 @@ onMounted(async () => {
 }
 
 .topbar h2 {
-  font-size: 21px;
+  font-family: var(--serif);
+  font-size: 24px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
 }
 
 .topbar p {

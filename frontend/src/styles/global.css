@@ -1,66 +1,67 @@
-/* ============ POI 云图 · 地理控制台：设计令牌 ============ */
+/* ============ POI 云图 · 纸质城市图志：设计令牌 ============ */
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  /* 品牌色：信号青（替代默认蓝，地图深底上更亮） */
-  --brand: #3dd6f5;
-  --brand-600: #22b8d8;
-  --brand-400: #8ae9ff;
-  --brand-50: rgba(61, 214, 245, 0.12);
-  --brand-100: rgba(61, 214, 245, 0.26);
-  --brand-ink: #04161f;
+  /* 主色：朱砂（印章红），整站唯一强色 */
+  --brand: #c0432b;
+  --brand-600: #a63621;
+  --brand-400: #d96a50;
+  --brand-50: rgba(192, 67, 43, 0.08);
+  --brand-100: rgba(192, 67, 43, 0.16);
+  --brand-ink: #fbf3e7;
 
-  /* 强调色：银行点位 / 价格 */
-  --accent: #f5b841;
-  --accent-50: rgba(245, 184, 65, 0.14);
+  /* 次色：靛蓝（小区点位 / 价格） */
+  --accent: #274690;
+  --accent-50: rgba(39, 70, 144, 0.1);
 
-  /* 第三数据序列（查询热度） */
-  --series-hot: #a78bfa;
+  /* 第三数据序列（查询热度）：赭金 */
+  --series-hot: #a87b1f;
 
   /* 平台色 */
-  --feishu: #3dd6f5;
-  --wechat: #34d399;
-  --dingtalk: #7c9cff;
+  --feishu: #274690;
+  --wechat: #2f7a55;
+  --dingtalk: #274690;
 
   /* 语义色 */
-  --success: #34d399;
-  --warning: #f5b841;
-  --danger: #f87171;
+  --success: #2f7a55;
+  --warning: #9a6b14;
+  --danger: #b23a2c;
 
-  /* 中性色 */
-  --t1: #e6edf7;
-  --t2: #9db0cc;
-  --t3: #6e82a0;
-  --t4: #43536b;
-  --border: rgba(148, 178, 255, 0.16);
-  --border-strong: rgba(148, 178, 255, 0.32);
-  --surface: #0e1626;
-  --surface-2: #131e33;
-  --surface-muted: #0b1322;
-  --bg: #070c16;
-  --glass: rgba(12, 20, 36, 0.72);
-  --grid-line: rgba(148, 178, 255, 0.052);
+  /* 中性色：纸与墨 */
+  --t1: #201d16;
+  --t2: #55503f;
+  --t3: #8a8270;
+  --t4: #b4ac98;
+  --border: #dcd4c1;
+  --border-strong: #bfb5a0;
+  --surface: #fcfaf2;
+  --surface-2: #f4f0e4;
+  --surface-muted: #efebdd;
+  --bg: #f3f0e6;
+  --glass: #fcfaf2;
 
-  /* 深色导航 */
-  --side-bg: #060a12;
-  --side-bg-2: #0c1424;
-  --side-text: #9db0cc;
-  --side-text-active: #eaf3ff;
+  /* 侧边栏：略深的纸 */
+  --side-bg: #ece7d8;
+  --side-bg-2: #e4decd;
+  --side-text: #55503f;
+  --side-text-active: #201d16;
 
-  /* 圆角与阴影 */
-  --radius: 12px;
-  --radius-sm: 8px;
-  --shadow-1: 0 1px 2px rgba(2, 6, 14, 0.45), 0 8px 24px rgba(2, 6, 14, 0.32);
-  --shadow-2: 0 14px 40px rgba(2, 6, 14, 0.6), 0 2px 8px rgba(2, 6, 14, 0.4);
+  /* 圆角与阴影：小圆角 + 发丝线，不用发光阴影 */
+  --radius: 8px;
+  --radius-sm: 5px;
+  --shadow-1: 0 1px 0 rgba(32, 29, 22, 0.04), 0 6px 18px rgba(32, 29, 22, 0.05);
+  --shadow-2: 0 12px 32px rgba(32, 29, 22, 0.14);
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  /* 等宽数字：控制台信号感，用于数据/时间/ID */
+  /* 衬线展示体：页面标题 / 品牌印章（系统字体栈，离线可用） */
+  --serif: Georgia, "Times New Roman", "Songti SC", "STSong", "SimSun", serif;
+  /* 等宽数字：坐标 / 数量 / 时间 / ID */
   --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono",
     Menlo, monospace;
-  /* 深色信号舞台（地图 / 可视化用） */
-  --stage-bg: #0a1220;
-  --stage-line: rgba(148, 178, 255, 0.16);
+  /* 地图未加载时的衬底色 */
+  --stage-bg: #e8e3d3;
+  --stage-line: rgba(32, 29, 22, 0.1);
 }
 
 * {
@@ -77,15 +78,7 @@ body,
 
 body {
   font-family: var(--font);
-  background-color: var(--bg);
-  /* 坐标网格 + 两处极淡光斑，给深色底一点空间纵深 */
-  background-image:
-    radial-gradient(1000px 560px at 12% -8%, rgba(61, 214, 245, 0.07), transparent 62%),
-    radial-gradient(820px 520px at 92% 0%, rgba(245, 184, 65, 0.05), transparent 60%),
-    linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-  background-size: auto, auto, 44px 44px, 44px 44px;
-  background-attachment: fixed;
+  background: var(--bg);
   color: var(--t1);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
@@ -113,8 +106,7 @@ textarea::placeholder {
 }
 
 ::selection {
-  background: rgba(61, 214, 245, 0.28);
-  color: #fff;
+  background: rgba(192, 67, 43, 0.18);
 }
 
 /* 等宽数字工具类 */
@@ -141,10 +133,9 @@ textarea::placeholder {
   background: var(--brand);
   color: var(--brand-ink);
   font-weight: 600;
-  box-shadow: 0 6px 18px rgba(61, 214, 245, 0.22);
 }
 .btn-primary:hover {
-  background: var(--brand-400);
+  background: var(--brand-600);
 }
 
 .btn-primary:active {
@@ -154,13 +145,12 @@ textarea::placeholder {
 .btn-primary:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .btn-ghost {
   background: transparent;
   color: var(--t2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
 }
 .btn-ghost:hover {
   color: var(--brand);
@@ -176,7 +166,7 @@ textarea::placeholder {
   padding: 0;
 }
 .link-btn:hover {
-  color: var(--brand-400);
+  color: var(--brand-600);
   text-decoration: underline;
 }
 
@@ -187,7 +177,7 @@ textarea::placeholder {
   border-radius: 4px;
 }
 
-/* 自定义滚动条（Windows 默认滚动条过宽） */
+/* 自定义滚动条 */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -198,12 +188,12 @@ textarea::placeholder {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 178, 255, 0.18);
+  background: #c9c1ac;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 178, 255, 0.32);
+  background: #ada48c;
 }
 
 /* 动效降级：尊重系统减弱动态效果偏好 */

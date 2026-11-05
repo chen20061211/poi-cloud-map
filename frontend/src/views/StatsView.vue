@@ -217,7 +217,6 @@ function percent(count, arr) {
   width: 2px;
   border-radius: 2px;
   background: var(--brand);
-  box-shadow: 0 0 8px rgba(61, 214, 245, 0.5);
 }
 /* 图表摘要：总量 + 峰值，先给结论再看图形 */
 .chart-sum {
@@ -263,7 +262,7 @@ function percent(count, arr) {
   background-image: repeating-linear-gradient(
     to right,
     transparent 0 25%,
-    rgba(148, 178, 255, 0.08) 25% calc(25% + 1px)
+    rgba(32, 29, 22, 0.07) 25% calc(25% + 1px)
   );
   border-radius: 7px;
   overflow: hidden;

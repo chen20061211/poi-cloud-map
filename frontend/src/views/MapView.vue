@@ -467,10 +467,10 @@ function showMyLocation(position, accuracy) {
     myCircle = new window.AMap.Circle({
       center: position,
       radius: accuracy,
-      strokeColor: '#3dd6f5',
+      strokeColor: '#c0432b',
       strokeWeight: 1,
-      fillColor: '#3dd6f5',
-      fillOpacity: 0.12,
+      fillColor: '#c0432b',
+      fillOpacity: 0.1,
     })
     myCircle.setMap(map)
   }
@@ -488,8 +488,8 @@ async function initMap() {
         zoom: 12,
         center: CENTER, // 深圳中心
         viewMode: '2D',
-        // 深色底图，与整站深色控制台统一
-        mapStyle: 'amap://styles/darkblue',
+        // 素色底图，与纸面图志统一
+        mapStyle: 'amap://styles/whitesmoke',
       })
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
@@ -546,16 +546,16 @@ function clearMarkers() {
   markers = []
 }
 
-// 自定义深色地图上的点位图标：银行=琥珀，小区=信号青，底部尖端对准坐标
+// 自定义图志点位：银行=朱砂，小区=靛蓝，底部尖端对准坐标
 function pinIcon(kind) {
   const isBank = kind === 'bank'
-  const color = isBank ? '#f5b841' : '#3dd6f5'
+  const color = isBank ? '#c0432b' : '#274690'
   const glyph = isBank
     // ¥ 符号
-    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#08111f" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
+    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
     // 房屋轮廓
-    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#08111f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#08111f" stroke-width="1.4"/>${glyph}</svg>`
+    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#fdf6ea" stroke-width="1.4"/>${glyph}</svg>`
   return new window.AMap.Icon({
     size: new window.AMap.Size(28, 36),
     image: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
@@ -691,7 +691,7 @@ function toggleBoxSelect() {
   boxing.value = true
   box.visible = false
   mouseTool = new window.AMap.MouseTool(map)
-  mouseTool.rectangle({ strokeColor: '#3dd6f5', fillColor: '#3dd6f5', fillOpacity: 0.12 })
+  mouseTool.rectangle({ strokeColor: '#c0432b', fillColor: '#c0432b', fillOpacity: 0.1 })
   mouseTool.on('draw', (event) => {
     // 画完矩形后立即退出框选模式，并查询范围内点位
     const rect = event.obj
@@ -811,17 +811,16 @@ function closeBox() {
   min-width: 0;
   height: 38px;
   background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   box-shadow: var(--shadow-1);
   overflow: hidden;
   transition: border-color 0.16s ease;
 }
 .search-box:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.14);
+  box-shadow: 0 0 0 3px rgba(192, 67, 43, 0.12);
 }
 .search-inp {
   flex: 1;
@@ -867,8 +866,7 @@ function closeBox() {
   padding: 5px;
   list-style: none;
   background: var(--glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
@@ -932,10 +930,9 @@ function closeBox() {
   align-items: center;
   gap: 6px;
   padding: 7px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+
   border: 1px solid var(--border);
   box-shadow: var(--shadow-1);
   font-size: 13px;
@@ -968,8 +965,8 @@ function closeBox() {
   height: 8px;
   border-radius: 50%;
 }
-.dot.bank { background: var(--accent); }
-.dot.community { background: var(--brand) }
+.dot.bank { background: var(--brand); }
+.dot.community { background: var(--accent) }
 
 /* 空地图 / 错误提示 */
 .map-hint,
@@ -980,8 +977,7 @@ function closeBox() {
   transform: translateX(-50%);
   z-index: 15;
   background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+
   border: 1px solid var(--border);
   padding: 10px 16px;
   border-radius: var(--radius-sm);
@@ -1011,8 +1007,7 @@ function closeBox() {
   position: absolute;
   z-index: 20;
   background: var(--glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
@@ -1072,8 +1067,7 @@ function closeBox() {
   top: 112px;
   z-index: 20;
   background: var(--glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
@@ -1132,8 +1126,7 @@ function closeBox() {
 .loading-mask {
   position: absolute;
   inset: 0;
-  background: rgba(7, 12, 22, 0.62);
-  backdrop-filter: blur(2px);
+  background: rgba(243, 240, 230, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1156,10 +1149,9 @@ function closeBox() {
   font-size: 11px;
   color: var(--t2);
   background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   pointer-events: none;
 }
 .map-readout .z {

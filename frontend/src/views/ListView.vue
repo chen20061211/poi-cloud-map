@@ -323,7 +323,7 @@ async function submitFeedback() {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.12);
+  box-shadow: 0 0 0 3px rgba(192, 67, 43, 0.1);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -349,7 +349,7 @@ async function submitFeedback() {
   font-size: 11px;
   color: var(--brand);
   background: var(--brand-50);
-  border: 1px solid rgba(61, 214, 245, 0.18);
+  border: 1px solid rgba(192, 67, 43, 0.18);
   padding: 2px 8px;
   border-radius: 4px;
 }
@@ -421,8 +421,7 @@ async function submitFeedback() {
   box-shadow: var(--shadow-2);
   font-size: 13px;
   background: var(--glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+
   border: 1px solid var(--border);
   max-width: calc(100vw - 32px);
   word-break: break-word;
@@ -432,8 +431,7 @@ async function submitFeedback() {
 .toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
 
 .feedback-mask {
-  position: fixed; inset: 0; background: rgba(3, 7, 14, 0.72);
-  backdrop-filter: blur(3px);
+  position: fixed; inset: 0; background: rgba(32, 29, 22, 0.4);
   display: flex; align-items: center; justify-content: center; z-index: 100;
   padding: 16px;
 }

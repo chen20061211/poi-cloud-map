@@ -386,7 +386,6 @@ function fmtTime(iso) {
   width: 2px;
   border-radius: 2px;
   background: var(--brand);
-  box-shadow: 0 0 8px rgba(61, 214, 245, 0.5);
 }
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -404,7 +403,7 @@ function fmtTime(iso) {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(61, 214, 245, 0.12);
+  box-shadow: 0 0 0 3px rgba(192, 67, 43, 0.1);
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
 
@@ -440,9 +439,9 @@ function fmtTime(iso) {
 }
 .t-cat { font-weight: 600; }
 .t-status { padding: 2px 8px; border-radius: 4px; font-size: 11px; }
-.t-status.done { background: rgba(52, 211, 153, 0.12); color: var(--success); }
+.t-status.done { background: rgba(47, 122, 85, 0.12); color: var(--success); }
 .t-status.running { background: var(--brand-50); color: var(--brand); }
-.t-status.failed { background: rgba(248, 113, 113, 0.12); color: var(--danger); }
+.t-status.failed { background: rgba(178, 58, 44, 0.12); color: var(--danger); }
 .t-status.pending { background: var(--accent-50); color: var(--warning); }
 .t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -503,8 +502,8 @@ function fmtTime(iso) {
 .ai-text { word-break: break-word; white-space: pre-wrap; }
 
 .corr-actions { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
-.btn.ok { background: var(--success); color: #04160f; font-weight: 600; }
-.btn.reject { background: var(--danger); color: #2a0606; font-weight: 600; }
+.btn.ok { background: var(--success); color: #f7f4ea; font-weight: 600; }
+.btn.reject { background: var(--danger); color: #f7f4ea; font-weight: 600; }
 .btn.ok:disabled, .btn.reject:disabled { opacity: 0.55; cursor: not-allowed; }
 .corr-status { font-size: 12px; }
 .corr-status.approved { color: var(--success); }
@@ -526,8 +525,7 @@ function fmtTime(iso) {
   box-shadow: var(--shadow-2);
   font-size: 13px;
   background: var(--glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+
   border: 1px solid var(--border);
   max-width: calc(100vw - 32px);
   word-break: break-word;
