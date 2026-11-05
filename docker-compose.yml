@@ -3,9 +3,11 @@
 # 所有可选变量均有安全默认值，纯净服务器只需三个高德 Key 即可零依赖启动。
 services:
   db:
-    # 用 PostGIS 官方镜像（自带空间扩展），支撑「附近银行/小区」的空间索引查询，
-    # 以 ST_DWithin + GiST 替代应用层 Haversine 全表扫描。
-    image: postgis/postgis:15
+    # PostGIS 空间扩展支撑「附近银行/小区」空间索引查询（ST_DWithin + GiST）。
+    # 不用 postgis/postgis:15 专用镜像（国内拉取常被拒），改为 postgres:15 + apt 装 postgis，
+    # 本地构建，走国内 apt 源，稳定可拉。
+    build: ./db
+    image: poi-yuntu/db:${APP_VERSION:-1.0.0}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}

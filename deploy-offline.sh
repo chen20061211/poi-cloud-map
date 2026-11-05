@@ -14,7 +14,7 @@ TAR="${BUNDLE_DIR}/poi-yuntu-images-${APP_VERSION}.tar"
 IMAGES=(
   "poi-yuntu/backend:${APP_VERSION}"
   "poi-yuntu/frontend:${APP_VERSION}"
-  "postgres:15"
+  "poi-yuntu/db:${APP_VERSION}"
 )
 
 cmd="${1:-}"

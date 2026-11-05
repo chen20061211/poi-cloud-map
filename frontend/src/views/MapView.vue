@@ -184,6 +184,26 @@
       <span class="z">Z{{ view.zoom }}</span>
       <span class="cnt"><i class="d bank"></i>{{ counts.bank }} <i class="d comm"></i>{{ counts.community }}</span>
     </div>
+
+    <!-- 右侧可拖动缩放滑块：拖动滑块实时缩放，滚轮/双击缩放时滑块反向跟随 -->
+    <div class="zoom-slider" role="group" aria-label="缩放控制">
+      <button class="zs-btn" title="放大" aria-label="放大" @click="zoomBy(1)">+</button>
+      <div
+        ref="sliderEl"
+        class="zs-track"
+        role="slider"
+        aria-label="缩放级别"
+        aria-valuemin="3"
+        aria-valuemax="18"
+        :aria-valuenow="view.zoom"
+        :aria-valuetext="`${view.zoom} 级`"
+        @pointerdown="onSliderDown"
+      >
+        <div class="zs-fill" :style="{ height: zoomPct + '%' }"></div>
+        <div class="zs-thumb" :style="{ bottom: zoomPct + '%' }"></div>
+      </div>
+      <button class="zs-btn" title="缩小" aria-label="缩小" @click="zoomBy(-1)">−</button>
+    </div>
   </div>
 </template>
 
@@ -258,6 +278,68 @@ const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
 // 已载入点位数（renderFromIndex 时更新）
 const counts = reactive({ bank: 0, community: 0 })
 
+// ============ 右侧缩放滑块 ============
+// 可拖动连续滑块：拖动映射到 zoom（ZOOM_MIN~ZOOM_MAX），滚轮/双击缩放时反向同步滑块位置
+const ZOOM_MIN = 3
+const ZOOM_MAX = 18
+const zoomPct = ref(60) // 滑块位置 0~100，初始 60%（对应初始 zoom 12，见 CENTER 的初始 view.zoom）
+const sliderEl = ref(null) // zs-track 元素引用，拖动时计算偏移
+let sliderDragging = false
+
+// zoom -> 滑块百分比（0 底部=最小，100 顶部=最大）
+function zoomToPct(z) {
+  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
+  return ((clamped - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)) * 100
+}
+
+// 滑块百分比 -> zoom（四舍五入到整数级别）
+function pctToZoom(p) {
+  const z = ZOOM_MIN + (p / 100) * (ZOOM_MAX - ZOOM_MIN)
+  return Math.round(z)
+}
+
+// 同步滑块位置到当前 zoom（zoomend 时调用，保持与滚轮/双击缩放一致）
+function syncZoomSlider() {
+  if (!map) return
+  zoomPct.value = zoomToPct(map.getZoom())
+}
+
+// 点击 +/- 按钮按级缩放
+function zoomBy(delta) {
+  if (!map) return
+  map.setZoom((map.getZoom() || 12) + delta)
+}
+
+// 按下滑块：进入拖动，记录起始，挂全局 move/up 监听
+function onSliderDown(e) {
+  if (!map) return
+  sliderDragging = true
+  applySliderDrag(e)
+  window.addEventListener('pointermove', onSliderMove)
+  window.addEventListener('pointerup', onSliderUp)
+}
+
+function onSliderMove(e) {
+  if (sliderDragging) applySliderDrag(e)
+}
+
+function onSliderUp() {
+  sliderDragging = false
+  window.removeEventListener('pointermove', onSliderMove)
+  window.removeEventListener('pointerup', onSliderUp)
+}
+
+// 依据指针 Y 坐标计算滑块百分比并实时缩放
+function applySliderDrag(e) {
+  const el = sliderEl.value
+  if (!el || !map) return
+  const rect = el.getBoundingClientRect()
+  const ratio = 1 - (e.clientY - rect.top) / rect.height // 顶部=1，底部=0
+  const pct = Math.min(100, Math.max(0, ratio * 100))
+  zoomPct.value = pct
+  map.setZoom(pctToZoom(pct))
+}
+
 onMounted(() => {
   initMap()
   document.addEventListener('visibilitychange', refreshOnFocus)
@@ -275,6 +357,9 @@ function refreshOnFocus() {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshOnFocus)
   document.removeEventListener('click', onDocClick)
+  // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
+  window.removeEventListener('pointermove', onSliderMove)
+  window.removeEventListener('pointerup', onSliderUp)
   if (searchTimer) clearTimeout(searchTimer)
   if (mouseTool) {
     mouseTool.close(true)
@@ -525,6 +610,10 @@ async function initMap() {
         // 素色底图，与纸面图志统一
         mapStyle: 'amap://styles/whitesmoke',
       })
+      // 左下角比例尺：显示当前视野的距离刻度，随缩放自动变化
+      if (AMap.Scale) {
+        map.addControl(new AMap.Scale({ position: 'LB' }))
+      }
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
       // 地图拖动/缩放时，让已打开的弹窗跟随图钉重新定位（rAF 节流，避免拖动高频触发 DOM 抖动）
@@ -569,6 +658,7 @@ function syncView() {
   view.lng = c.getLng()
   view.lat = c.getLat()
   view.zoom = map.getZoom()
+  syncZoomSlider() // 滚轮/双击/拖动滑块缩放后，反向同步滑块位置
 }
 
 // 一次性把「当前城市 + 已开启图层」的全量点位拉到前端内存，并构建 supercluster
@@ -1390,11 +1480,78 @@ function closeBox() {
 .map-readout .d.bank { background: var(--brand); }
 .map-readout .d.comm { background: var(--accent); }
 
+/* ============ 右侧可拖动缩放滑块 ============ */
+.zoom-slider {
+  position: absolute;
+  right: 18px;
+  bottom: 32px;
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--glass);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px;
+  box-shadow: var(--shadow-2);
+}
+.zs-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--t1);
+  background: transparent;
+  transition: background 0.16s ease;
+}
+.zs-btn:hover { background: var(--surface-muted); }
+/* 拖动轨道：竖向，滑块从底部（最小 zoom）拖到顶部（最大 zoom） */
+.zs-track {
+  position: relative;
+  width: 8px;
+  height: 120px;
+  margin: 8px 0;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  cursor: pointer;
+  touch-action: none; /* 移动端拖动时禁用默认滚动 */
+}
+.zs-fill {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  border-radius: 4px;
+  background: var(--brand);
+  pointer-events: none;
+}
+.zs-thumb {
+  position: absolute;
+  left: 50%;
+  transform: translate(-50%, 50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--brand);
+  box-shadow: 0 1px 4px rgba(22, 20, 15, 0.25);
+  pointer-events: none;
+}
+
 @media (max-width: 900px) {
   /* 窄屏顶部空间要留给搜索栏，读数浮标隐藏 */
   .map-readout {
     display: none;
   }
+  /* 窄屏下缩放滑块收窄、下移，避免遮挡内容 */
+  .zoom-slider {
+    right: 10px;
+    bottom: 16px;
+  }
+  .zs-track { height: 96px; }
 }
 
 @media (max-width: 768px) {

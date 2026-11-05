@@ -20,9 +20,10 @@ export function loadAMap() {
       window._AMapSecurityConfig = { securityJsCode }
     }
     const script = document.createElement('script')
-    // MouseTool：框选查询；Geolocation：浏览器定位；CitySearch：IP 城市兜底定位。
+    // MouseTool：框选查询；Geolocation：浏览器定位；CitySearch：IP 城市兜底定位；
+    // Scale：左下角比例尺。缩放滑块为自定义 Vue 控件，无需 ToolBar 插件。
     // 注意：MarkerCluster 已弃用（前端改用 supercluster 空间聚类），DistrictSearch 未使用，均不再加载。
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.MouseTool,AMap.Geolocation,AMap.CitySearch`
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=AMap.MouseTool,AMap.Geolocation,AMap.CitySearch,AMap.Scale`
     script.async = true
     script.onload = () => {
       if (window.AMap) {
