@@ -17,8 +17,9 @@
   # 调整半径 / 间隔
   ... --radius 1500 --sleep 0.5
 
-配额说明：接口返回 infocode 10003 / 10044 / 10045 表示配额或频次超限，
-脚本会立即停止并保留已完成的部分（每 20 条提交一次），次日再跑即可续上。
+配额说明：高德 Web 服务 API 按接口独立计日配额，周边搜索超额后当日不再可用。
+脚本遇到配额错误码会立即熔断，已完成的部分已提交；次日重跑即可续上
+（只处理 facilities 为空的小区）。配额紧张时用 --district 按区县分批执行。
 """
 import argparse
 import os
@@ -129,8 +130,9 @@ def _fetch_facilities(client: httpx.Client, lng: float, lat: float,
 def main():
     parser = argparse.ArgumentParser(description="补齐小区周边配套")
     parser.add_argument("--limit", type=int, default=0, help="最多处理多少个小区，0 表示全部")
+    parser.add_argument("--district", default="", help="只处理指定区县，如「南山区」，便于按配额分批跑")
     parser.add_argument("--radius", type=int, default=1000, help="检索半径（米），默认 1000")
-    parser.add_argument("--sleep", type=float, default=0.35, help="每次请求间隔（秒），默认 0.35")
+    parser.add_argument("--sleep", type=float, default=0.6, help="每次请求间隔（秒），默认 0.6")
     args = parser.parse_args()
 
     db = SessionLocal()
@@ -139,12 +141,15 @@ def main():
         q = db.query(Community).filter(
             (Community.facilities.is_(None)) | (Community.facilities == [])
         )
+        if args.district:
+            q = q.filter(Community.district == args.district)
         if args.limit > 0:
             q = q.limit(args.limit)
         targets = q.all()
 
         if not targets:
-            print("没有需要补齐的小区（facilities 均已有值）")
+            scope = f"{args.district} " if args.district else ""
+            print(f"没有需要补齐的小区（{scope}facilities 均已有值，或配额已跑完）")
             return
 
         print(f"待补齐 {len(targets)} 个小区，半径 {args.radius}m，间隔 {args.sleep}s")
