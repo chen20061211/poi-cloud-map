@@ -25,6 +25,13 @@
           <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="load" />
           <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="load" />
         </template>
+        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="page = 1; load()">
+          <option value="">默认排序</option>
+          <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+        <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
+          {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
+        </button>
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="page = 1; load()">{{ loading ? '查询中…' : '查询' }}</button>
       </div>
     </div>
@@ -58,6 +65,12 @@
             <span v-else-if="type === 'community' && item.avg_price" class="c-price">{{ (item.avg_price / 10000).toFixed(1) }}万/㎡</span>
           </div>
           <p class="c-addr" v-if="item.address">📍 {{ item.address }}</p>
+          <!-- 周边配套：由高德 place/around 按小区坐标 1km 内抓取 -->
+          <div v-if="type === 'community' && item.facilities && item.facilities.length" class="c-fac">
+            <span v-for="f in item.facilities.slice(0, 5)" :key="f.type + f.name" class="c-tag" :title="`${f.type}：${f.name}${f.distance ? ' · ' + f.distance + '米' : ''}`">
+              {{ f.type }} · {{ f.name }}
+            </span>
+          </div>
           <div class="c-meta">
             <span v-if="type === 'bank' && item.phone">📞 {{ item.phone }}</span>
             <span v-else-if="type === 'community' && item.built_year">🏗️ {{ item.built_year }}年</span>
@@ -119,9 +132,28 @@ const priceMin = ref('')
 const priceMax = ref('')
 const yearMin = ref('')
 const yearMax = ref('')
+const sortBy = ref('')
+const order = ref('asc')
 
 // 深圳市行政区划，与后端 district 字段取值保持一致
 const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区']
+
+// 排序选项：取值必须在后端 sort_by 白名单内，否则会被回退为主键排序
+const SORT_OPTIONS = {
+  bank: [
+    { value: 'name', label: '按名称' },
+    { value: 'district', label: '按区县' },
+    { value: 'bank_type', label: '按银行类型' },
+    { value: 'updated_at', label: '按更新时间' },
+  ],
+  community: [
+    { value: 'avg_price', label: '按均价' },
+    { value: 'built_year', label: '按建成年' },
+    { value: 'property_fee', label: '按物业费' },
+    { value: 'name', label: '按名称' },
+    { value: 'district', label: '按区县' },
+  ],
+}
 
 const loading = ref(false)
 const error = ref('')
@@ -154,6 +186,16 @@ function switchType(t) {
   priceMax.value = ''
   yearMin.value = ''
   yearMax.value = ''
+  sortBy.value = ''
+  order.value = 'asc'
+  load()
+}
+
+// 排序方向切换：字段不变，只翻转 asc/desc
+function toggleOrder() {
+  if (!sortBy.value) return
+  order.value = order.value === 'asc' ? 'desc' : 'asc'
+  page.value = 1
   load()
 }
 
@@ -166,6 +208,8 @@ async function load() {
       page_size: pageSize,
       keyword: keyword.value || undefined,
       district: district.value || undefined,
+      sort_by: sortBy.value || undefined,
+      order: sortBy.value ? order.value : undefined,
     }
     let res
     if (type.value === 'bank') {
@@ -244,6 +288,8 @@ async function submitFeedback() {
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
+.sort-order { white-space: nowrap; }
+.sort-order:disabled { opacity: .45; cursor: not-allowed; }
 .inp.area { width: 100%; resize: vertical; }
 .card-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .card {
@@ -264,6 +310,8 @@ async function submitFeedback() {
 }
 .c-price { font-size: 13px; color: #f53f3f; font-weight: 600; }
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
+.c-fac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.c-fac .c-tag { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-meta { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--t2); flex-wrap: wrap; }
 .link-btn { background: none; color: var(--brand); font-size: 12px; padding: 0; }
 
