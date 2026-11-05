@@ -216,6 +216,15 @@ def price_distribution(city: str | None = Query(None, max_length=64),
     return {"items": poi_service.price_distribution(db, city)}
 
 
+@router.get("/data-versions", summary="数据版本记录（变更留痕）")
+def data_versions(
+    limit: int = Query(20, ge=1, le=100, description="返回条数"),
+    db: Session = Depends(get_db),
+):
+    """每次抓取 / 用户纠错对主表的影响条数与时间，供管理端追溯。"""
+    return {"items": poi_service.list_data_versions(db, limit)}
+
+
 @router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
 def hot_regions(db: Session = Depends(get_db)):
     return {"items": feedback_service.hot_query_regions(db)}

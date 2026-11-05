@@ -48,6 +48,42 @@
       <p v-else-if="!tasks.length" class="state-line empty">还没有抓取记录，点击上方按钮触发一次吧</p>
     </div>
 
+    <!-- 新增 POI：用户发现系统里没有的银行/小区，提交后进审核队列；
+         审核通过会自动按该名称重新抓取，把真实坐标与字段补进来 -->
+    <div class="panel">
+      <h4>新增 POI 申请</h4>
+      <div class="new-controls">
+        <select v-model="newType" class="inp sel" aria-label="新增类别">
+          <option value="new_bank">新增银行</option>
+          <option value="new_community">新增小区</option>
+        </select>
+        <input
+          v-model="newName"
+          class="inp"
+          maxlength="200"
+          placeholder="输入银行或小区名称，如「招商银行科技园支行」"
+          aria-label="名称"
+          @keyup.enter="doSubmitNew"
+        />
+        <button
+          class="btn btn-primary"
+          :disabled="newSubmitting || !newName.trim()"
+          title="提交后进入审核队列"
+          @click="doSubmitNew"
+        >
+          {{ newSubmitting ? '提交中…' : '提交申请' }}
+        </button>
+      </div>
+      <input
+        v-model="newNote"
+        class="inp full"
+        maxlength="500"
+        placeholder="补充说明（可选）：地址、所属区县等，便于审核判断"
+        aria-label="补充说明"
+      />
+      <p class="hint">提交后进入审核队列；审核通过会按该名称自动重新抓取，不会被手工录入的脏数据污染主表。</p>
+    </div>
+
     <!-- 审核队列 -->
     <div class="panel">
       <h4>纠错审核队列</h4>
@@ -55,7 +91,7 @@
         <div v-for="c in corrections" :key="c.id" class="correction-item" role="listitem">
           <div class="corr-main">
             <span class="corr-name">{{ c.poi_name || '（新POI）' }}</span>
-            <span class="corr-field">{{ c.field }}</span>
+            <span class="corr-field">{{ targetText(c.target_type) }}</span>
             <span class="corr-new">→ {{ c.new_value }}</span>
           </div>
           <p class="corr-note" v-if="c.note">{{ c.note }}</p>
@@ -85,12 +121,27 @@
         <p v-else-if="!corrections.length" class="state-line empty">审核队列是空的，暂时没有待处理的纠错</p>
       </div>
     </div>
+
+    <!-- 数据版本记录：每次抓取 / 纠错对主表的影响条数，闭环可追溯 -->
+    <div class="panel">
+      <h4>数据版本记录</h4>
+      <div class="version-list" v-if="versions.length" role="list" aria-label="数据版本记录">
+        <div v-for="v in versions" :key="v.id" class="version-row" role="listitem">
+          <span class="v-src" :class="v.source">{{ sourceText(v.source) }}</span>
+          <span class="v-cat">{{ categoryText(v.category) }}</span>
+          <span class="v-count">{{ v.record_count }} 条</span>
+          <span class="v-time">{{ fmtTime(v.created_at) }}</span>
+        </div>
+      </div>
+      <p v-if="verLoading" class="state-line" role="status">正在加载版本记录…</p>
+      <p v-else-if="!versions.length" class="state-line empty">暂无版本记录</p>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection } from '../api/poi.js'
+import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection, submitCorrection, fetchDataVersions } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
 const crawling = ref(false)
@@ -105,6 +156,16 @@ const corrError = ref('')
 const reviewingId = ref(null)
 const toast = ref(null)
 
+// 新增 POI 表单
+const newType = ref('new_bank')
+const newName = ref('')
+const newNote = ref('')
+const newSubmitting = ref(false)
+
+// 数据版本记录
+const versions = ref([])
+const verLoading = ref(false)
+
 const POLL_INTERVAL = 3000 // 轮询间隔 3s
 const POLL_MAX = 8 // 最多轮询 8 次
 let pollTimer = null
@@ -114,6 +175,7 @@ let toastTimer = null
 onMounted(() => {
   loadTasks()
   loadCorrections()
+  loadVersions()
 })
 
 onBeforeUnmount(() => {
@@ -219,6 +281,41 @@ function finishPolling(status, timeout = false, errMsg = '') {
   else if (status === 'failed') showToast('error', '抓取任务执行失败，请查看任务列表')
 }
 
+async function loadVersions() {
+  verLoading.value = true
+  try {
+    const res = await fetchDataVersions(20)
+    versions.value = res.items || []
+  } catch (e) {
+    versions.value = []
+  } finally {
+    verLoading.value = false
+  }
+}
+
+// 提交「新增 POI」：进入审核队列，审核通过后由后端触发重新抓取
+async function doSubmitNew() {
+  const name = newName.value.trim()
+  if (!name || newSubmitting.value) return
+  newSubmitting.value = true
+  try {
+    await submitCorrection({
+      target_type: newType.value,
+      poi_name: name,
+      new_value: name,
+      note: newNote.value.trim(),
+    })
+    showToast('success', '申请已提交，等待审核')
+    newName.value = ''
+    newNote.value = ''
+    await loadCorrections()
+  } catch (e) {
+    showToast('error', '提交失败：' + (e?.response?.data?.detail || e?.message || '请稍后重试'))
+  } finally {
+    newSubmitting.value = false
+  }
+}
+
 async function review(id, approve) {
   if (reviewingId.value !== null) return
   reviewingId.value = id
@@ -226,6 +323,7 @@ async function review(id, approve) {
     await reviewCorrection(id, approve)
     showToast('success', approve ? '已通过该纠错' : '已拒绝该纠错')
     await loadCorrections()
+    await loadVersions() // 审核会写 data_versions，同步刷新留痕
   } catch (e) {
     showToast('error', '审核操作失败：' + (e?.message || '请稍后重试'))
   } finally {
@@ -235,6 +333,19 @@ async function review(id, approve) {
 
 function statusText(s) {
   return { pending: '待审核', running: '抓取中', done: '已完成', failed: '失败', approved: '已通过', rejected: '已拒绝' }[s] || s
+}
+
+// 审核队列里区分「纠错已有 POI」与「申请新增 POI」两类来源
+function targetText(t) {
+  return { bank: '纠错', community: '纠错', new_bank: '新增银行', new_community: '新增小区' }[t] || t
+}
+
+function sourceText(s) {
+  return { amap: '高德抓取', user_correction: '用户纠错', estimated: '测算补全', manual: '手工录入' }[s] || s
+}
+
+function categoryText(c) {
+  return { bank: '银行', community: '小区', new_bank: '新增银行', new_community: '新增小区' }[c] || c || '—'
 }
 
 // 后端返回带 Z 的 UTC 时间，这里转成浏览器本地时区再显示，
@@ -260,6 +371,9 @@ function fmtTime(iso) {
 }
 .panel h4 { font-size: 15px; margin-bottom: 14px; }
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.new-controls .inp { flex: 1; min-width: 220px; }
+.inp.full { width: 100%; margin-top: 10px; box-sizing: border-box; }
 .inp {
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -308,6 +422,26 @@ function fmtTime(iso) {
 .t-status.pending { background: #fff7e8; color: #ff8800; }
 .t-count { color: var(--t2); }
 .t-time { margin-left: auto; color: var(--t3); }
+
+/* 下拉选择框 */
+.inp.sel { min-width: 120px; cursor: pointer; }
+
+/* 数据版本记录 */
+.version-list { display: flex; flex-direction: column; gap: 8px; }
+.version-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 12px; background: var(--bg); border-radius: var(--radius-sm);
+  font-size: 12.5px; flex-wrap: wrap;
+}
+.v-src {
+  padding: 2px 8px; border-radius: 4px; font-size: 11px;
+  background: var(--brand-50); color: var(--brand);
+}
+.v-src.user_correction { background: #fff7e8; color: #ff8800; }
+.v-src.estimated { background: #f2f3f5; color: var(--t2); }
+.v-cat { font-weight: 600; }
+.v-count { color: var(--t2); }
+.v-time { margin-left: auto; color: var(--t3); }
 
 /* 加载 / 错误 / 空状态 */
 .state-line { margin-top: 12px; font-size: 12.5px; color: var(--t3); word-break: break-word; }

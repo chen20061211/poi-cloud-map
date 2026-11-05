@@ -61,6 +61,11 @@ export function fetchHotRegions() {
   return http.get('/poi/stats/hot-regions').then((r) => r.data)
 }
 
+// 数据版本留痕：抓取 / 用户纠错对主表的变更记录
+export function fetchDataVersions(limit = 20) {
+  return http.get('/poi/data-versions', { params: { limit } }).then((r) => r.data)
+}
+
 // ============ 反馈/纠错 ============
 export function submitCorrection(body) {
   return http.post('/poi/corrections', body).then((r) => r.data)

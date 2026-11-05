@@ -12,7 +12,7 @@ from datetime import timezone
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.poi import Bank, Community, QueryLog
+from app.models.poi import Bank, Community, DataVersion, QueryLog
 
 # 排序字段白名单：避免 getattr() 取到 metadata / __table__ 等非列属性导致 500，
 # 同时把可按业务字段排序的能力明确写进接口契约。
@@ -320,3 +320,30 @@ def price_distribution(db: Session, city: str | None = None) -> list[dict]:
             cnt = sum(1 for p in prices if lo <= p < hi)
         result.append({"range": label, "count": cnt})
     return result
+
+
+def list_data_versions(db: Session, limit: int = 20) -> list[dict]:
+    """数据版本记录：展示每次抓取 / 用户纠错对主表的变更留痕。
+
+    这是「业务闭环可追溯」的前端证据：抓取来源、影响条数、时间一目了然。
+    """
+    rows = (
+        db.query(DataVersion)
+        .order_by(DataVersion.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": v.id,
+            "source": v.source or "",
+            "category": v.category or "",
+            "keyword": v.keyword or "",
+            "record_count": v.record_count or 0,
+            "status": v.status or "",
+            "detail": v.detail or {},
+            "created_at": iso_utc(v.created_at),
+        }
+        for v in rows
+    ]
+
