@@ -64,8 +64,10 @@ CATEGORIES = [
 # 高德会把医院电梯、停车场入口这类附属设施也当成 POI 返回，按名称过滤掉
 NOISE_WORDS = ("电梯", "停车场", "停车库", "洗手间", "卫生间", "出入口", "大门", "侧门")
 
-# 配额/频次类错误码，遇到直接停，避免把剩余配额全打在报错上
-QUOTA_INFOCodes = {"10003", "10044", "10045", "10021"}
+# 日配额耗尽类错误码：当日不可恢复，遇到立即停止
+QUOTA_INFOCodes = {"10003", "10044", "10045"}
+# 短时 QPS 超限：稍等即可恢复，退避重试而不是熔断
+QPS_INFOCode = "10021"
 
 
 def _classify(type_text: str) -> str | None:
@@ -81,6 +83,48 @@ def _normalize_name(name: str) -> str:
     return re.sub(r"\d+号口$", "", (name or "").strip())[:40]
 
 
+def _request_page(client: httpx.Client, lng: float, lat: float, types: str,
+                  radius: int, retries: int = 4) -> tuple[dict | None, str]:
+    """发一次周边搜索请求，QPS 超限时指数退避重试。
+
+    返回 (data, error)。error 为日配额类错误时上层应熔断，QPS 类已内部重试。
+    """
+    params = {
+        "key": settings.AMAP_KEY,
+        "location": f"{lng},{lat}",
+        "types": types,
+        "radius": radius,
+        "offset": 25,
+        "page": 1,
+        "sortrule": "distance",
+        "extensions": "base",
+    }
+    for attempt in range(retries + 1):
+        try:
+            resp = client.get(AMAP_AROUND_URL, params=params, timeout=15.0)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:  # noqa: BLE001
+            if attempt < retries:
+                time.sleep(1.0 * (2 ** attempt))
+                continue
+            return None, f"请求失败: {e}"
+
+        if data.get("status") == "1":
+            return data, ""
+
+        infocode = str(data.get("infocode", ""))
+        # 短时 QPS 超限：退避后重试，不当作致命错误
+        if infocode == QPS_INFOCode and attempt < retries:
+            wait = 1.0 * (2 ** attempt)
+            print(f"    触发 QPS 限流，{wait:.0f}s 后重试", flush=True)
+            time.sleep(wait)
+            continue
+
+        return None, f"{data.get('info')} (infocode={infocode})"
+    return None, "重试次数已用尽"
+
+
 def _fetch_facilities(client: httpx.Client, lng: float, lat: float,
                      radius: int) -> tuple[list[dict], str]:
     """抓取单个小区周边配套，返回 (facilities, error)。
@@ -89,26 +133,9 @@ def _fetch_facilities(client: httpx.Client, lng: float, lat: float,
     """
     picked: dict[str, dict] = {}
     for types, labels in REQUEST_GROUPS:
-        params = {
-            "key": settings.AMAP_KEY,
-            "location": f"{lng},{lat}",
-            "types": types,
-            "radius": radius,
-            "offset": 25,
-            "page": 1,
-            "sortrule": "distance",
-            "extensions": "base",
-        }
-        try:
-            resp = client.get(AMAP_AROUND_URL, params=params, timeout=15.0)
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception as e:  # noqa: BLE001
-            return [], f"请求失败: {e}"
-
-        if data.get("status") != "1":
-            infocode = str(data.get("infocode", ""))
-            return [], f"{data.get('info')} (infocode={infocode})"
+        data, err = _request_page(client, lng, lat, types, radius)
+        if err:
+            return [], err
 
         for poi in data.get("pois") or []:
             label = _classify(poi.get("type", "") or "")
@@ -123,7 +150,7 @@ def _fetch_facilities(client: httpx.Client, lng: float, lat: float,
                 "name": name,
                 "distance": int(float(poi.get("distance") or 0)),
             }
-        time.sleep(0.25)  # 每个小区两次请求，间隔压住 QPS
+        time.sleep(0.3)  # 同小区两批请求间的间隔
     return list(picked.values()), ""
 
 
