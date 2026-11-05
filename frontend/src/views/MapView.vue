@@ -614,7 +614,11 @@ function renderMarkers(data) {
     gridSize: 64,
     // 单点：复用缓存图钉；框选高亮期间未命中的点淡化
     renderMarker(ctx) {
-      const { _type, _raw } = ctx.dataItem
+      // 高德 MarkerCluster 单点渲染里，原始点位挂在 ctx.data，
+      // 而非 ctx.dataItem（那是聚合器内部结构，可能为 undefined）
+      const item = ctx.data || ctx.dataItem
+      const { _type, _raw } = item || {}
+      if (!_type || !_raw) return
       ctx.marker.setAnchor('bottom-center')
       ctx.marker.setIcon(getPinIcons()[_type])
       ctx.marker.setTitle(_raw.name)
