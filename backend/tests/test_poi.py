@@ -207,3 +207,9 @@ def test_list_banks_returns_dicts_not_expired_orm():
     assert isinstance(result["items"][0], dict)
     assert result["items"][0]["name"] == "招商银行"
     assert db.commit.called  # 确实走过了会 expire 的 commit 路径
+
+
+def test_session_keeps_objects_after_commit():
+    """底层防线：commit 后 ORM 实例不应过期（否则列表接口返回空 {}）。"""
+    from app.core.database import SessionLocal
+    assert SessionLocal.kw.get("expire_on_commit") is False
