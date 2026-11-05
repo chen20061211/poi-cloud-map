@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -162,6 +163,9 @@ async def _crawl_keyword(
     errors: list[str] = []
     page = 1
     MAX_RETRIES = 3
+    # 高德分页结果存在重复 POI；若同一事务里 add 两次相同 poi_id，
+    # commit 时批量 INSERT 会撞唯一约束。用内存集合在本次任务内去重。
+    seen_ids: set[str] = set()
     async with httpx.AsyncClient(timeout=15.0) as client:
         while True:
             # 带指数退避的请求：网络抖动可重试；高德 10021(QPS超限) 退避后重试，
@@ -202,15 +206,27 @@ async def _crawl_keyword(
                 break
 
             total += len(pois)
-            for poi in pois:
-                if category == "bank":
-                    item = _normalize_bank(poi)
-                    if _upsert_bank(db, item):
-                        new += 1
-                else:
-                    item = _normalize_community(poi)
-                    if _upsert_community(db, item):
-                        new += 1
+            try:
+                for poi in pois:
+                    item = (_normalize_bank(poi) if category == "bank"
+                            else _normalize_community(poi))
+                    pid = item["poi_id"]
+                    if not pid or pid in seen_ids:
+                        continue
+                    seen_ids.add(pid)
+                    if category == "bank":
+                        if _upsert_bank(db, item):
+                            new += 1
+                    else:
+                        if _upsert_community(db, item):
+                            new += 1
+                # 每页提交：数据实时可见（演示友好），且避免单事务过大
+                db.commit()
+            except IntegrityError as e:  # noqa: BLE001
+                # 极端并发下的兜底：回滚让 Session 恢复可用，跳过该页继续抓
+                db.rollback()
+                logger.warning("第 %s 页写入冲突，已跳过: %s", page, e)
+                errors.append(f"第 {page} 页写入冲突，已跳过")
 
             page += 1
             # 高德文本搜索最多 100 页（2500 条），防止无限翻页
@@ -320,10 +336,13 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 _db.commit()
         except Exception as e:  # noqa: BLE001
             logger.exception("抓取任务 %s 失败", task_id)
+            # 必须先 rollback：否则 Session 处于 PendingRollbackError，
+            # 连回写任务状态都会失败，任务将永远卡在 running。
+            _db.rollback()
             task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
             if task:
                 task.status = "failed"
-                task.error = str(e)
+                task.error = str(e)[:2000]
                 task.finished_at = datetime.utcnow()
                 _db.commit()
         finally:

@@ -4,12 +4,15 @@
     cd backend
     python -m pytest tests/ -v
 """
+import asyncio
 import os
 import sys
+from unittest.mock import MagicMock
 
 # 确保能导入 app 模块
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import app.services.crawler as crawler_mod
 from app.services.crawler import (
     _clean_text, _to_float, _normalize_bank, _normalize_community,
     _parse_district, _parse_business_hours,
@@ -111,3 +114,37 @@ class TestHaversine:
         d2 = _haversine(114.05, 22.55, 113.94, 22.53)
         assert abs(d1 - d2) < 1e-6
         assert d1 > 0
+
+
+# ============ 抓取去重（回归：分页重复 POI 撞唯一约束） ============
+def test_crawl_keyword_dedupes_repeated_poi(monkeypatch):
+    """高德分页会返回重复 poi_id，同一批内必须去重，否则 commit 时
+    批量 INSERT 触发 UniqueViolation，任务还会卡在 running。"""
+    poi = {
+        "id": "B001", "name": "招商银行(科技园支行)", "location": "113.94,22.53",
+        "type": "金融保险服务;银行;招商银行", "adname": "南山区", "tel": "0755-12345678",
+    }
+    pages = [
+        {"status": "1", "pois": [poi, dict(poi), dict(poi), {**poi, "id": "B002"}]},
+        {"status": "1", "pois": []},
+    ]
+
+    async def fake_search(client, keyword, city, page):
+        return pages[page - 1] if page <= len(pages) else {"status": "1", "pois": []}
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(crawler_mod, "_search_poi", fake_search)
+    monkeypatch.setattr(crawler_mod.asyncio, "sleep", no_sleep)
+
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = None
+
+    total, new, err = asyncio.run(
+        crawler_mod._crawl_keyword(db, "银行", "深圳", "bank")
+    )
+    assert total == 4          # 原始抓到 4 条（含 2 条重复）
+    assert new == 2            # 只新增 2 个唯一 poi_id
+    assert db.add.call_count == 2
+    assert err == ""
