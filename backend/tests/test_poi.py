@@ -148,3 +148,22 @@ def test_crawl_keyword_dedupes_repeated_poi(monkeypatch):
     assert new == 2            # 只新增 2 个唯一 poi_id
     assert db.add.call_count == 2
     assert err == ""
+
+
+# ============ 字段长度（回归：StringDataRightTruncation 导致抓取任务 failed） ============
+def test_free_text_columns_are_unbounded():
+    """高德 opentime2(营业时间)/type(服务类型)/address 长度不可控，
+    早期 varchar(128) 会让整批 INSERT 报错、任务被判 failed。
+    自由文本列必须用无长度上限的 Text。"""
+    from sqlalchemy import Text
+    from app.models.poi import Bank, Community, DataVersion, CrawlTask
+
+    columns = (
+        Bank.__table__.c.name, Bank.__table__.c.address,
+        Bank.__table__.c.bank_type, Bank.__table__.c.service_type,
+        Bank.__table__.c.business_hours, Bank.__table__.c.phone,
+        Community.__table__.c.name, Community.__table__.c.address,
+        DataVersion.__table__.c.keyword, CrawlTask.__table__.c.keyword,
+    )
+    for col in columns:
+        assert isinstance(col.type, Text), f"{col.table.name}.{col.name} 应有无限长度"

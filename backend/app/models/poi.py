@@ -7,6 +7,9 @@
 - crawl_task 表记录抓取任务（定时/手动），支持增量与去重
 - correction 表承载用户纠错/补充，进入审核队列
 - query_log 表记录用户查询行为，用于优化抓取策略（热门区域优先更新）
+- 高德返回的营业时间(opentime2)、服务类型(type)、地址等文本长度不可控，
+  易超过 varchar(128) 导致批量 INSERT 抛 StringDataRightTruncation，
+  故这类自由文本统一用 Text（无长度上限），仅编码类短字段保留 String(n)
 """
 from datetime import datetime
 
@@ -30,17 +33,17 @@ class Bank(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     poi_id = Column(String(64), unique=True, index=True, nullable=False)  # 高德 POI id
-    name = Column(String(128), nullable=False, index=True)
-    address = Column(String(256), default="")
+    name = Column(Text, nullable=False, index=True)
+    address = Column(Text, default="")
     province = Column(String(64), default="", index=True)
     city = Column(String(64), default="", index=True)
     district = Column(String(64), default="", index=True)  # 区县
     lng = Column(Float, nullable=False)  # 经度
     lat = Column(Float, nullable=False)  # 纬度
-    bank_type = Column(String(64), default="", index=True)  # 银行类型（工商银行/招商银行等）
-    service_type = Column(String(128), default="")  # 服务类型（营业厅/ATM/自助网点等）
-    business_hours = Column(String(128), default="")  # 营业时间
-    phone = Column(String(64), default="")
+    bank_type = Column(Text, default="", index=True)  # 银行类型（工商银行/招商银行等）
+    service_type = Column(Text, default="")  # 服务类型（营业厅/ATM/自助网点等）
+    business_hours = Column(Text, default="")  # 营业时间（opentime2 可能很长）
+    phone = Column(Text, default="")  # 可能有多个号码以分号分隔
     tags = Column(JSONB, default=list)  # 附加标签
     source = Column(String(64), default="amap")  # 数据来源
     version_id = Column(Integer, default=0)  # 关联 data_version.id
@@ -55,8 +58,8 @@ class Community(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     poi_id = Column(String(64), unique=True, index=True, nullable=False)
-    name = Column(String(128), nullable=False, index=True)
-    address = Column(String(256), default="")
+    name = Column(Text, nullable=False, index=True)
+    address = Column(Text, default="")
     province = Column(String(64), default="", index=True)
     city = Column(String(64), default="", index=True)
     district = Column(String(64), default="", index=True)
@@ -81,7 +84,7 @@ class DataVersion(Base):
     source = Column(String(64), default="amap")  # 来源：amap / user_correction / manual
     category = Column(String(32), default="")  # 类别：bank / community
     city = Column(String(64), default="", index=True)
-    keyword = Column(String(128), default="")  # 本次抓取关键词/范围描述
+    keyword = Column(Text, default="")  # 本次抓取关键词/范围描述
     record_count = Column(Integer, default=0)  # 影响记录数
     status = Column(String(32), default="done")  # running / done / failed
     detail = Column(JSONB, default=dict)  # 附加信息
@@ -96,7 +99,7 @@ class CrawlTask(Base):
     category = Column(String(32), default="bank")  # bank / community
     city = Column(String(64), default="", index=True)
     district = Column(String(64), default="")
-    keyword = Column(String(128), default="")
+    keyword = Column(Text, default="")
     trigger_type = Column(String(32), default="manual")  # manual / scheduled / feedback
     status = Column(String(32), default="pending", index=True)  # pending / running / done / failed
     total_count = Column(Integer, default=0)
@@ -114,7 +117,7 @@ class Correction(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     target_type = Column(String(32), default="bank")  # bank / community / new_bank / new_community
     target_id = Column(Integer, nullable=True)  # 关联 banks.id 或 communities.id
-    poi_name = Column(String(128), default="")
+    poi_name = Column(Text, default="")
     field = Column(String(64), default="")  # 纠错字段（name/address/phone/price...）
     old_value = Column(Text, default="")
     new_value = Column(Text, default="")
@@ -131,7 +134,7 @@ class QueryLog(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     query_type = Column(String(32), default="list")  # list / map / nearby / filter
-    keyword = Column(String(128), default="")
+    keyword = Column(Text, default="")
     city = Column(String(64), default="", index=True)
     district = Column(String(64), default="", index=True)
     filters = Column(JSONB, default=dict)  # 筛选条件
