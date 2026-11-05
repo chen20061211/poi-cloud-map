@@ -115,10 +115,17 @@ async def _scheduled_crawl_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(_scheduled_crawl_loop())
-    logger.info("定时抓取调度器已启动")
+    # 高德「基础搜索服务」个人学习减免只有 15 元/月（约 5000 次调用），
+    # 额度紧张时把 SCHEDULE_CRAWL_ENABLED 设为 false，避免后台定时任务静默烧额度。
+    task = None
+    if settings.SCHEDULE_CRAWL_ENABLED:
+        task = asyncio.create_task(_scheduled_crawl_loop())
+        logger.info("定时抓取调度器已启动")
+    else:
+        logger.info("定时抓取调度器已关闭（SCHEDULE_CRAWL_ENABLED=false），仅保留手动触发")
     yield
-    task.cancel()
+    if task:
+        task.cancel()
 
 
 # 文档路径放在 /api/ 下，才能经前端 nginx 的 /api/ 反代从外部访问

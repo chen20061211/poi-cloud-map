@@ -31,6 +31,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
       AMAP_KEY: ${AMAP_KEY:-}
       AMAP_CITY: ${AMAP_CITY:-深圳}
+      # 高德个人学习减免额度有限时设为 false，关掉每 6 小时的自动增量抓取
+      SCHEDULE_CRAWL_ENABLED: ${SCHEDULE_CRAWL_ENABLED:-true}
       # 可选：审核令牌、CORS 白名单、AI 服务（留空即降级为规则引擎）
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}

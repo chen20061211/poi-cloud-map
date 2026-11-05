@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     # ---- 高德地图开放平台（POI 抓取，必填）----
     AMAP_KEY: str = ""
     AMAP_CITY: str = "深圳"
+    # 定时自动抓取开关：个人开发者每月「基础搜索服务」减免额度有限
+    # （15 元/月 ≈ 5000 次调用），额度紧张时关掉它，只保留手动触发。
+    SCHEDULE_CRAWL_ENABLED: bool = True
 
     # ---- 安全配置 ----
     SECRET_KEY: str = "change-me-in-production"
