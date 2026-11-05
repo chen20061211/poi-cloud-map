@@ -177,11 +177,12 @@
     <!-- 加载态 -->
     <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
 
-    <!-- 视野读数：中心坐标 + 缩放级别，控制台信号感 -->
+    <!-- 视野读数：中心坐标 + 缩放级别 + 已载入点位数 -->
     <div class="map-readout mono" aria-hidden="true">
       <span>{{ view.lng.toFixed(4) }}°E</span>
       <span>{{ view.lat.toFixed(4) }}°N</span>
       <span class="z">Z{{ view.zoom }}</span>
+      <span class="cnt"><i class="d bank"></i>{{ counts.bank }} <i class="d comm"></i>{{ counts.community }}</span>
     </div>
   </div>
 </template>
@@ -240,6 +241,8 @@ const city = '深圳'
 const CENTER = [114.057868, 22.543099]
 // 当前视野读数（地图 moveend / zoomend 时同步）
 const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
+// 已载入点位数（renderMarkers 时更新）
+const counts = reactive({ bank: 0, community: 0 })
 
 onMounted(() => {
   initMap()
@@ -467,9 +470,9 @@ function showMyLocation(position, accuracy) {
     myCircle = new window.AMap.Circle({
       center: position,
       radius: accuracy,
-      strokeColor: '#c0432b',
+      strokeColor: '#a97e1c',
       strokeWeight: 1,
-      fillColor: '#c0432b',
+      fillColor: '#a97e1c',
       fillOpacity: 0.1,
     })
     myCircle.setMap(map)
@@ -546,10 +549,10 @@ function clearMarkers() {
   markers = []
 }
 
-// 自定义图志点位：银行=朱砂，小区=靛蓝，底部尖端对准坐标
+// 自定义图志点位：银行=黄铜，小区=松绿，底部尖端对准坐标
 function pinIcon(kind) {
   const isBank = kind === 'bank'
-  const color = isBank ? '#c0432b' : '#274690'
+  const color = isBank ? '#a97e1c' : '#1b5e43'
   const glyph = isBank
     // ¥ 符号
     ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
@@ -567,6 +570,8 @@ function renderMarkers(data) {
   clearMarkers()
   const banks = data?.banks || []
   const communities = data?.communities || []
+  counts.bank = layers.bank ? banks.length : 0
+  counts.community = layers.community ? communities.length : 0
 
   if (layers.bank) {
     banks.forEach((b) => {
@@ -691,7 +696,7 @@ function toggleBoxSelect() {
   boxing.value = true
   box.visible = false
   mouseTool = new window.AMap.MouseTool(map)
-  mouseTool.rectangle({ strokeColor: '#c0432b', fillColor: '#c0432b', fillOpacity: 0.1 })
+  mouseTool.rectangle({ strokeColor: '#a97e1c', fillColor: '#a97e1c', fillOpacity: 0.1 })
   mouseTool.on('draw', (event) => {
     // 画完矩形后立即退出框选模式，并查询范围内点位
     const rect = event.obj
@@ -820,7 +825,7 @@ function closeBox() {
 }
 .search-box:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(192, 67, 43, 0.12);
+  box-shadow: 0 0 0 3px rgba(27, 94, 67, 0.14);
 }
 .search-inp {
   flex: 1;
@@ -965,8 +970,8 @@ function closeBox() {
   height: 8px;
   border-radius: 50%;
 }
-.dot.bank { background: var(--brand); }
-.dot.community { background: var(--accent) }
+.dot.bank { background: var(--accent); }
+.dot.community { background: var(--brand) }
 
 /* 空地图 / 错误提示 */
 .map-hint,
@@ -1159,6 +1164,22 @@ function closeBox() {
   border-left: 1px solid var(--border);
   padding-left: 8px;
 }
+.map-readout .cnt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-left: 1px solid var(--border);
+  padding-left: 8px;
+  color: var(--t2);
+}
+.map-readout .d {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.map-readout .d.bank { background: var(--accent); }
+.map-readout .d.comm { background: var(--brand); }
 
 @media (max-width: 900px) {
   /* 窄屏顶部空间要留给搜索栏，读数浮标隐藏 */

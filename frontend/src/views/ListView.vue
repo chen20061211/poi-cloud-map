@@ -323,7 +323,7 @@ async function submitFeedback() {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(192, 67, 43, 0.1);
+  box-shadow: 0 0 0 3px rgba(27, 94, 67, 0.12);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -349,7 +349,7 @@ async function submitFeedback() {
   font-size: 11px;
   color: var(--brand);
   background: var(--brand-50);
-  border: 1px solid rgba(192, 67, 43, 0.18);
+  border: 1px solid rgba(27, 94, 67, 0.2);
   padding: 2px 8px;
   border-radius: 4px;
 }

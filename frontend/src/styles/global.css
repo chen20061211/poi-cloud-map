@@ -1,26 +1,26 @@
-/* ============ POI 云图 · 纸质城市图志：设计令牌 ============ */
+/* ============ POI 云图 · 金融舆图：设计令牌 ============ */
 :root {
   color-scheme: light;
 
-  /* 主色：朱砂（印章红），整站唯一强色 */
-  --brand: #c0432b;
-  --brand-600: #a63621;
-  --brand-400: #d96a50;
-  --brand-50: rgba(192, 67, 43, 0.08);
-  --brand-100: rgba(192, 67, 43, 0.16);
-  --brand-ink: #fbf3e7;
+  /* 主色：松绿（银行/金融的操作色） */
+  --brand: #1b5e43;
+  --brand-600: #134a34;
+  --brand-400: #3e8266;
+  --brand-50: rgba(27, 94, 67, 0.08);
+  --brand-100: rgba(27, 94, 67, 0.16);
+  --brand-ink: #f5f1e4;
 
-  /* 次色：靛蓝（小区点位 / 价格） */
-  --accent: #274690;
-  --accent-50: rgba(39, 70, 144, 0.1);
+  /* 强调色：黄铜（银行点位 / 价格 / 高亮） */
+  --accent: #a97e1c;
+  --accent-50: rgba(169, 126, 28, 0.12);
 
-  /* 第三数据序列（查询热度）：赭金 */
-  --series-hot: #a87b1f;
+  /* 第三数据序列（查询热度）：赭石 */
+  --series-hot: #b0562f;
 
   /* 平台色 */
-  --feishu: #274690;
+  --feishu: #1b5e43;
   --wechat: #2f7a55;
-  --dingtalk: #274690;
+  --dingtalk: #1b5e43;
 
   /* 语义色 */
   --success: #2f7a55;
@@ -28,23 +28,23 @@
   --danger: #b23a2c;
 
   /* 中性色：纸与墨 */
-  --t1: #201d16;
-  --t2: #55503f;
-  --t3: #8a8270;
-  --t4: #b4ac98;
-  --border: #dcd4c1;
-  --border-strong: #bfb5a0;
+  --t1: #1f1c14;
+  --t2: #524d3c;
+  --t3: #88816d;
+  --t4: #b3ab94;
+  --border: #dad3bf;
+  --border-strong: #b9b096;
   --surface: #fcfaf2;
   --surface-2: #f4f0e4;
-  --surface-muted: #efebdd;
-  --bg: #f3f0e6;
+  --surface-muted: #ece8da;
+  --bg: #f4f1e8;
   --glass: #fcfaf2;
 
-  /* 侧边栏：略深的纸 */
-  --side-bg: #ece7d8;
-  --side-bg-2: #e4decd;
-  --side-text: #55503f;
-  --side-text-active: #201d16;
+  /* 侧边栏：深松绿（金融终端感） */
+  --side-bg: #0e2b21;
+  --side-bg-2: #123528;
+  --side-text: #a8bfb2;
+  --side-text-active: #f5f1e4;
 
   /* 圆角与阴影：小圆角 + 发丝线，不用发光阴影 */
   --radius: 8px;
@@ -106,7 +106,7 @@ textarea::placeholder {
 }
 
 ::selection {
-  background: rgba(192, 67, 43, 0.18);
+  background: rgba(27, 94, 67, 0.16);
 }
 
 /* 等宽数字工具类 */

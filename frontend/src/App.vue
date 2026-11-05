@@ -99,11 +99,11 @@ const views = [
 
 // 数据源状态如实标注合规策略：房产字段不爬房产网站，由模拟数据 + 用户纠错补齐
 const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#274690', state: '已接入', tone: 'ok' },
-  { key: 'correction', name: '用户纠错', color: '#2f7a55', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#a87b1f', state: '模拟+纠错', tone: 'muted' },
+  { key: 'amap', name: '高德官方 API', color: '#5ba4cf', state: '已接入', tone: 'ok' },
+  { key: 'correction', name: '用户纠错', color: '#6fbf8f', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#c9a227', state: '模拟+纠错', tone: 'muted' },
   {
-    key: 'ai', name: 'AI 审核', color: '#c0432b',
+    key: 'ai', name: 'AI 审核', color: '#d98e6a',
     state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
   },
 ])
@@ -158,13 +158,13 @@ onMounted(async () => {
   padding: 2px 8px 18px;
 }
 
-/* 品牌印章：朱砂方印，替代图标 */
+/* 品牌印章：黄铜方印 */
 .brand-logo {
   width: 38px;
   height: 38px;
   border-radius: 7px;
-  background: var(--brand);
-  color: var(--brand-ink);
+  background: var(--accent);
+  color: #fbf3dc;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -180,7 +180,7 @@ onMounted(async () => {
 .brand-text h1 {
   font-family: var(--serif);
   font-size: 17px;
-  color: var(--t1);
+  color: var(--side-text-active);
   letter-spacing: 0.06em;
 }
 
@@ -218,20 +218,19 @@ onMounted(async () => {
 }
 
 .nav-item:hover {
-  background: rgba(32, 29, 22, 0.05);
-  color: var(--t1);
+  background: rgba(245, 241, 228, 0.07);
+  color: var(--side-text-active);
 }
 
-/* 选中态：纸面卡片 + 朱砂编号，图志目录感 */
+/* 选中态：纸面卡片 + 黄铜编号，图志目录感 */
 .nav-item.active {
   background: var(--surface);
   color: var(--t1);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .nav-item.active .nav-no {
-  color: var(--brand);
+  color: var(--accent);
   font-weight: 700;
 }
 
@@ -266,17 +265,17 @@ onMounted(async () => {
 }
 
 .p-name {
-  color: var(--t2);
+  color: #c4d2c7;
 }
 
 .p-state {
   margin-left: auto;
   font-size: 11px;
-  color: var(--success);
+  color: #6fbf8f;
 }
 
 .p-state.muted {
-  color: var(--t3);
+  color: #8aa396;
 }
 
 /* 底部 */
@@ -287,14 +286,14 @@ onMounted(async () => {
   gap: 8px;
   font-size: 12px;
   padding: 12px 8px 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid rgba(245, 241, 228, 0.14);
 }
 
 .sys-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--success);
+  background: #6fbf8f;
   animation: sys-pulse 2s ease infinite;
 }
 
@@ -306,10 +305,10 @@ onMounted(async () => {
 @keyframes sys-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(47, 122, 85, 0.4);
+    box-shadow: 0 0 0 0 rgba(111, 191, 143, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(47, 122, 85, 0);
+    box-shadow: 0 0 0 4px rgba(111, 191, 143, 0);
   }
 }
 
