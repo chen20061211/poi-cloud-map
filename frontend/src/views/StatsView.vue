@@ -103,7 +103,7 @@
           </template>
           <p v-else class="empty">还没有查询记录，热点区域会随着使用逐步产生</p>
         </div>
-        <p class="hint">💡 热门区域将优先更新数据（查询驱动的运营闭环）</p>
+        <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域将优先更新数据（查询驱动的运营闭环）</p>
       </div>
     </div>
   </div>
@@ -285,6 +285,8 @@ function percent(count, arr) {
 .bar-val em { font-style: normal; font-size: 10.5px; color: var(--t3); }
 .empty { text-align: center; color: var(--t3); padding: 20px; font-size: 13px; }
 .hint { font-size: 12px; color: var(--t3); margin-top: 12px; }
+/* 行内小图标：替代系统 emoji，统一为线性 SVG */
+.ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; stroke: var(--t3); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 /* 加载骨架 */
 .skeleton-row .sk-bar {

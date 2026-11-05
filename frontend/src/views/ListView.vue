@@ -72,7 +72,7 @@
               >测算</span>
             </span>
           </div>
-          <p class="c-addr" v-if="item.address">📍 {{ item.address }}</p>
+          <p class="c-addr" v-if="item.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ item.address }}</p>
           <!-- 周边配套：由高德 place/around 按小区坐标 1km 内抓取 -->
           <div v-if="type === 'community' && item.facilities && item.facilities.length" class="c-fac">
             <span v-for="f in item.facilities.slice(0, 5)" :key="f.type + f.name" class="c-tag" :title="`${f.type}：${f.name}${f.distance ? ' · ' + f.distance + '米' : ''}`">
@@ -80,8 +80,8 @@
             </span>
           </div>
           <div class="c-meta">
-            <span v-if="type === 'bank' && item.phone">📞 {{ item.phone }}</span>
-            <span v-else-if="type === 'community' && item.built_year">🏗️ {{ item.built_year }}年</span>
+            <span v-if="type === 'bank' && item.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ item.phone }}</span>
+            <span v-else-if="type === 'community' && item.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ item.built_year }}年</span>
             <button class="link-btn" :title="`对「${item.name}」提交纠错或补充`" @click="openFeedback(item)">纠错 / 补充</button>
           </div>
         </div>
@@ -372,6 +372,8 @@ async function submitFeedback() {
   cursor: help;
 }
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
+/* 行内小图标：替代系统 emoji，统一为线性 SVG */
+.ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; stroke: var(--t3); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .c-fac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .c-fac .c-tag { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-meta { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--t2); flex-wrap: wrap; }

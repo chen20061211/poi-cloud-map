@@ -26,7 +26,7 @@
         title="定位到我的当前位置"
         @click="locate"
       >
-        {{ locating ? '定位中…' : '📍 我的位置' }}
+        <svg v-if="!locating" class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ locating ? '定位中…' : '我的位置' }}
       </button>
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
@@ -41,7 +41,7 @@
           @click="pickResult(r)"
           @keyup.enter="pickResult(r)"
         >
-          <span class="s-type" aria-hidden="true">{{ r.type === 'bank' ? '🏦' : '🏠' }}</span>
+          <span class="s-dot" :class="r.type" aria-hidden="true"></span>
           <span class="s-name">{{ r.name }}</span>
           <span class="s-addr">{{ r.address || r.district }}</span>
           <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
@@ -99,26 +99,26 @@
       <template v-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
-        <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
-        <p v-if="popup.data.phone">📞 {{ popup.data.phone }}</p>
-        <p v-if="popup.data.service_type">🏦 {{ popup.data.service_type }}</p>
-        <p v-if="popup.data.business_hours">🕒 {{ popup.data.business_hours }}</p>
-        <p v-if="popup.data.district">🗺️ {{ popup.data.district }}</p>
+        <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
+        <p v-if="popup.data.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ popup.data.phone }}</p>
+        <p v-if="popup.data.service_type"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5 12 4l8 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3.5 20.5h17"/></svg>{{ popup.data.service_type }}</p>
+        <p v-if="popup.data.business_hours"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>{{ popup.data.business_hours }}</p>
+        <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
         <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
       </template>
       <template v-else>
         <h4>{{ popup.data.name }}</h4>
         <p v-if="popup.data.avg_price">
-          💰 均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5l6 6.5 6-6.5M12 11v8.5M8.5 14.5h7M8.5 18h7"/></svg>均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
           <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
         </p>
-        <p v-if="popup.data.built_year">🏗️ {{ popup.data.built_year }} 年建成</p>
-        <p v-if="popup.data.property_fee">🧾 物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
+        <p v-if="popup.data.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ popup.data.built_year }} 年建成</p>
+        <p v-if="popup.data.property_fee"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h11V21l-1.8-1.4L14 21l-2-1.4L10 21l-1.7-1.4L6.5 21zM9.5 8h5M9.5 12h5"/></svg>物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
         <p v-if="popup.data.facility_types?.length">
-          🏪 周边配套 {{ popup.data.facility_types.join(' · ') }}
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5 5.8 4h12.4l1.3 5.5M4.5 9.5h15V20h-15zM9.5 20v-6h5v6"/></svg>周边配套 {{ popup.data.facility_types.join(' · ') }}
         </p>
-        <p v-if="popup.data.district">🗺️ {{ popup.data.district }}</p>
-        <p v-if="popup.data.address">📍 {{ popup.data.address }}</p>
+        <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
+        <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
       </template>
     </div>
@@ -163,11 +163,11 @@
         <p v-else-if="!box.count" class="empty">框选范围内没有点位，换个区域试试</p>
         <template v-else>
           <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
-            <span class="n-name">🏦 {{ b.name }}</span>
+            <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
             <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
           </div>
           <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
-            <span class="n-name">🏠 {{ c.name }}</span>
+            <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
             <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
           </div>
         </template>
@@ -382,8 +382,8 @@ async function locate() {
     pageError.value = '地图尚未加载完成，请稍后再试'
     return
   }
-  if (!window.AMap?.Geolocation || !navigator.geolocation) {
-    pageError.value = '当前浏览器不支持定位，请使用 Chrome / Edge 等现代浏览器'
+  if (!window.AMap?.Geolocation) {
+    pageError.value = '定位组件未加载完成，请刷新页面重试'
     return
   }
   const insecure = window.isSecureContext === false
@@ -391,8 +391,11 @@ async function locate() {
 
   if (!geolocation) {
     geolocation = new window.AMap.Geolocation({
+      // HTTP 环境下浏览器原生定位必然失败（要求安全上下文），
+      // 直接走高德网络定位；HTTPS / localhost 下优先原生定位，精度更高
+      useNative: !insecure,
       enableHighAccuracy: true,
-      timeout: 10000,
+      timeout: 8000,
       needAddress: false,
       showButton: false,
       showMarker: false,
@@ -402,24 +405,38 @@ async function locate() {
     })
   }
   locating.value = true
-  // 前置说明：成功会清掉；失败时用户仍能看到原因
-  if (permission === 'denied') {
-    pageError.value = '定位权限已被拒绝，正在尝试网络定位；如需精确定位，请点地址栏左侧图标把「位置」改为允许'
-  } else if (insecure) {
-    pageError.value = '当前是 HTTP 访问，浏览器限制精确定位，将尝试网络粗定位；部署 HTTPS 后可精确定位'
-  } else {
-    pageError.value = ''
-  }
+  mapHint.value = ''
 
   geolocation.getCurrentPosition((status, result) => {
-    locating.value = false
     if (status === 'complete' && result?.position) {
+      locating.value = false
       pageError.value = ''
       myPos.value = { lng: result.position.lng, lat: result.position.lat }
       map.setZoomAndCenter(16, result.position)
       showMyLocation(result.position, result.accuracy)
     } else {
-      pageError.value = '定位失败：' + locateErrorText(result, permission, insecure)
+      // 精确定位失败 → 退到 IP 城市级定位（纯服务端调用，不依赖浏览器权限）
+      locateByIp(result, permission, insecure)
+    }
+  })
+}
+
+// 兜底：IP 城市定位。拿不到精确坐标时至少把视野切到用户所在城市，
+// 并明确告知当前是粗略定位，避免用户误以为中心点就是自己
+function locateByIp(prevResult, permission, insecure) {
+  if (!window.AMap?.CitySearch) {
+    locating.value = false
+    pageError.value = '定位失败：' + locateErrorText(prevResult, permission, insecure)
+    return
+  }
+  new window.AMap.CitySearch().getLocalCity((status, result) => {
+    locating.value = false
+    if (status === 'complete' && result?.bounds) {
+      pageError.value = ''
+      map.setBounds(result.bounds)
+      mapHint.value = `精确定位不可用，已按 IP 切换到「${result.city || '所在城市'}」范围（城市级粗略定位）`
+    } else {
+      pageError.value = '定位失败：' + locateErrorText(prevResult, permission, insecure)
     }
   })
 }
@@ -1105,6 +1122,33 @@ function closeBox() {
   font-size: 13px;
 }
 .n-name { color: var(--t1); word-break: break-word; }
+/* 行内小图标：替代系统 emoji，统一为线性 SVG */
+.ico {
+  width: 13px;
+  height: 13px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  stroke: var(--t3);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.layer-btn .ico {
+  stroke: currentColor;
+  vertical-align: -1.5px;
+}
+/* 类型圆点：与地图钉 / 图层图例同色 */
+.s-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+.s-dot.bank { background: var(--brand); }
+.s-dot.community { background: var(--accent); }
 .n-dist {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
