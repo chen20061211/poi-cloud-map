@@ -150,7 +150,8 @@ def main():
         random.seed(42)  # 固定种子保证可复现，同一批数据每次生成一致
 
         total = db.query(Community).count()
-        targets = db.query(Community).all()
+        # 只补缺失字段的记录：重复执行时不会把已有值（含用户纠错后的真实值）重新随机覆盖
+        targets = db.query(Community).filter(Community.avg_price.is_(None)).all()
         updated = 0
         stats_by_district: dict[str, list[int]] = {}
 

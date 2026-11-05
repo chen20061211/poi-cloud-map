@@ -121,7 +121,7 @@ const yearMin = ref('')
 const yearMax = ref('')
 
 // 深圳市行政区划，与后端 district 字段取值保持一致
-const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区', '大鹏新区']
+const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区']
 
 const loading = ref(false)
 const error = ref('')
