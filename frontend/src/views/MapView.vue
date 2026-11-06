@@ -96,7 +96,19 @@
     <!-- 信息弹窗（自定义，尽量跟随 marker 的像素位置） -->
     <div v-if="popup.visible" class="info-popup" :style="popup.style">
       <button class="close" aria-label="关闭弹窗" @click="popup.visible = false">×</button>
-      <template v-if="popup.type === 'bank'">
+      <!-- 聚合簇：先给信息，不再一点就放大地图 -->
+      <template v-if="popup.type === 'cluster'">
+        <h4>{{ popup.data.title }}</h4>
+        <p class="tag">{{ popup.data.subtitle }}</p>
+        <ul class="cluster-list">
+          <li v-for="(item, i) in popup.data.items" :key="i">
+            <button class="cluster-item" type="button" @click="openPopup(item.type, item.raw)">{{ item.raw.name }}</button>
+          </li>
+        </ul>
+        <p v-if="popup.data.more" class="cluster-more">另有 {{ popup.data.more }} 个点位，放大地图可继续查看</p>
+        <button class="mini-btn" type="button" @click="zoomIntoCluster(popup.data)">放大查看该区域</button>
+      </template>
+      <template v-else-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
@@ -106,7 +118,7 @@
         <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
         <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
       </template>
-      <template v-else>
+      <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
         <p v-if="popup.data.avg_price">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5l6 6.5 6-6.5M12 11v8.5M8.5 14.5h7M8.5 18h7"/></svg>均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
@@ -679,6 +691,15 @@ async function loadPoints() {
     // 全量请求：不传视野边界、不传 per_district，一次拿全深圳该图层的所有点
     const data = await fetchMapPoints({ city, layers: layerStr })
 
+    // 空态可观测：图层已开启但接口没返回对应数据时给明确提示。
+    // 后端缓存键串用曾导致「点了小区什么都没有」，静默空白会被误判成前端故障。
+    const requested = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean)
+    const empty = requested.filter((k) => !(data?.[k === 'bank' ? 'banks' : 'communities'] || []).length)
+    if (empty.length) {
+      const names = empty.map((k) => (k === 'bank' ? '银行' : '小区')).join(' / ')
+      mapHint.value = `「${names}」图层未返回点位：请确认服务器已重建后端（/api/poi/map 缓存修复），或该城市暂无此类数据`
+    }
+
     // 构建分图层空间索引与全量点数组
     buildIndexes(data)
 
@@ -777,7 +798,11 @@ function renderFromIndex() {
         const raw = { id: props.cluster_id, name: '', _cluster: true }
         points.push({
           lng, lat, _type: kind, _raw: raw,
-          isCluster: true, clusterCount: props.point_count_abbreviated ?? props.point_count ?? 0,
+          isCluster: true,
+          clusterId: props.cluster_id,
+          // 数字用于「还有几个」计算；缩写串（如 1.2k）只用于 tooltip 展示
+          clusterCount: props.point_count ?? 0,
+          clusterCountText: props.point_count_abbreviated ?? props.point_count ?? 0,
           clusterLngLat: [lng, lat],
         })
       } else {
@@ -799,21 +824,18 @@ function renderFromIndex() {
       position: [p.lng, p.lat],
       icon: icons[p._type],
       anchor: 'bottom-center',
-      title: p.isCluster ? `该区域有 ${p.clusterCount} 个点位，点击放大查看` : (p._raw?.name || ''),
+      title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
       zIndex: p.isCluster ? 90 : 100,
-      // 聚合簇用半透明同款图标，和独立点位区分：点它放大，点独立点位看详情
+      // 聚合簇用半透明同款图标，和独立点位区分：两者点击都出信息，只是内容不同
       opacity: p.isCluster ? 0.6 : 1,
       extData: p,
     })
     marker.setMap(map)
     marker.on('click', () => {
-      if (p.isCluster) {
-        // 点击聚合簇：放大两级并居中，让簇逐级拆分出具体点
-        const nz = Math.min((map.getZoom() || 12) + 2, 18)
-        map.setZoomAndCenter(nz, [p.lng, p.lat])
-      } else {
-        openPopup(p._type, p._raw)
-      }
+      // 点聚合簇弹「这个区域有哪些点」的信息卡，不再默认放大地图；
+      // 放大改为信息卡里的可选操作，避免「点图标只是把地图变大」的困惑。
+      if (p.isCluster) openClusterPopup(p)
+      else openPopup(p._type, p._raw)
     })
     markers.push(marker)
   }
@@ -918,6 +940,38 @@ function openPopup(type, data) {
   popup.data = data
   popup.visible = true
   positionPopup()
+}
+
+// 聚合簇信息卡：列出簇内前若干个点位，点名称直达详情。
+// 之前这里直接 setZoomAndCenter，用户点红色图钉只看到「地图变大」，
+// 以为点位点不开；现在放大降级为信息卡里的可选按钮。
+function openClusterPopup(p) {
+  const idx = clusterIndexes[p._type]
+  let leaves = []
+  try {
+    leaves = idx?.getLeaves(p.clusterId, 8, 0) || []
+  } catch (e) {
+    leaves = []
+  }
+  const items = leaves
+    .map((l) => ({ type: l.properties?.type || p._type, raw: l.properties?.raw }))
+    .filter((x) => x.raw && x.raw.name)
+  const total = Number(p.clusterCount) || items.length
+  openPopup('cluster', {
+    lng: p.lng, lat: p.lat,
+    title: `${p._type === 'bank' ? '银行网点' : '小区'} · 该区域 ${p.clusterCountText} 个点位`,
+    subtitle: '点名称看详情，或放大地图拆分',
+    items,
+    more: Math.max(0, total - items.length),
+  })
+}
+
+// 信息卡里的「放大查看该区域」：只有用户主动点才缩放
+function zoomIntoCluster(data) {
+  if (!map) return
+  const nz = Math.min((map.getZoom() || 12) + 2, 18)
+  map.setZoomAndCenter(nz, [data.lng, data.lat])
+  popup.visible = false
 }
 
 async function showNearby(type, data) {
@@ -1319,6 +1373,34 @@ function closeBox() {
   padding: 0 4px;
   margin-left: 2px;
   cursor: help;
+}
+.cluster-list {
+  list-style: none;
+  margin: 8px 0 4px;
+  padding: 0;
+  max-height: 176px;
+  overflow-y: auto;
+}
+.cluster-list li + li {
+  border-top: 1px solid var(--border);
+}
+.cluster-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 6px 2px;
+  font-size: 12.5px;
+  color: var(--t1);
+  cursor: pointer;
+}
+.cluster-item:hover {
+  color: var(--brand);
+}
+.cluster-more {
+  font-size: 11px;
+  color: var(--t3);
 }
 .close {
   position: absolute;

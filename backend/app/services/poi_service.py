@@ -247,10 +247,14 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
 
     # 仅对「全量、无裁剪」的最常见调用做缓存（视野裁剪/抽稀结果随参数变化，不适合缓存）
     is_full = not has_bounds and not limit and not per_district and not district
+    # 缓存键必须包含查询维度：早期只用版本号，导致先请求 layers=bank 的结果
+    # （communities 为空）被随后 layers=community 命中，表现为「点了小区图层
+    # 却一个点都不出现」。city 同样参与区分，避免跨城市结果串用。
+    cache_key = None
     if is_full:
         from app.services import map_cache
-        fingerprint = _latest_version_id(db)
-        cached = map_cache.get_map_cache(fingerprint)
+        cache_key = (_latest_version_id(db), city or "", tuple(sorted(layers)))
+        cached = map_cache.get_map_cache(cache_key)
         if cached is not None:
             return cached
 
@@ -292,9 +296,9 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
             rows = rows[:limit]
         result["communities"] = [_map_community(c) for c in rows]
 
-    if is_full:
+    if is_full and cache_key is not None:
         from app.services import map_cache
-        map_cache.set_map_cache(_latest_version_id(db), result)
+        map_cache.set_map_cache(cache_key, result)
 
     return result
 

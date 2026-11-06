@@ -542,6 +542,45 @@ class TestMapCache:
         map_cache.invalidate_map_cache()
         assert map_cache.get_map_cache(123) is None
 
+    def test_map_points_cache_key_separates_layers_and_city(self):
+        """回归：全量点位缓存键必须区分 layers / city。
+
+        线上曾出现「先点银行、再点小区，一个小区都不显示」：缓存仅以
+        data_versions 版本号为键，layers=bank 结果里空的 communities 被
+        layers=community 命中。这里验证查询维度参与键构造。
+        """
+        from unittest.mock import MagicMock, patch
+        from app.services import poi_service
+
+        db = MagicMock()
+        q = MagicMock()
+        q.filter.return_value = q
+        q.order_by.return_value = q
+        q.all.return_value = []
+        db.query.return_value = q
+
+        with patch.object(poi_service, "_latest_version_id", return_value=42), \
+             patch("app.services.map_cache.get_map_cache", return_value=None) as get_mock, \
+             patch("app.services.map_cache.set_map_cache") as set_mock:
+            poi_service.map_points(db, "深圳", layers=["bank"])
+            key_bank = get_mock.call_args[0][0]
+
+            poi_service.map_points(db, "深圳", layers=["community"])
+            key_comm = get_mock.call_args[0][0]
+
+            assert key_bank != key_comm
+            assert key_bank[1] == "深圳"
+            assert key_bank[2] == ("bank",)
+            assert key_comm[2] == ("community",)
+            # 写入缓存用的键必须与读取一致，否则永远命中不了
+            assert set_mock.call_args[0][0] == key_comm
+
+            poi_service.map_points(db, "深圳", layers=["bank"])
+            assert get_mock.call_args[0][0] == key_bank  # 相同查询仍复用同一键
+
+            poi_service.map_points(db, "广州", layers=["bank"])
+            assert get_mock.call_args[0][0] != key_bank  # 跨城市也不串
+
     def test_bank_rank_hierarchy(self):
         """银行网点层级权重：总行(4)>分行(3)>支行/营业厅(2)>其它(1)。
 

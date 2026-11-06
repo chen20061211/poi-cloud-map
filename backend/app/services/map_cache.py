@@ -3,11 +3,12 @@
 设计要点：
 - 进程内内存缓存，单进程部署（uwsgi/uvicorn 单 worker）足够，不引入 Redis 等
   额外组件，符合「纯净服务器零依赖」原则。
-- 缓存指纹用 data_versions 表的最新 id：抓取、用户纠错审核、房产字段预估
-  都会写 data_versions，因此任何主表变更都会让指纹变化，缓存自然失效，
-  无需在每个写入点埋失效 hook。
 - 线程安全：缓存读写用一把 threading.Lock 保护；uvicorn 默认单事件循环，
   但抓取在后台线程执行，仍可能并发，故必须加锁。
+- fingerprint 是可哈希的复合键：调用方用
+  (data_versions 最新 id, city, tuple(sorted(layers))) 组合。版本号保证抓取、
+  审核、房产预估等写操作后缓存自动失效；city 与 layers 保证不同查询维度互不串用，
+  无需在每个写入点埋失效 hook。
 """
 import threading
 import time

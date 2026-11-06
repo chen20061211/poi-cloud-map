@@ -12,7 +12,7 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | `42 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | `43 passed`（见 `docs/项目文档.md` 4.1） |
 
 ---
 
@@ -80,7 +80,7 @@
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
-│   ├── tests/test_poi.py         # 42 项单元测试（含空间/缓存/简称搜索回归）
+│   ├── tests/test_poi.py         # 43 项单元测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
 ├── frontend/
 │   ├── src/views/                # MapView（supercluster 聚类）+ 列表/统计/运营悬浮抽屉
@@ -162,7 +162,7 @@ curl -X POST "http://localhost/api/poi/estate/estimate"
 
 ```bash
 cd backend
-python -m pytest tests/ -v       # 42 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
+python -m pytest tests/ -v       # 43 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
 ```
 
 ### 6. 环境清理
