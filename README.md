@@ -5,10 +5,13 @@
 
 | 项目 | 说明 |
 |------|------|
-| 赛题 | 四 · 银行/小区信息采集与查询系统 |
+| 赛题 | 四 · 银行/小区信息采集与查询系统（抽签锁定） |
+| 参赛单位 / 成员 | 25移动互联3-2班 · 陈家兴（学号 `2507040227`），1 人组队 |
 | 技术栈 | Vue 3 + Vite + 高德 JS API + supercluster ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 + PostGIS 3 ／ Docker Compose |
-| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重） |
-| 部署状态 | 三容器一键部署，已在阿里云 ECS 完成端到端线上验收 |
+| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重）；三个高德 Key 与 `LLM_API_KEY` 由本队自行申请 |
+| 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`） |
+| 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
+| 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
 | 测试 | `42 passed`（见 `docs/项目文档.md` 4.1） |
 
 ---
@@ -53,7 +56,7 @@
 | 1 | 设计文档精简版 ≤10 页 | `docs/POI云图_初赛设计文档.pdf`（9 页，正式件）/ `.docx`（备用）/ `.md`（源文件） |
 | 2 | 可行性分析 | `docs/可行性分析.md` |
 | 3 | 初步验证证据 | 精简版第 9 页证据表 + `docs/项目文档.md` §4.4 + `scripts/capture_evidence.py` |
-| 4 | 源代码初版 | Gitee `main` @ `bbbd17c`（含完整提交历史） |
+| 4 | 源代码初版 | `https://gitee.com/chenjiaxing061211/message-hub`，Gitee `main` @ `d6dc4ba`（功能代码 `bbbd17c`，含完整提交历史） |
 
 **结论**：只交主分支这一套完整系统，**不交**早期 MarkerCluster 版本、完整设计文档（决赛项）、演示视频与部署包（决赛项）、排障/答辩材料（备查）。详细理由与提交前核对清单见 `docs/项目总清单.md` §8。
 
