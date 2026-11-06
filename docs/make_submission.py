@@ -50,6 +50,23 @@ def parse_md(text: str) -> list[dict]:
             i += 1
             continue
 
+        # 实测截图：![图注](docs/evidence/x.png | h=4.2)，h 为 PDF 内最大高度(cm)
+        m = re.match(r"^!\[(.*?)\]\((.+?)\)$", line)
+        if m:
+            caption = m.group(1).strip()
+            spec = m.group(2).strip()
+            rel, _, opt = spec.partition("|")
+            mo = re.search(r"h=([\d.]+)", opt)
+            max_h = float(mo.group(1)) if mo else 8.2
+            path = (ROOT / rel.strip()).resolve()
+            if path.exists():
+                blocks.append({"type": "image", "path": path, "caption": caption,
+                               "show_caption": True, "max_h": max_h})
+            else:
+                blocks.append({"type": "para", "text": f"[图件缺失：{rel.strip()}]"})
+            i += 1
+            continue
+
         if line.startswith("# "):
             blocks.append({"type": "title", "text": line[2:].strip()})
             i += 1
@@ -138,7 +155,20 @@ def parse_md(text: str) -> list[dict]:
             i += 1
         blocks.append({"type": "para", "text": " ".join(buf)})
 
-    return blocks
+    # 相邻的两张实测截图并排成一组，避免各占一行把证据页顶成孤儿页
+    merged: list[dict] = []
+    k = 0
+    while k < len(blocks):
+        cur = blocks[k]
+        nxt = blocks[k + 1] if k + 1 < len(blocks) else None
+        if (cur["type"] == "image" and cur.get("show_caption")
+                and nxt and nxt["type"] == "image" and nxt.get("show_caption")):
+            merged.append({"type": "image_row", "items": [cur, nxt]})
+            k += 2
+        else:
+            merged.append(cur)
+            k += 1
+    return merged
 
 
 def strip_inline(s: str) -> str:
@@ -246,15 +276,39 @@ def build_docx(blocks: list[dict]) -> int:
                 p.paragraph_format.space_after = Pt(0)
                 p.paragraph_format.line_spacing = 1.0
                 styled(p.add_run(ln), 8, color=(30, 41, 59), mono=True)
+        elif t == "image_row":
+            grid = doc.add_table(rows=2, cols=2)
+            grid.alignment = WD_TABLE_ALIGNMENT.CENTER
+            grid.autofit = False
+            for ci, it in enumerate(b["items"]):
+                ip = grid.cell(0, ci).paragraphs[0]
+                ip.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                ip.paragraph_format.space_after = Pt(0)
+                try:
+                    ip.add_run().add_picture(str(it["path"]), width=Cm(8.0))
+                except Exception as e:  # noqa: BLE001
+                    styled(ip.add_run(f"[图件缺失：{it['path'].name} — {e}]"), 8)
+                cp = grid.cell(1, ci).paragraphs[0]
+                cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                cp.paragraph_format.space_after = Pt(0)
+                add_inline(cp, it["caption"], 7.5, color=(71, 85, 105))
+            gap = doc.add_paragraph()
+            gap.paragraph_format.space_after = Pt(2)
         elif t == "image":
             p = doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p.paragraph_format.space_before = Pt(3)
-            p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.space_after = Pt(2)
             try:
-                p.add_run().add_picture(str(b["path"]), width=Cm(15.5))
+                p.add_run().add_picture(str(b["path"]),
+                                        width=Cm(9.0 if b.get("show_caption") else 15.5))
             except Exception as e:  # noqa: BLE001
                 styled(p.add_run(f"[图件缺失：{b['path'].name} — {e}]"), 8.5)
+            if b.get("show_caption") and b.get("caption"):
+                cp = doc.add_paragraph()
+                cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                cp.paragraph_format.space_after = Pt(5)
+                add_inline(cp, b["caption"], 8, color=(71, 85, 105))
         elif t == "table":
             rows = b["rows"]
             ncol = max(len(r) for r in rows)
@@ -390,19 +444,51 @@ def build_pdf(blocks: list[dict]) -> int:
                 ]))
                 story.append(tb)
                 story.append(Spacer(1, 3))
+        elif t == "image_row":
+            try:
+                from reportlab.lib.utils import ImageReader
+                pics, caps = [], []
+                for it in b["items"]:
+                    iw, ih = ImageReader(str(it["path"])).getSize()
+                    w = min(AVAIL * 0.47, 8.6 * cm)
+                    h = w * ih / iw
+                    lim = it.get("max_h", 4.5) * cm
+                    if h > lim:
+                        h = lim
+                        w = h * iw / ih
+                    pic = Image(str(it["path"]), width=w, height=h)
+                    pic.hAlign = "CENTER"
+                    pics.append(pic)
+                    caps.append(Paragraph(xml(it["caption"]), S["cap"]))
+                grid = Table([pics, caps], colWidths=[AVAIL / 2, AVAIL / 2], hAlign="CENTER")
+                grid.setStyle(TableStyle([
+                    ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+                    ("VALIGN", (0, 1), (-1, 1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]))
+                story.append(grid)
+                story.append(Spacer(1, 4))
+            except Exception:  # noqa: BLE001
+                story.append(Paragraph("[图件缺失]", S["quote"]))
         elif t == "image":
             try:
                 from reportlab.lib.utils import ImageReader
                 iw, ih = ImageReader(str(b["path"])).getSize()
                 w = min(AVAIL * 0.92, 16.2 * cm)
                 h = w * ih / iw
-                if h > 8.2 * cm:
-                    h = 8.2 * cm
+                cap_h = b.get("max_h", 8.2) * cm
+                if h > cap_h:
+                    h = cap_h
                     w = h * iw / ih
                 img = Image(str(b["path"]), width=w, height=h)
                 img.hAlign = "CENTER"
-                # 图件 PNG 自带标题，不再叠加 caption 造成重复
+                # 架构图 / 流程图 PNG 自带标题；实测截图需要单独图注
                 story.append(img)
+                if b.get("show_caption") and b.get("caption"):
+                    story.append(Paragraph(xml(b["caption"]), S["cap"]))
                 story.append(Spacer(1, 4))
             except Exception:  # noqa: BLE001
                 story.append(Paragraph("[图件缺失]", S["quote"]))
