@@ -6,9 +6,11 @@
 - 每个接口带 summary 与 docstring，Swagger（/api/docs）即核心接口定义文档；
 - 写操作（审核）支持可选令牌鉴权，未配置 ADMIN_TOKEN 时不启用，便于纯净演示。
 """
+import hashlib
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -97,8 +99,11 @@ def estimate_estate_fields(db: Session = Depends(get_db)):
 
     合规方案：基准值来自政府公开统计月报 + 小区名称/配套特征加权，
     不爬取任何房产网站；生成值标注 source="estimated"，用户纠错审核
-    通过后可替换为真实值。固定随机种子保证可复现，每次执行写
+    通过后可替换为真实值并标记 source="user_verified"，作为后续空间插值
+    的唯一真实标注基准。固定随机种子保证可复现，每次执行写
     data_versions 留痕；幂等：只补 avg_price 为 NULL 的记录。
+    返回的 price_low/price_high 为经验波动带、confidence 为启发式评分，
+    两者均不是统计意义上的置信区间 / 置信度。
     """
     return estate_service.run_estimation(db)
 
@@ -176,9 +181,31 @@ def search_pois(
     return search_service.search_pois(db, keyword, layer_list, lng, lat, limit)
 
 
+def _map_etag(version_id: int, city: str | None, district: str | None,
+              layer_list: list[str] | None,
+              min_lng: float | None, min_lat: float | None,
+              max_lng: float | None, max_lat: float | None,
+              limit: int | None, per_district: int | None) -> str:
+    """生成 /poi/map 的 ETag：数据版本 + 全部影响响应的查询维度。
+
+    只用版本号会让 layers=bank 与 layers=community 命中同一份缓存，与
+    map_cache 出现过的「点了小区图层却不显示」属于同一类串数据问题。
+    抽成纯函数便于单测逐维度回归。
+    """
+    fingerprint = "|".join([
+        str(version_id),
+        city or "", district or "",
+        ",".join(sorted(layer_list or ["bank", "community"])),
+        *(str(v) if v is not None else ""
+          for v in (min_lng, min_lat, max_lng, max_lat, limit, per_district)),
+    ])
+    return '"' + hashlib.md5(fingerprint.encode("utf-8")).hexdigest() + '"'
+
+
 # ============ 地图查询 ============
 @router.get("/map", summary="地图点位（按图层返回经纬度，支持视野裁剪+重要度抽稀）")
 def get_map_points(
+    request: Request,
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
     layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
@@ -194,6 +221,9 @@ def get_map_points(
 
     传 min_lng/min_lat/max_lng/max_lat 时按视野裁剪；传 per_district 时按区县
     抽稀（每区只留重要度最高的几个，参考高德市级视图设计）；传 limit 作硬上限。
+
+    ETag 覆盖数据版本 + 全部查询维度；数据未变化时返回 304 只省传输，不省
+    校验请求，因此抓取 / 审核 / 预估写入新版本后地图能立即反映最新数据。
     """
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
@@ -201,10 +231,32 @@ def get_map_points(
     bounds = [min_lng, min_lat, max_lng, max_lat]
     if any(v is not None for v in bounds) and not all(v is not None for v in bounds):
         raise HTTPException(status_code=400, detail="视野边界需同时提供 min_lng/min_lat/max_lng/max_lat")
-    return poi_service.map_points(
+    
+    result = poi_service.map_points(
         db, city, district, layer_list,
         min_lng, min_lat, max_lng, max_lat, limit, per_district,
     )
+    
+    etag = _map_etag(
+        poi_service.get_latest_version_id(db), city, district, layer_list,
+        min_lng, min_lat, max_lng, max_lat, limit, per_district,
+    )
+    cache_headers = {
+        "ETag": etag,
+        # no-cache：每次都回源校验（配合 ETag 只省传输、不省请求），保证抓取 /
+        # 审核 / 预估写入新版本后地图立即更新；private 禁止共享代理缓存。
+        "Cache-Control": "private, no-cache",
+        # gzip 与未压缩响应不能共用同一缓存条目
+        "Vary": "Accept-Encoding",
+    }
+
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache_headers)
+
+    response = JSONResponse(content=result)
+    for name, value in cache_headers.items():
+        response.headers[name] = value
+    return response
 
 
 # ============ 地图框选查询 ============

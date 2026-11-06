@@ -12,7 +12,7 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | `43 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | `53 passed`（见 `docs/项目文档.md` 4.1） |
 
 ---
 
@@ -21,10 +21,10 @@
 - **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
-- **合规**：不爬房产网站。高德不返回的房产字段（均价 / 建成年代 / 物业费）由「政府公开数据 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕），用户纠错审核通过后可替换为真实值
+- **合规**：不爬房产网站。高德不返回的房产字段由「公开统计区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕）；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，输出的经验波动带与启发式评分如实标注为**非统计量**
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
-- **地图流畅度**：全量点位一次载入前端内存，用 `supercluster` KD-tree 空间索引按当前视野本地聚类，拖动 / 缩放零网络请求；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺
-- **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，压缩到 14.2%）、PostGIS `ST_DWithin + GiST` 替代应用层距离循环、`/poi/map` 结果内存缓存（以 `data_versions` 最新 id 为指纹，数据变更即失效）；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
+- **地图流畅度**：全量点位一次载入前端内存，用 `supercluster` KD-tree 空间索引按当前视野本地聚类，拖动 / 缩放零网络请求；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺；新增 `AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
+- **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（版本指纹）；`GET /poi/map` 另返回全维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
 - **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
 - **工程化**：可选审核令牌鉴权、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
 
@@ -80,7 +80,7 @@
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
-│   ├── tests/test_poi.py         # 43 项单元测试（含空间/缓存/简称搜索回归）
+│   ├── tests/test_poi.py         # 53 项单元测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
 ├── frontend/
 │   ├── src/views/                # MapView（supercluster 聚类）+ 列表/统计/运营悬浮抽屉
@@ -162,7 +162,7 @@ curl -X POST "http://localhost/api/poi/estate/estimate"
 
 ```bash
 cd backend
-python -m pytest tests/ -v       # 43 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
+python -m pytest tests/ -v       # 53 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
 ```
 
 ### 6. 环境清理
@@ -209,7 +209,7 @@ python -m pytest tests/ -v       # 43 passed（或在容器内：docker compose 
 | 接口入参 | Pydantic 模型 + `Literal` / `ge` / `le` / `max_length`；排序字段白名单；错误返回标准 4xx |
 | 审核鉴权 | 可选 `ADMIN_TOKEN`（请求头 `X-Admin-Token`），未配置时不启用以便演示 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
-| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段合规预估（政府公开数据 + 特征加权）+ 用户纠错，不爬第三方站点 |
+| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（公开区间 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
 | 高可用 | 三服务 `restart: unless-stopped`、分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |

@@ -172,6 +172,11 @@ def _apply_correction(db: Session, c: Correction) -> bool:
             return False
 
     setattr(obj, field, value)
+    # 房产字段（高德不返回、由合规预估生成）经用户纠错审核通过后即为真实标注：
+    # 打上 user_verified，供 estate_service 的空间插值作为唯一真实基准，
+    # 形成「反馈 → 审核 → 真实数据 → 更可靠的估算」闭环。
+    if c.target_type == "community" and field in ("avg_price", "built_year", "property_fee"):
+        obj.source = "user_verified"
     obj.updated_at = datetime.utcnow()
     return True
 

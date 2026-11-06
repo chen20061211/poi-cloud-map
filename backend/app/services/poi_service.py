@@ -309,6 +309,11 @@ def _latest_version_id(db: Session) -> int:
     return int(latest) if latest is not None else 0
 
 
+def get_latest_version_id(db: Session) -> int:
+    """公共接口：获取最新数据版本号（用于 ETag 生成）。"""
+    return _latest_version_id(db)
+
+
 def _top_per_district(rows: list, n: int, key) -> list:
     """已按重要度排序的行里，按区县分组各取前 n 个，合并后保持原顺序稳定。
 

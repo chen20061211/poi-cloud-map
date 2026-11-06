@@ -71,6 +71,18 @@
       </button>
       <button class="layer-btn ghost" title="重置地图视角" aria-label="重置视图" @click="resetView">重置视图</button>
       <button
+        class="layer-btn"
+        :class="{ on: showHeatmap }"
+        :aria-pressed="showHeatmap"
+        title="显示 / 隐藏热力图"
+        @click="toggleHeatmap"
+      >
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
+        </svg>
+        热力图
+      </button>
+      <button
         class="layer-btn box"
         :class="{ active: boxing }"
         :aria-pressed="boxing"
@@ -79,6 +91,20 @@
       >
         框选查询
       </button>
+    </div>
+
+    <!-- 热力图图例 -->
+    <div v-if="showHeatmap" class="heatmap-legend">
+      <div class="legend-title">小区均价热力图</div>
+      <div class="legend-bar">
+        <div class="legend-gradient"></div>
+      </div>
+      <div class="legend-labels">
+        <span>低</span>
+        <span>中</span>
+        <span>高</span>
+      </div>
+      <div class="legend-unit">单位：万元/㎡</div>
     </div>
 
     <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
@@ -260,6 +286,10 @@ let searchSeq = 0 // 请求序号：丢弃过期响应，避免快速输入时�
 // 图层默认关闭：首屏不加载任何点位，避免一进页面就渲染大量 Marker 卡顿，
 // 用户按需点开「银行」「小区」按钮才加载对应图层。
 const layers = reactive({ bank: false, community: false })
+const showHeatmap = ref(false) // 热力图开关状态
+let heatmap = null // 热力图实例
+let heatmapLoading = false // 高德插件异步加载中，避免重复发起加载
+let heatmapAvailable = true // 插件 / Canvas 不可用时降级为关闭，不留假开关
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {} })
 const nearby = reactive({
   visible: false,
@@ -385,6 +415,8 @@ onBeforeUnmount(() => {
     myCircle.setMap(null)
     myCircle = null
   }
+  // 清理热力图
+  clearHeatmap()
   if (map) {
     map.destroy()
     map = null
@@ -675,6 +707,9 @@ function syncView() {
 
 // 一次性把「当前城市 + 已开启图层」的全量点位拉到前端内存，并构建 supercluster
 // 空间索引。之后拖动/缩放只做本地查询，不再请求后端，彻底消除网络延迟导致的卡顿。
+let allBanks = [] // 全量银行数据（供热力图使用）
+let allCommunities = [] // 全量小区数据（供热力图使用）
+
 async function loadPoints() {
   pageError.value = ''
   mapHint.value = ''
@@ -700,11 +735,20 @@ async function loadPoints() {
       mapHint.value = `「${names}」图层未返回点位：请确认服务器已重建后端（/api/poi/map 缓存修复），或该城市暂无此类数据`
     }
 
+    // 保存全量数据（供热力图使用）
+    allBanks = data?.banks || []
+    allCommunities = data?.communities || []
+
     // 构建分图层空间索引与全量点数组
     buildIndexes(data)
 
     // 按当前视野做一次本地聚类渲染
     renderFromIndex()
+    
+    // 如果热力图开启，更新热力图
+    if (showHeatmap.value) {
+      updateHeatmap()
+    }
   } catch (e) {
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
@@ -897,7 +941,122 @@ function toggleLayer(key) {
   if (key !== 'bank' && key !== 'community') return
   layers[key] = !layers[key]
   popup.visible = false
+  // 热力图数据来自全量小区；关掉小区图层时同步关掉，避免「开关亮着却没有图」
+  if (key === 'community' && !layers.community && showHeatmap.value) {
+    showHeatmap.value = false
+    clearHeatmap()
+  }
   loadPoints()
+}
+
+// ============ 热力图功能 ============
+// 高德热力图基于 Canvas；不支持时直接关闭开关，不留下「点了没反应」的假状态。
+function canvasSupported() {
+  try {
+    const c = document.createElement('canvas')
+    return !!(c.getContext && c.getContext('2d'))
+  } catch (e) {
+    return false
+  }
+}
+
+// 切换热力图显示状态
+function toggleHeatmap() {
+  if (showHeatmap.value) {
+    showHeatmap.value = false
+    clearHeatmap()
+    return
+  }
+  if (!heatmapAvailable || !canvasSupported()) {
+    heatmapAvailable = false
+    mapHint.value = '当前浏览器不支持热力图所需的 Canvas，已自动关闭'
+    return
+  }
+  showHeatmap.value = true
+  // 热力图数据来自小区均价，开启时确保小区图层已加载
+  if (!layers.community) {
+    layers.community = true
+    loadPoints() // 内部会调用 updateHeatmap()
+  } else {
+    updateHeatmap()
+  }
+}
+
+// 更新热力图数据（基于小区均价，单位：万元/㎡）
+function updateHeatmap() {
+  if (!map || !showHeatmap.value || !heatmapAvailable) return
+
+  // loadAMap() 的返回值是 initMap() 内局部变量，此处必须用全局命名空间，
+  // 否则会抛 ReferenceError: AMap is not defined。
+  const AMapNS = window.AMap
+  if (!AMapNS) return
+
+  // URL 里的 plugin= 是异步加载，script.onload 只保证主脚本就绪；
+  // 插件未就绪时用 map.plugin 显式加载，完成后重入一次。
+  if (!AMapNS.HeatMap) {
+    if (heatmapLoading) return
+    heatmapLoading = true
+    try {
+      map.plugin(['AMap.HeatMap'], () => {
+        heatmapLoading = false
+        if (showHeatmap.value) updateHeatmap()
+      })
+    } catch (e) {
+      heatmapLoading = false
+      heatmapAvailable = false
+      showHeatmap.value = false
+      mapHint.value = '热力图插件加载失败，已自动关闭，可正常使用点位图层'
+    }
+    return
+  }
+
+  const heatmapData = allCommunities
+    .filter(c => c.lng && c.lat && c.avg_price)
+    .map(c => ({ lng: c.lng, lat: c.lat, count: c.avg_price / 10000 }))
+
+  if (heatmapData.length === 0) {
+    clearHeatmap()
+    return
+  }
+
+  try {
+    if (!heatmap) {
+      heatmap = new AMapNS.HeatMap(map, {
+        radius: 30,
+        opacity: [0, 0.8],
+        // 低于点位 Marker 的 zIndex（簇 90 / 单点 100），避免遮挡点击
+        zIndex: 50,
+        gradient: {
+          0.0: '#00ff00',
+          0.25: '#00ffff',
+          0.5: '#ffff00',
+          0.75: '#ff8800',
+          1.0: '#ff0000'
+        }
+      })
+    }
+    heatmap.setDataSet({
+      data: heatmapData,
+      max: 15 // 深圳均价上限约 15 万元/㎡
+    })
+  } catch (e) {
+    heatmapAvailable = false
+    showHeatmap.value = false
+    clearHeatmap()
+    mapHint.value = '热力图初始化失败，已自动关闭，可正常使用点位图层'
+  }
+}
+
+// 清除热力图
+function clearHeatmap() {
+  if (!heatmap) return
+  try {
+    if (typeof heatmap.hide === 'function') heatmap.hide()
+    heatmap.setMap(null)
+  } catch (e) {
+    // 销毁失败不影响主链路
+  }
+  heatmap = null
 }
 
 function resetView() {
@@ -1655,5 +1814,50 @@ function closeBox() {
     left: 8px;
     top: 220px;
   }
+}
+
+/* 热力图图例样式 */
+.heatmap-legend {
+  position: absolute;
+  bottom: 120px;
+  right: 20px;
+  background: rgba(255, 255, 255, 0.95);
+  border-radius: 8px;
+  padding: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  z-index: 100;
+  min-width: 140px;
+}
+
+.legend-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 8px;
+  text-align: center;
+}
+
+.legend-bar {
+  margin-bottom: 6px;
+}
+
+.legend-gradient {
+  height: 16px;
+  border-radius: 4px;
+  background: linear-gradient(to right, #00ff00, #00ffff, #ffff00, #ff8800, #ff0000);
+}
+
+.legend-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #666;
+  margin-bottom: 4px;
+}
+
+.legend-unit {
+  font-size: 11px;
+  color: #999;
+  text-align: center;
 }
 </style>

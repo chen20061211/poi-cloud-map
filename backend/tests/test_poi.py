@@ -135,10 +135,11 @@ class TestEstateEstimate:
     def test_estimate_one_reproducible_and_in_range(self):
         """同一种子两次生成结果一致，落在合理带（含特征加成幅度）内、取整到 500。"""
         est.random.seed(42)
-        p1, y1, f1 = est.estimate_one("南山区", "阳光花园", None)
+        r1 = est.estimate_one("南山区", "阳光花园", None)
         est.random.seed(42)
-        p2, y2, f2 = est.estimate_one("南山区", "阳光花园", None)
-        assert (p1, y1, f1) == (p2, y2, f2)
+        r2 = est.estimate_one("南山区", "阳光花园", None)
+        assert r1 == r2
+        p1, y1 = r1["price"], r1["year"]
         # 「阳光花园」命中高端关键词，加成 +18%，上界按 1.25 倍冗余放宽
         assert 80000 <= p1 <= 190000
         assert 2000 <= y1 <= 2023
@@ -615,3 +616,98 @@ def test_latest_version_id_no_records_returns_zero():
     db.query.return_value = q
     assert _latest_version_id(db) == 0
 
+
+
+# ============ 房产估算：可解释性与真实标注闭环 ============
+class TestEstimationVerifiedReference:
+    def test_estimate_one_returns_explainable_dict(self):
+        """返回可解释 dict：经验波动带包住估算价，来源口径不含伪置信区间。"""
+        est.random.seed(42)
+        r = est.estimate_one("南山区", "阳光花园", None)
+        assert r["price_low"] <= r["price"] <= r["price_high"]
+        assert "经验波动带" in r["source"]
+        assert "置信区间" not in r["source"]
+        assert 0 <= r["confidence"] <= 1
+
+    def test_idw_interpolate_only_uses_nearby_points(self):
+        """IDW 只受近邻主导；超距点被忽略；无参考点返回 None。"""
+        pts = [(114.05, 22.54, 100000), (114.20, 22.70, 50000)]
+        near = est._idw_interpolate(114.051, 22.5401, pts)
+        assert near is not None and near > 90000
+        assert est._idw_interpolate(114.05, 22.54, []) is None
+        assert est._idw_interpolate(113.0, 22.0, pts) is None
+
+    def test_verified_reference_narrows_band_and_raises_score(self):
+        """有真实标注时评分提高、波动带不宽于无参考时，并在来源说明中留痕。"""
+        est.random.seed(42)
+        plain = est.estimate_one("南山区", "阳光花园", None)
+        est.random.seed(42)
+        with_ref = est.estimate_one(
+            "南山区", "阳光花园", None,
+            lng=114.05, lat=22.54,
+            nearby_prices=[(114.05, 22.54, 120000)],
+        )
+        assert "真实标注插值" in with_ref["source"]
+        assert "真实标注插值" not in plain["source"]
+        assert with_ref["confidence"] > plain["confidence"]
+        assert (with_ref["price_high"] - with_ref["price_low"]) <= (
+            plain["price_high"] - plain["price_low"])
+
+    def test_estimation_never_feeds_estimates_back(self):
+        """回归：估算结果不得回流为插值基准，避免「用估算推估算」。"""
+        import inspect
+        src = inspect.getsource(est.run_estimation)
+        assert "nearby_prices.append" not in src
+        assert "user_verified" in src
+
+    def test_correction_marks_verified_source(self):
+        """回归：审核通过房产字段后打上 user_verified，闭环才有真实基准。"""
+        import inspect
+        from app.services import feedback_service
+        src = inspect.getsource(feedback_service._apply_correction)
+        assert "user_verified" in src
+
+
+# ============ /poi/map ETag 缓存维度 ============
+def _etag(**kw):
+    from app.api.poi_routes import _map_etag
+    base = dict(
+        version_id=42, city="深圳", district=None, layer_list=["bank"],
+        min_lng=None, min_lat=None, max_lng=None, max_lat=None,
+        limit=None, per_district=None,
+    )
+    base.update(kw)
+    return _map_etag(**base)
+
+
+class TestMapETag:
+    def test_etag_is_stable_for_same_dimensions(self):
+        assert _etag() == _etag()
+        assert _etag().startswith('"') and _etag().endswith('"')
+
+    def test_etag_varies_by_layers_city_district_and_version(self):
+        base = _etag()
+        assert base != _etag(layer_list=["community"])
+        assert base != _etag(layer_list=["bank", "community"])
+        assert base != _etag(city="广州")
+        assert base != _etag(district="南山区")
+        assert base != _etag(version_id=43)
+
+    def test_etag_varies_by_bounds_and_limits(self):
+        base = _etag()
+        assert base != _etag(min_lng=113.9, min_lat=22.4, max_lng=114.2, max_lat=22.7)
+        assert base != _etag(limit=100)
+        assert base != _etag(per_district=3)
+
+    def test_etag_ignores_layer_order(self):
+        assert _etag(layer_list=["bank", "community"]) == _etag(
+            layer_list=["community", "bank"])
+
+    def test_cache_headers_force_revalidation(self):
+        """回归：不得用 public + max-age 跳过校验，破坏「抓取→地图更新」实时性。"""
+        import inspect
+        from app.api import poi_routes
+        src = inspect.getsource(poi_routes.get_map_points)
+        assert "private, no-cache" in src
+        assert "max-age=300" not in src
+        assert "Vary" in src
