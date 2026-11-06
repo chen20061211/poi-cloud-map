@@ -6,21 +6,22 @@
 | 项目 | 说明 |
 |------|------|
 | 赛题 | 四 · 银行/小区信息采集与查询系统 |
-| 技术栈 | Vue 3 + Vite + 高德 JS API ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 ／ Docker Compose |
+| 技术栈 | Vue 3 + Vite + 高德 JS API + supercluster ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 + PostGIS 3 ／ Docker Compose |
 | 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重） |
 | 部署状态 | 三容器一键部署，已在阿里云 ECS 完成端到端线上验收 |
-| 测试 | `37 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | `42 passed`（见 `docs/项目文档.md` 4.1） |
 
 ---
 
 ## 一、核心能力
 
 - **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
-- **多维度查询**：地图标注与图层切换、列表筛选排序分页、Haversine 组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
+- **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
 - **合规**：不爬房产网站。高德不返回的房产字段（均价 / 建成年代 / 物业费）由「政府公开数据 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕），用户纠错审核通过后可替换为真实值
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
-- **首屏性能**：数千点位 `AMap.MarkerCluster` 聚合渲染，缩略级别只画视野内计数徽章，放大才出单点，首屏不卡
+- **地图流畅度**：全量点位一次载入前端内存，用 `supercluster` KD-tree 空间索引按当前视野本地聚类，拖动 / 缩放零网络请求；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺
+- **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，压缩到 14.2%）、PostGIS `ST_DWithin + GiST` 替代应用层距离循环、`/poi/map` 结果内存缓存（以 `data_versions` 最新 id 为指纹，数据变更即失效）；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
 - **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
 - **工程化**：可选审核令牌鉴权、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
 
@@ -45,6 +46,17 @@
 
 > 主文档控制在官方 15 页上限内；排障、演示、答辩材料独立成篇，避免「冗余堆叠」扣分。
 
+### 初赛提交定稿（11-20，按此四件交，不分叉）
+
+| # | 官方要求 | 最终提交件 |
+|---|---------|-----------|
+| 1 | 设计文档精简版 ≤10 页 | `docs/POI云图_初赛设计文档.pdf`（9 页，正式件）/ `.docx`（备用）/ `.md`（源文件） |
+| 2 | 可行性分析 | `docs/可行性分析.md` |
+| 3 | 初步验证证据 | 精简版第 9 页证据表 + `docs/项目文档.md` §4.4 + `scripts/capture_evidence.py` |
+| 4 | 源代码初版 | Gitee `main` @ `bbbd17c`（含完整提交历史） |
+
+**结论**：只交主分支这一套完整系统，**不交**早期 MarkerCluster 版本、完整设计文档（决赛项）、演示视频与部署包（决赛项）、排障/答辩材料（备查）。详细理由与提交前核对清单见 `docs/项目总清单.md` §8。
+
 ---
 
 ## 三、目录结构
@@ -57,23 +69,28 @@
 │   │   ├── models/poi.py         # 六张表模型
 │   │   ├── services/
 │   │   │   ├── crawler.py        # 高德抓取引擎（限频/去重/失败可观测）
-│   │   │   ├── poi_service.py    # 查询与 Haversine 关联
+│   │   │   ├── poi_service.py    # 查询、PostGIS 空间关联（Haversine 降级兜底）
 │   │   │   ├── search_service.py # 本地零配额搜索（中文+拼音+距离）
 │   │   │   ├── estate_service.py # 房产字段合规预估 + 版本留痕
 │   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
+│   │   │   ├── map_cache.py      # /poi/map 全量结果内存缓存（版本指纹失效）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
-│   ├── tests/test_poi.py         # 37 项单元测试
+│   ├── tests/test_poi.py         # 42 项单元测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
 ├── frontend/
-│   ├── src/views/                # MapView + 列表/统计/运营悬浮抽屉（App.vue 地图即应用）
+│   ├── src/views/                # MapView（supercluster 聚类）+ 列表/统计/运营悬浮抽屉
 │   ├── src/api/poi.js            # 接口封装
-│   ├── src/utils/amap.js         # 高德 JS API 加载器
+│   ├── src/utils/amap.js         # 高德 JS API 加载器（按需插件）
+│   ├── vite.config.js            # manualChunks：视图懒加载 + vendor 分包
+│   └── nginx.conf                # index.html no-cache / assets immutable
 │   └── .env.example
 ├── docs/                         # 参赛材料（见上表）+ images/ 三张正式图
-│   └── make_diagrams.py          # 可复现图件生成脚本（PNG + SVG）
-├── scripts/                      # backup.sh / restore.sh（容灾）
+│   ├── make_diagrams.py          # 可复现图件生成脚本（PNG + SVG）
+│   └── make_submission.py        # 由精简版 md 生成正式提交件 docx / pdf
+├── db/                           # db 镜像：postgres:15 + 内置 PostGIS 3（Dockerfile + init SQL）
+├── scripts/                      # backup.sh / restore.sh（容灾）、capture_evidence.py（证据采集）
 ├── docker-compose.yml            # 三容器编排 + healthcheck + 自恢复
 ├── deploy.sh / deploy-offline.sh / clean.sh  # 一键部署（联网）/ 离线镜像包 / 环境清理
 └── .env.example                  # Compose 变量模板
@@ -115,6 +132,7 @@ docker compose up -d --build
 ```
 
 > 国内服务器首次构建请先配置镜像加速，见 `docs/项目文档.md` §5.1.1。
+> **db 镜像说明**：db 由 `db/Dockerfile` 从 `postgres:15` 基础镜像本地构建，apt 装 `postgresql-15-postgis-3`（走清华源），**不依赖 Docker Hub 的 `postgis/postgis` 专用镜像**（国内常拉取被拒）。首次构建需下载投影数据包，约数分钟；构建一次后永久缓存。`db/init/01-create-postgis.sql` 在空库首启时建扩展，存量库由后端 `main.py` 的 `_ensure_postgis()` 幂等迁移补齐；若扩展不可用，附近查询自动降级回 Haversine，功能不受影响。
 
 ### 3. 首次抓取
 
@@ -141,7 +159,7 @@ curl -X POST "http://localhost/api/poi/estate/estimate"
 
 ```bash
 cd backend
-python -m pytest tests/ -v       # 37 passed
+python -m pytest tests/ -v       # 42 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
 ```
 
 ### 6. 环境清理
@@ -162,7 +180,7 @@ python -m pytest tests/ -v       # 37 passed
 | GET | `/api/poi/banks` | 银行列表（筛选/排序/分页） |
 | GET | `/api/poi/communities` | 小区列表（价格/年代筛选） |
 | GET | `/api/poi/search` | 本地零配额搜索（中文/拼音/距离） |
-| GET | `/api/poi/map` | 地图点位（图层 `bank,community`） |
+| GET | `/api/poi/map` | 地图点位（图层 `bank,community`；支持 `min_lng/min_lat/max_lng/max_lat` 视野裁剪、`per_district` 按区抽稀；不传则返回全量供前端聚类） |
 | GET | `/api/poi/bounds` | 框选矩形范围内 POI |
 | GET | `/api/poi/community/{id}/nearby-banks` | 小区周边银行（按距离升序） |
 | GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
@@ -191,4 +209,5 @@ python -m pytest tests/ -v       # 37 passed
 | 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段合规预估（政府公开数据 + 特征加权）+ 用户纠错，不爬第三方站点 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
 | 高可用 | 三服务 `restart: unless-stopped`、分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
+| 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |
 | 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复，可挂 crontab |

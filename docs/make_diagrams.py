@@ -102,12 +102,12 @@ def architecture():
         fc="#eef4ff", ec=BLUE, tc=BLUE, fs=11)
 
     # 前端层
-    layer(ax, 3, 67, 74, 18, "前端层  Vue 3 + Vite")
-    fe = [("地图查询", "高德 JS API 标注"), ("列表查询", "筛选 / 排序 / 分页"),
+    layer(ax, 3, 67, 74, 18, "前端层  Vue 3 + Vite（视图懒加载 + vendor 分包）")
+    fe = [("地图查询", "supercluster 本地聚类"), ("列表查询", "筛选 / 排序 / 分页"),
           ("统计图表", "密度 / 价格 / 热点"), ("数据运营", "抓取 / 审核 / 反馈")]
     for i, (t, s) in enumerate(fe):
         box(ax, 5 + i * 18, 70.5, 16.5, 10, t, s, fc="#ffffff", ec=BLUE, fs=9.6)
-    box(ax, 80, 70.5, 17, 10, "高德 JS API", "GCJ-02 底图 / Marker",
+    box(ax, 80, 70.5, 17, 10, "高德 JS API", "GCJ-02 底图 / 图标",
         fc="#fff7ec", ec=ORANGE, tc="#b96a00", fs=9.6)
 
     # 网关层
@@ -118,20 +118,22 @@ def architecture():
     # 后端层
     layer(ax, 3, 27, 74, 25, "后端层  FastAPI（Python 3.11）")
     be = [
-        ("API 路由", "17 个接口 · Pydantic"),
-        ("抓取引擎 crawler", "限频 / 去重 / 失败可观测"),
-        ("查询服务 poi_service", "列表 / 地图 / Haversine"),
-        ("搜索服务 search_service", "pg_trgm + 拼音 + 距离"),
-        ("房产预估 estate_service", "公开统计 + 特征加权"),
-        ("反馈服务 feedback_service", "白名单回写 / 版本留痕"),
-        ("AI 服务 ai_service", "LLM 或规则引擎降级"),
-        ("定时调度 lifespan", "6h 增量 · 热点优先"),
+        ("API 路由", "17 接口 · Pydantic"),
+        ("gzip 压缩", "195KB → 27KB"),
+        ("抓取引擎", "限频 · 去重"),
+        ("查询服务", "PostGIS 空间关联"),
+        ("搜索服务", "pg_trgm + 拼音"),
+        ("地图缓存", "版本指纹失效"),
+        ("房产预估", "公开统计 + 加权"),
+        ("反馈服务", "白名单回写"),
+        ("AI 服务", "LLM / 规则降级"),
+        ("定时调度", "6h · 热点优先"),
     ]
     for i, (t, s) in enumerate(be):
-        col, row = i % 4, i // 4
-        ec = PURPLE if i == 6 else BLUE
-        box(ax, 5 + col * 18, 39.5 - row * 10, 16.5, 8.2, t, s,
-            fc="#ffffff", ec=ec, fs=9.3, sub_fs=7.6)
+        col, row = i % 5, i // 5
+        ec = PURPLE if i == 8 else BLUE
+        box(ax, 5 + col * 14.4, 39.5 - row * 10, 13.4, 8.2, t, s,
+            fc="#ffffff", ec=ec, fs=8.6, sub_fs=7.0)
 
     # 外部服务
     layer(ax, 80, 27, 17, 25, "外部服务", fc="#fff7ec", ec="#f7d9ad")
@@ -141,15 +143,16 @@ def architecture():
         fc="#ffffff", ec=PURPLE, tc="#7c3aed", fs=9.2, sub_fs=7.4)
 
     # 数据层
-    layer(ax, 3, 5, 94, 19, "数据层  PostgreSQL 15（Docker 数据卷持久化）",
+    layer(ax, 3, 5, 94, 19, "数据层  PostgreSQL 15 + PostGIS 3（pgdata 卷持久化）",
           fc="#f7f5ff", ec="#e3d9fb")
     tables = ["banks", "communities", "data_versions",
               "crawl_tasks", "corrections", "query_logs"]
     for i, t in enumerate(tables):
         box(ax, 5 + i * 15.3, 9, 14, 6.2, t, fc="#ffffff", ec=PURPLE,
             tc="#6d28d9", fs=8.6)
-    ax.text(50, 17.2, "poi_id 唯一键去重  ·  JSONB 标签与筛选条件  ·  启动幂等 schema 迁移",
-            ha="center", fontsize=8.4, color=MUTED)
+    ax.text(50, 18.2,
+            "poi_id 去重 · JSONB 标签 · 幂等迁移 · geography 生成列 + GiST 空间索引 · 无 PostGIS 自动降级 Haversine",
+            ha="center", fontsize=7.8, color=MUTED)
 
     # 交互箭头
     arrow(ax, (50, 88), (50, 85.2), text="HTTPS", text_pos=(58, 86.7))
@@ -157,12 +160,12 @@ def architecture():
     arrow(ax, (72, 67), (72, 64.6), color=GREEN)
     arrow(ax, (50, 55.5), (50, 52.2), color=GREEN, text="REST /api/poi/*")
     arrow(ax, (30, 27), (30, 24.2), color=PURPLE, text="ORM", text_pos=(22, 26.3))
-    arrow(ax, (77, 44), (80, 44), color=ORANGE, text="限频抓取")
-    arrow(ax, (77, 33), (80, 33), color=PURPLE, text="审核建议")
+    arrow(ax, (77, 44), (80, 44), color=ORANGE)
+    arrow(ax, (77, 33), (80, 33), color=PURPLE)
     arrow(ax, (80, 76), (77, 76), color=ORANGE, rad=0.0)
     ax.text(50, 2.4,
-            "箭头标注：用户请求经 Nginx 反代进入后端；后端分别对接高德官方 API 与可选 LLM；查询行为回写 query_logs 驱动下一轮抓取",
-            ha="center", fontsize=8, color=MUTED)
+            "性能链路：全量点位经 gzip 一次载入 → supercluster 本地聚类（拖动 / 缩放零网络请求）；map_cache 按数据版本指纹缓存；附近查询下推 PostGIS 空间索引",
+            ha="center", fontsize=7.8, color=MUTED)
     save(fig, "architecture")
 
 
