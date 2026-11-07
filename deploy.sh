@@ -130,10 +130,11 @@ docker compose ps
 
 echo ""
 echo "🏥 健康检查："
-if curl -sf http://localhost/api/health; then
+HTTP_PORT=${HTTP_PORT:-$(grep -E '^HTTP_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2)}
+if curl -sf "http://localhost:${HTTP_PORT:-80}/api/health"; then
   echo ""
 else
-  echo "⚠️  健康检查暂未通过，容器可能仍在启动；稍后执行：curl -s http://localhost/api/health"
+  echo "⚠️  健康检查暂未通过，容器可能仍在启动；稍后执行：curl -s http://localhost:${HTTP_PORT:-80}/api/health"
 fi
 
 echo ""

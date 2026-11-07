@@ -1,6 +1,6 @@
 # POI 云图 · 三容器编排
-# 高可用设计：restart: unless-stopped + 分层 healthcheck + 依赖按健康状态启动
-# 所有可选变量均有安全默认值，纯净服务器只需三个高德 Key 即可零依赖启动。
+# 高可用设计：restart: unless-stopped + db / backend 分层 healthcheck + 依赖按健康状态启动
+# 所有可选变量均为演示默认值，生产部署必须覆盖数据库口令与密钥；纯净演示环境只需三个高德 Key 即可零依赖启动。
 services:
   db:
     # PostGIS 空间扩展支撑「附近银行/小区」空间索引查询（ST_DWithin + GiST）。

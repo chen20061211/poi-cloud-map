@@ -14,6 +14,8 @@
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
 | 测试 | `53 passed`（见 `docs/项目文档.md` 4.1） |
 
+> 说明：仓库名 `message-hub` 与数据库名 `messagehub` 沿用早期练习仓库命名；本作品的业务表（banks / communities / corrections / data_versions / crawl_tasks / query_logs）与全部业务代码均为赛题四新建，未复用早期系统。
+
 ---
 
 ## 一、核心能力
