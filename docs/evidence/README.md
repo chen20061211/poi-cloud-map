@@ -92,7 +92,7 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 1. URL 里不要写裸中文（如 `city=深圳`）：nginx 1.25 会返回 `400 Invalid HTTP request receive`，需写成百分编码 `%E6%B7%B1%E5%9C%B3`。`12_etag_304.png` 的 A 段就是这条复现记录。
 2. `docker-compose.yml` 中只有 **db 与 backend 配置了 healthcheck**，frontend 是 nginx 静态服务、无 healthcheck，因此 `docker compose ps` 中 frontend 只显示 `Up`，不显示 `(healthy)`。各文档中曾出现的「三者均 Up (healthy)」已统一更正，以本目录截图为准。
 3. 响应头 `Vary: Accept-Encoding, Origin, Accept-Encoding` 中 `Accept-Encoding` 重复，是 CORS 与 GZip 中间件各追加一次所致，不影响缓存正确性，属已知无害现象。
-4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补了 13 项回归后测试集为 **66 passed**，重建后复验命令与期望值见 `docs/服务器同步指南.md` §0.5。
+4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补了 13 项回归后，仓库 `main` 的测试集为 **66 passed**（本地全量复测）；线上演示环境仍为截图基线，如需一致可选按 `docs/服务器同步指南.md` §0.5 重建。
 
 ---
 

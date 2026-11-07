@@ -509,6 +509,17 @@ def build_pdf(blocks: list[dict]) -> int:
                 weights.append(max(1.0, min(avg, 34)))
             total = sum(weights)
             widths = [AVAIL * w / total for w in weights]
+            # 纯按内容长度加权会把「序号 / 方法」这类枚举短列压到连 "10"、
+            # "POST" 都放不下，ReportLab 会按字符竖排拆词（第 6 页接口表曾出现
+            # 「1 / 0」「POS / T」）。给窄列一个物理下限，差额从最宽的列扣除，
+            # 保证短列单行可容，同时不改变总宽、不影响页数。
+            min_col_w = 1.0 * cm
+            for ci in range(ncol):
+                if widths[ci] < min_col_w:
+                    gap = min_col_w - widths[ci]
+                    widths[ci] = min_col_w
+                    widest = max(range(ncol), key=lambda k: widths[k])
+                    widths[widest] = max(min_col_w, widths[widest] - gap)
             tb = Table(data, colWidths=widths, repeatRows=1, hAlign="CENTER")
             tb.setStyle(TableStyle([
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
@@ -530,7 +541,7 @@ def build_pdf(blocks: list[dict]) -> int:
         canvas.saveState()
         canvas.setFont("MSYH", 7.5)
         canvas.setFillColor(colors.HexColor("#94A3B8"))
-        canvas.drawString(MARGIN, 0.75 * cm, "POI 云图 · 初赛设计文档精简版（2026-11-06）")
+        canvas.drawString(MARGIN, 0.75 * cm, "POI 云图 · 初赛设计文档精简版（2026-11-08）")
         canvas.drawRightString(PW - MARGIN, 0.75 * cm, str(counter["n"]))
         canvas.restoreState()
 
