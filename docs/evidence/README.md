@@ -18,7 +18,7 @@
 | 业务闭环（抓取 → 查询 → 纠错 → 审核 → 回写 → 更新） | `06` `05.1` `05.2` `10` | 运营面板含抓取任务、纠错审核队列、通过/拒绝、已通过回写记录与数据版本留痕 |
 | 核心功能质量（组合查询，非孤立功能点） | `02` `03` `04` | 小区详情 → 周边银行距离列表 → 别名搜索，形成完整查询链 |
 | 数据真实性与规模 | `05.1` `05.2` `10` `12` | banks 1787 / communities 2115，各区分布求和与合计一致（509 福田区占 28%） |
-| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、53 项单测 |
+| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、53 项单测（截图基线，11-07 补测后 66 项） |
 | 部署可复现、契约完整 | `08.1` `08.2` `09` `10` | 17 个接口操作 + Schemas、三容器状态、健康检查 JSON 原文 |
 
 ---
@@ -55,7 +55,7 @@
 | `08.2_swagger.png` | `/api/docs` 下半：统计与纠错审核端点、`system` 分组 `/health`、Schemas（CorrectionIn / ReviewIn 等） | 纠错闭环与数据模型均有接口定义 |
 | `09_health.png` | `/api/health` JSON 原文：`status:ok` / `db:ok` / `ai:llm` / `auth:off` / `version:1.0.0` | 线上健康；与设计文档第 9 页证据表一致 |
 
-> `auth:"off"` 表示初赛演示环境**未启用 `ADMIN_TOKEN` 鉴权**：审核回写、抓取、测算等写接口均可被匿名调用，并非「只读开放」。已在设计文档第 9 页如实披露；正式部署前需配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS`，不作为系统缺陷隐瞒。
+> `auth:"off"` 表示初赛演示环境**未启用 `ADMIN_TOKEN` 鉴权**：审核回写、抓取、测算等写接口均可被匿名调用，并非「只读开放」。11-07 已在抓取 / 预估 / 审核三个写入口统一挂上可选 `require_admin` 依赖，配置 `ADMIN_TOKEN` 后立即生效（前端从 `localStorage.adminToken` 携带 `X-Admin-Token`）；演示环境未配置时仍放行。已在设计文档第 9 页如实披露；正式部署前需配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS`，不作为系统缺陷隐瞒。
 
 ### D 组 · 终端实测（证明「命令可复现」）
 
@@ -74,7 +74,7 @@ cd ~/message-hub
 
 # 10_terminal_verify
 docker compose ps
-docker compose exec backend python -m pytest tests/ -q
+docker compose exec backend python -m pytest tests/ -q   # 11-06: 53 passed；11-07 修复后: 66 passed
 docker compose exec -T db psql -U postgres -d messagehub -tAc "SELECT PostGIS_Version();"
 
 # 11_etag：两个图层 ETag 不同
@@ -92,12 +92,13 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 1. URL 里不要写裸中文（如 `city=深圳`）：nginx 1.25 会返回 `400 Invalid HTTP request receive`，需写成百分编码 `%E6%B7%B1%E5%9C%B3`。`12_etag_304.png` 的 A 段就是这条复现记录。
 2. `docker-compose.yml` 中只有 **db 与 backend 配置了 healthcheck**，frontend 是 nginx 静态服务、无 healthcheck，因此 `docker compose ps` 中 frontend 只显示 `Up`，不显示 `(healthy)`。各文档中曾出现的「三者均 Up (healthy)」已统一更正，以本目录截图为准。
 3. 响应头 `Vary: Accept-Encoding, Origin, Accept-Encoding` 中 `Accept-Encoding` 重复，是 CORS 与 GZip 中间件各追加一次所致，不影响缓存正确性，属已知无害现象。
+4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补了 13 项回归后测试集为 **66 passed**，重建后复验命令与期望值见 `docs/服务器同步指南.md` §0.5。
 
 ---
 
 ## 四、已知外部限制（2026-11-07 线上复验）
 
-`GET /api/poi/crawl/tasks` 中有 6 条 scheduled 抓取任务状态为 `failed`，错误信息统一为 `USER_DAILY_QUERY_OVER_LIMIT (infocode=10044)`，即**高德 Web 服务 Key 当日调用配额耗尽**，属外部服务限流而非系统缺陷：已有 1787 家银行 / 2115 个小区数据不受影响，查询、统计、纠错、审核闭环均可正常演示。初赛演示「抓取」环节前请确认配额已重置或更换 Key。系统当前对 10044 未做退避，后续可加「命中日配额即停止当日重试」以免无效任务堆积。
+`GET /api/poi/crawl/tasks` 中有 6 条 scheduled 抓取任务状态为 `failed`，错误信息统一为 `USER_DAILY_QUERY_OVER_LIMIT (infocode=10044)`，即**高德 Web 服务 Key 当日调用配额耗尽**，属外部服务限流而非系统缺陷：已有 1787 家银行 / 2115 个小区数据不受影响，查询、统计、纠错、审核闭环均可正常演示。初赛演示「抓取」环节前请确认配额已重置或更换 Key。**2026-11-07 已补上退避**：`crawler.py` 命中 10044 后立刻中止本轮剩余关键词，冷却到北京时间次日 00:05（配额重置后留 5 分钟余量）；冷却期内的新任务直接快速失败并写明「外部配额耗尽」，不再发起高德请求、不再堆积 failed 任务，版本留痕里带 `quota_exhausted` 标记。
 
 ## 五、提交说明
 

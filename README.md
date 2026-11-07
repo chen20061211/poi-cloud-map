@@ -12,7 +12,7 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | `53 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | `66 passed`（见 `docs/项目文档.md` 4.1） |
 
 > 说明：仓库名 `message-hub` 与数据库名 `messagehub` 沿用早期练习仓库命名；本作品的业务表（banks / communities / corrections / data_versions / crawl_tasks / query_logs）与全部业务代码均为赛题四新建，未复用早期系统。
 
@@ -58,7 +58,7 @@
 | 1 | 设计文档精简版 ≤10 页 | `docs/POI云图_初赛设计文档.pdf`（9 页，正式件）/ `.docx`（备用）/ `.md`（源文件） |
 | 2 | 可行性分析 | `docs/可行性分析.md` |
 | 3 | 初步验证证据 | **`docs/evidence/`：16 张线上实测截图 + 逐张证据索引**（正式提交材料）+ 精简版第 9 页证据表及 2 张内嵌截图 + `docs/项目文档.md` §4.4 + `scripts/capture_evidence.py` |
-| 4 | 源代码初版 | `https://gitee.com/chenjiaxing061211/message-hub`，Gitee `main` 分支（功能代码 `bbbd17c`，含完整提交历史） |
+| 4 | 源代码初版 | `https://gitee.com/chenjiaxing061211/message-hub`，Gitee `main` 分支（功能代码 `17b0481`，含完整提交历史） |
 
 **结论**：只交主分支这一套完整系统，**不交**早期 MarkerCluster 版本、完整设计文档（决赛项）、演示视频与部署包（决赛项）、排障/答辩材料（备查）。详细理由与提交前核对清单见 `docs/项目总清单.md` §8。
 
@@ -82,7 +82,7 @@
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
-│   ├── tests/test_poi.py         # 53 项单元测试（含空间/缓存/简称搜索回归）
+│   ├── tests/test_poi.py         # 66 项单元测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
 ├── frontend/
 │   ├── src/views/                # MapView（supercluster 聚类）+ 列表/统计/运营悬浮抽屉
@@ -164,7 +164,7 @@ curl -X POST "http://localhost/api/poi/estate/estimate"
 
 ```bash
 cd backend
-python -m pytest tests/ -v       # 53 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
+python -m pytest tests/ -v       # 66 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
 ```
 
 ### 6. 环境清理
