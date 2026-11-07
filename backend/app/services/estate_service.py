@@ -22,11 +22,11 @@ import heapq
 import logging
 import math
 import random
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from app.models.poi import Community, DataVersion
+from app.models.poi import Community, Correction, DataVersion
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +246,41 @@ def _idw_interpolate(lng: float, lat: float,
     return sum(w * v for w, v in zip(weights, values)) / sum(weights)
 
 
+def _verified_price_ids(db: Session) -> set[int]:
+    """返回「审核通过且纠正字段恰为 avg_price」的小区 id 集合。
+
+    corrections 是真实标注的原始凭证。仅凭 Community.source 判断不够稳妥：
+    历史版本曾把只核实「建成年代」的整行标成 user_verified，那行的均价
+    其实仍是本服务估算出来的。要求审核记录与 source 同时成立，可从数据源头
+    杜绝估算值被当成真实标注参与 IDW 插值。查询异常时返回空集（禁用插值），
+    自动退回公开区间模型，属于安全降级。
+    """
+    try:
+        rows = (
+            db.query(Correction.target_id)
+            .filter(Correction.status == "approved",
+                    Correction.target_type == "community",
+                    Correction.field == "avg_price",
+                    Correction.target_id.isnot(None))
+            .all()
+        )
+        return {int(r[0]) for r in rows if r and r[0] is not None}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("真实价格标注校验失败，本轮禁用 IDW 插值：%s", exc)
+        return set()
+
+
+def _real_price_points(priced: list, approved_ids: set[int]) -> list[tuple[float, float, float]]:
+    """从候选小区中挑出可作为插值基准的真实价格点（纯函数，便于单测）。"""
+    return [
+        (c.lng, c.lat, c.avg_price)
+        for c in priced
+        if approved_ids and getattr(c, "id", None) in approved_ids
+        and c.avg_price is not None and c.avg_price > 0
+        and c.lng is not None and c.lat is not None
+    ]
+
+
 def run_estimation(db: Session) -> dict:
     """补齐所有 avg_price 为 NULL 的小区房产字段，并写数据版本留痕。
 
@@ -258,20 +293,19 @@ def run_estimation(db: Session) -> dict:
     """
     random.seed(SEED)
 
-    # 1. 只收集「已经用户纠错核实」的真实价格作为插值基准。
+    # 1. 只收集「均价确经用户纠错审核通过」的真实价格作为插值基准。
+    #    双重校验：source=user_verified + corrections 里有 avg_price 的 approved 记录。
     #    预估生成值（source=estimated）严禁回流，否则等于用估算推估算。
-    priced_communities = db.query(Community).filter(
+    approved_ids = _verified_price_ids(db)
+    priced_candidates = db.query(Community).filter(
         Community.source == "user_verified",
         Community.avg_price.isnot(None),
         Community.lng.isnot(None),
         Community.lat.isnot(None),
     ).limit(500).all()
-    
-    nearby_prices = [
-        (c.lng, c.lat, c.avg_price)
-        for c in priced_communities
-    ]
-    
+    nearby_prices = _real_price_points(priced_candidates, approved_ids)
+    priced_communities = nearby_prices  # 版本留痕里记录的是实际生效的基准点
+
     logger.info("房价估算：可用于空间插值的真实标注价格 %d 条", len(nearby_prices))
 
     # 2. 估算缺失价格的小区
@@ -292,11 +326,18 @@ def run_estimation(db: Session) -> dict:
             nearby_prices=nearby_prices
         )
         
+        # 只补空缺字段：用户已经核实过的 built_year / property_fee 必须原样保留。
+        # 历史实现无条件覆盖这两个字段，会把审核通过的真实值改回随机估算值。
         c.avg_price = result['price']
-        c.built_year = result['year']
-        c.property_fee = result['fee']
-        c.source = "estimated"
-        c.updated_at = datetime.utcnow()
+        if c.built_year is None:
+            c.built_year = result['year']
+        if c.property_fee is None:
+            c.property_fee = result['fee']
+        # 已经是真实价格标注的行不会被本轮选中（avg_price IS NULL），
+        # 这里再守一层，避免任何情况下把真实标注降级成估算来源。
+        if c.source != "user_verified":
+            c.source = "estimated"
+        c.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         updated += 1
 
         # 统计置信度分布

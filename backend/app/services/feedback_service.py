@@ -9,7 +9,7 @@
 安全约束：纠错字段必须命中 ai_service.EDITABLE_FIELDS 白名单，
 禁止用户通过纠错接口改写主键、poi_id、版本号或 SQLAlchemy 内部属性。
 """
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
@@ -78,7 +78,14 @@ def review_correction(db: Session, correction_id: int, approve: bool,
     - 若为「新增银行/小区」且通过了 → 触发该区域重新抓取（自动补全）
     - 无论哪种，均写入 data_versions，保证变更可追溯
     """
-    c = db.query(Correction).filter(Correction.id == correction_id).first()
+    # 行锁：并发双击「通过」时只有一个事务能把 pending 改成 approved。
+    # SQLite（本地单测）不支持 FOR UPDATE，SQLAlchemy 会自动忽略该子句。
+    query = db.query(Correction).filter(Correction.id == correction_id)
+    try:
+        c = query.with_for_update().first()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        c = query.first()
     if not c:
         return {"error": "correction not found"}
     if c.status != "pending":
@@ -87,24 +94,39 @@ def review_correction(db: Session, correction_id: int, approve: bool,
     if not approve:
         c.status = "rejected"
         c.reviewer = reviewer
-        c.reviewed_at = datetime.utcnow()
+        c.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
         return {"id": c.id, "status": "rejected"}
 
-    # 审核通过，应用修改（字段白名单 + 类型/范围校验在 _apply_correction 内）
-    applied = _apply_correction(db, c)
+    # 「新增 POI」类反馈不回写主表（改为触发重新抓取），applied=False 属预期结果
+    is_feedback_only = c.target_type in FEEDBACK_ONLY_TYPES
+    try:
+        applied = _apply_correction(db, c)
+    except Exception as e:  # noqa: BLE001
+        _record_failed_review(db, c, f"回写异常：{e}")
+        return {"error": "apply failed", "status": "pending",
+                "detail": f"回写主表时发生异常，记录仍为 pending，可修正后重新审核：{e}"}
+
+    if not applied and not is_feedback_only:
+        # 关键：回写失败不能标 approved，更不能写「变更 1 条」的假留痕。
+        # 保持 pending 让管理员修正数据后重新审核，同时留一条 failed 版本便于追溯。
+        _record_failed_review(db, c, "字段或目标记录未通过白名单 / 数值范围校验")
+        return {"error": "apply failed", "status": "pending",
+                "detail": "纠错内容未能回写主表（字段不在白名单、目标不存在或数值越界），记录仍为 pending，可修正后重新审核"}
 
     c.status = "approved"
     c.reviewer = reviewer
-    c.reviewed_at = datetime.utcnow()
+    c.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
 
     # 记录版本，形成「反馈 → 变更 → 可追溯」的闭环留痕
+    # record_count 取真实回写结果：新增 POI 类反馈为 0（实际变更由后续抓取产生）。
     version = DataVersion(
         source="user_correction", category=c.target_type,
-        keyword=c.poi_name, record_count=1, status="done",
+        keyword=c.poi_name, record_count=1 if applied else 0, status="done",
         detail={
             "correction_id": c.id, "field": c.field, "applied": applied,
+            "feedback_only": is_feedback_only,
             "ai_suggestion": c.ai_suggestion or "",
         },
     )
@@ -127,6 +149,27 @@ def review_correction(db: Session, correction_id: int, approve: bool,
             pass
 
     return {"id": c.id, "status": "approved", "applied": applied}
+
+
+def _record_failed_review(db: Session, c: Correction, reason: str) -> None:
+    """审核回写失败时留一条 failed 版本，且回滚未提交的半成品改动。
+
+    失败留痕让「为什么这条纠错一直没生效」在管理端可查；record_count=0
+    明确表示主表没有发生变更，避免把失败审核伪装成一次成功更新。
+    """
+    cid, target_type, poi_name, field = c.id, c.target_type, c.poi_name, c.field
+    db.rollback()
+    try:
+        version = DataVersion(
+            source="user_correction", category=target_type,
+            keyword=poi_name, record_count=0, status="failed",
+            detail={"correction_id": cid, "field": field,
+                    "applied": False, "reason": reason[:500]},
+        )
+        db.add(version)
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
 
 
 def _apply_correction(db: Session, c: Correction) -> bool:
@@ -172,12 +215,14 @@ def _apply_correction(db: Session, c: Correction) -> bool:
             return False
 
     setattr(obj, field, value)
-    # 房产字段（高德不返回、由合规预估生成）经用户纠错审核通过后即为真实标注：
-    # 打上 user_verified，供 estate_service 的空间插值作为唯一真实基准，
-    # 形成「反馈 → 审核 → 真实数据 → 更可靠的估算」闭环。
-    if c.target_type == "community" and field in ("avg_price", "built_year", "property_fee"):
+    # 只有「均价」被用户核实后才可标记为真实标注（source=user_verified），
+    # 因为 estate_service 的 IDW 插值唯一读取的就是 avg_price。
+    # 仅核实建成年代 / 物业费时不得改 source：否则该行由本服务估算出来的
+    # 均价会被误当成真实价格喂给插值，形成「用估算推估算」的合规硬伤。
+    # 其它字段的核实留痕本来就完整保存在 corrections 审核队列里。
+    if c.target_type == "community" and field == "avg_price":
         obj.source = "user_verified"
-    obj.updated_at = datetime.utcnow()
+    obj.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     return True
 
 

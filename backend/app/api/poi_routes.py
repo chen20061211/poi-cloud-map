@@ -55,6 +55,7 @@ def require_admin(x_admin_token: str | None = Header(None, alias="X-Admin-Token"
 # ============ 抓取 ============
 @router.post("/crawl", summary="触发一次 POI 抓取任务")
 def trigger_crawl(
+    _: None = Depends(require_admin),
     category: Literal["bank", "community"] = Query("bank", description="抓取类别"),
     city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
     district: str | None = Query(None, max_length=64, description="区县"),
@@ -94,7 +95,8 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
 
 # ============ 房产字段合规预估 ============
 @router.post("/estate/estimate", summary="为缺少房产字段的小区生成合规预估数据")
-def estimate_estate_fields(db: Session = Depends(get_db)):
+def estimate_estate_fields(_: None = Depends(require_admin),
+                           db: Session = Depends(get_db)):
     """补齐均价 / 建成年代 / 物业费（高德不返回这些字段）。
 
     合规方案：基准值来自政府公开统计月报 + 小区名称/配套特征加权，
@@ -396,5 +398,8 @@ def review_correction(correction_id: int, body: ReviewIn,
     if "error" in result:
         if result["error"] == "correction not found":
             raise HTTPException(status_code=404, detail="纠错记录不存在")
+        if result["error"] == "apply failed":
+            # 回写失败保持 pending，不能伪装成「审核成功」或「重复审核」
+            raise HTTPException(status_code=422, detail=result.get("detail", "纠错回写失败"))
         raise HTTPException(status_code=409, detail="该纠错已审核，不能重复处理")
     return result

@@ -5,6 +5,19 @@ const http = axios.create({
   timeout: 20000,
 })
 
+// 可选管理端令牌：演示环境未配置 ADMIN_TOKEN 时后端放行、不发该头；
+// 配置后管理员在浏览器控制台执行 localStorage.setItem('adminToken', '...') 即可
+// 让「抓取 / 房产预估 / 纠错审核」等写接口继续可用，无需改动前端页面。
+http.interceptors.request.use((config) => {
+  try {
+    const token = localStorage.getItem('adminToken')
+    if (token) config.headers['X-Admin-Token'] = token
+  } catch (e) {
+    // 隐私模式 / 非浏览器环境下 localStorage 不可用，忽略即可
+  }
+  return config
+})
+
 // ============ 系统 ============
 // 侧边栏状态灯：真实探活（含数据库连通性），不再用业务接口冒充健康检查
 export function fetchHealth() {

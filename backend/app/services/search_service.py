@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community
 from app.services.poi_service import (
-    _haversine, _log_query, _map_bank, _map_community,
+    _haversine, _like_contains, _log_query, _map_bank, _map_community,
 )
 
 # 常见银行简称：用户输入「招行」时扩成「招商银行」再召回
@@ -125,8 +125,10 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
             # 拼音无法在 SQL 里表达；本地数据仅数千行，取回后在内存中匹配
             candidates = q.limit(5000).all()
         else:
-            conds = [model.name.ilike(f"%{t}%") for t in terms]
-            conds += [model.address.ilike(f"%{t}%") for t in terms]
+            # 转义 % / _：用户搜「100%」或「A_B」时应按字面匹配，
+            # 否则一个 % 就会召回全表（既是逻辑错误也是可被利用的慢查询）。
+            conds = [_like_contains(model.name, t) for t in terms]
+            conds += [_like_contains(model.address, t) for t in terms]
             if _is_postgres(db):
                 # pg_trgm：兜住错别字 / 漏字 / 语序差异（如「招商很行」）
                 conds += [model.name.op("%")(t) for t in terms]

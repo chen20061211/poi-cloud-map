@@ -18,7 +18,7 @@ import asyncio
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +37,32 @@ REQUEST_INTERVAL = 0.4
 # 全局串行锁：手动 / 定时 / 反馈触发的抓取任务排队执行，
 # 避免多个任务并发叠加请求把总 QPS 推过限额（实测会触发 infocode=10021）
 _crawl_lock = threading.Lock()
+
+# 高德「日调用配额耗尽」(infocode=10044 / USER_DAILY_QUERY_OVER_LIMIT) 后，
+# 当天再怎么重试都必然失败。命中即停止本轮计划，并让后续任务快速失败，
+# 避免定时任务每 6 小时堆一批无效请求与 failed 任务记录。
+QUOTA_ERROR_MARKERS = ("10044", "USER_DAILY_QUERY_OVER_LIMIT", "DAILY_QUERY_OVER_LIMIT")
+_quota_block_until = 0.0
+
+
+def _is_quota_error(text: str | None) -> bool:
+    """错误信息是否表示高德当日配额耗尽（纯函数，便于单测）。"""
+    return bool(text) and any(m in str(text) for m in QUOTA_ERROR_MARKERS)
+
+
+def _mark_quota_exhausted() -> None:
+    """暂停抓取到北京时间次日 00:05（配额重置后留 5 分钟余量）。"""
+    global _quota_block_until
+    now = datetime.now(timezone(timedelta(hours=8)))
+    reset_at = (now + timedelta(days=1)).replace(
+        hour=0, minute=5, second=0, microsecond=0)
+    _quota_block_until = reset_at.timestamp()
+    logger.warning("高德日配额耗尽，抓取暂停至 %s", reset_at.isoformat())
+
+
+def _quota_block_remaining() -> float:
+    """配额冷却剩余秒数；0 表示可正常抓取。"""
+    return max(0.0, _quota_block_until - time.time())
 
 # 银行关键词（先按「银行」大类抓，再细分常见银行类型做补充）
 BANK_KEYWORDS = ["银行", "ATM", "中国工商银行", "中国建设银行", "中国农业银行",
@@ -299,7 +325,7 @@ def _upsert_bank(db: Session, item: dict) -> bool:
                 setattr(existing, k, v)
                 changed = True
         if changed:
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         return False
     db.add(Bank(**item))
     return True
@@ -323,6 +349,25 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
     返回 crawl_tasks.id。实际抓取在后台事件循环里跑（FastAPI 用 asyncio.to_thread）。
     """
     city = city or settings.AMAP_CITY
+    remaining = _quota_block_remaining()
+    if remaining:
+        # 快速失败：明确告诉调用方「不是系统坏了，是外部配额用完了」，
+        # 不再创建后台线程、不再消耗任何高德请求。
+        db = SessionLocal()
+        try:
+            task = CrawlTask(
+                category=category, city=city, district=district or "",
+                keyword=keyword or "", trigger_type=trigger_type, status="failed",
+                error=(f"高德日配额已耗尽（10044），已跳过本轮抓取；"
+                       f"约 {remaining / 3600:.1f} 小时后自动恢复，或更换 Key 后重启服务"),
+                finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+            db.add(task)
+            db.commit()
+            task_id = task.id
+            return task_id
+        finally:
+            db.close()
     db = SessionLocal()
     try:
         task = CrawlTask(
@@ -361,6 +406,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             new = 0
             errors = []
             labels = []
+            quota_hit = False
             for d, kw, poi_types in plan:
                 labels.append(f"{d or city}:{kw or poi_types}")
                 t, n, err = asyncio.run(
@@ -371,6 +417,11 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 if err:
                     errors.append(f"{d or city}/{kw or poi_types}: {err}")
                 _db.commit()
+                if _is_quota_error(err):
+                    # 日配额耗尽后继续跑剩下十几个关键词毫无意义，直接收尾
+                    _mark_quota_exhausted()
+                    quota_hit = True
+                    break
 
             # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
             failed = total == 0 and bool(errors)
@@ -382,6 +433,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 keyword=",".join(labels), record_count=new,
                 status="failed" if failed else "done",
                 detail={"total": total, "errors": errors[:3],
+                        "quota_exhausted": quota_hit,
                         "districts": [d for d, _, _ in plan if d]},
             )
             _db.add(version)
@@ -395,7 +447,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 task.new_count = new
                 task.error = error_text
                 task.version_id = version.id
-                task.finished_at = datetime.utcnow()
+                task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 _db.commit()
             # 抓取完成（无论成败）后失效地图缓存：新增/更新的点位要立即反映到地图
             from app.services import map_cache
@@ -405,12 +457,26 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             # 必须先 rollback：否则 Session 处于 PendingRollbackError，
             # 连回写任务状态都会失败，任务将永远卡在 running。
             _db.rollback()
+            # 异常前循环里已按页 commit 过数据：必须写一条 failed 版本并失效地图缓存，
+            # 否则 data_versions 最新 id 不变、ETag 不变，已落库的点位最长陈旧到
+            # 下一次成功抓取（前端会看到「抓取失败了地图却变了一半」的不一致）。
+            version = DataVersion(
+                source="amap", category=category, city=city,
+                keyword="抓取异常（部分数据可能已入库）",
+                record_count=0, status="failed",
+                detail={"error": str(e)[:1000]},
+            )
+            _db.add(version)
+            _db.commit()
             task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
             if task:
                 task.status = "failed"
                 task.error = str(e)[:2000]
-                task.finished_at = datetime.utcnow()
+                task.version_id = version.id
+                task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 _db.commit()
+            from app.services import map_cache
+            map_cache.invalidate_map_cache()
         finally:
             _db.close()
 

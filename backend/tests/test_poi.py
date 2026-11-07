@@ -394,11 +394,15 @@ def test_points_in_bounds_filters_by_latlng():
     db = MagicMock()
     q_bank = MagicMock()
     q_bank.filter.return_value = q_bank
+    q_bank.order_by.return_value = q_bank  # 结果上限：order_by().limit().all()
+    q_bank.limit.return_value = q_bank
     q_bank.all.return_value = [
         Bank(id=1, poi_id="B1", name="银行A", lng=114.0, lat=22.5, tags=[]),
     ]
     q_community = MagicMock()
     q_community.filter.return_value = q_community
+    q_community.order_by.return_value = q_community
+    q_community.limit.return_value = q_community
     q_community.all.return_value = []
     # points_in_bounds 先 query(Bank) 再 query(Community)
     db.query.side_effect = [q_bank, q_community]
@@ -417,6 +421,8 @@ def test_points_in_bounds_respects_layers():
     db = MagicMock()
     q_bank = MagicMock()
     q_bank.filter.return_value = q_bank
+    q_bank.order_by.return_value = q_bank
+    q_bank.limit.return_value = q_bank
     q_bank.all.return_value = []
     db.query.return_value = q_bank
 
@@ -711,3 +717,174 @@ class TestMapETag:
         assert "private, no-cache" in src
         assert "max-age=300" not in src
         assert "Vary" in src
+
+
+# ============ 2026-11-07 全量体检回归 ============
+# 对应修复：估算值回流、审核状态机、配额退避、输入加固、结果上限
+class TestVerifiedPriceSource:
+    def test_only_avg_price_correction_marks_verified(self):
+        """只核实建成年代 / 物业费时不得把整行标成真实标注。
+
+        否则该行由本服务估算出来的 avg_price 会被 IDW 当成真实价格使用，
+        形成「用估算推估算」，直接违背设计文档的合规承诺。
+        """
+        from types import SimpleNamespace
+        from app.services import feedback_service as fb
+
+        obj = SimpleNamespace(avg_price=80000.0, built_year=2000, property_fee=2.0,
+                              source="estimated", updated_at=None)
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = obj
+
+        c = SimpleNamespace(target_type="community", target_id=1,
+                            field="built_year", new_value="2010")
+        assert fb._apply_correction(db, c) is True
+        assert obj.built_year == 2010
+        assert obj.source == "estimated"
+
+        c2 = SimpleNamespace(target_type="community", target_id=1,
+                             field="property_fee", new_value="3.5")
+        assert fb._apply_correction(db, c2) is True
+        assert obj.source == "estimated"
+
+        c3 = SimpleNamespace(target_type="community", target_id=1,
+                             field="avg_price", new_value="95000")
+        assert fb._apply_correction(db, c3) is True
+        assert obj.source == "user_verified"
+
+    def test_real_price_points_requires_approved_correction(self):
+        """插值基准必须有 avg_price 的审核通过记录，脏数据一律排除。"""
+        from types import SimpleNamespace
+
+        good = SimpleNamespace(id=7, lng=114.0, lat=22.5, avg_price=90000.0)
+        dirty = SimpleNamespace(id=8, lng=114.0, lat=22.5, avg_price=80000.0)
+        invalid = SimpleNamespace(id=7, lng=None, lat=None, avg_price=None)
+
+        assert est._real_price_points([good], {7}) == [(114.0, 22.5, 90000.0)]
+        assert est._real_price_points([good], set()) == []
+        assert est._real_price_points([dirty], {7}) == []
+        assert est._real_price_points([invalid], {7}) == []
+
+    def test_estimation_never_overwrites_verified_fields(self):
+        """估算只补空缺字段，用户核实过的年代 / 物业费必须原样保留。"""
+        import inspect
+
+        src = inspect.getsource(est.run_estimation)
+        assert "_verified_price_ids" in src
+        assert "if c.built_year is None" in src
+        assert "if c.property_fee is None" in src
+        assert 'if c.source != "user_verified"' in src
+
+
+class TestReviewStateMachine:
+    @staticmethod
+    def _pending_correction():
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            id=1, status="pending", target_type="bank", target_id=999,
+            field="name", poi_name="某网点", new_value="", ai_suggestion="",
+            reviewer="", reviewed_at=None,
+        )
+
+    def test_failed_apply_keeps_pending_and_leaves_no_fake_version(self):
+        """回写失败不能标 approved，也不能写「变更 1 条」的假留痕。"""
+        from unittest.mock import patch
+        from app.services import feedback_service as fb
+
+        c = self._pending_correction()
+        db = MagicMock()
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = c
+        with patch.object(fb, "_apply_correction", return_value=False):
+            result = fb.review_correction(db, 1, True)
+        assert result["error"] == "apply failed"
+        assert c.status == "pending"
+        versions = [call.args[0] for call in db.add.call_args_list]
+        assert len(versions) == 1
+        assert versions[0].status == "failed"
+        assert versions[0].record_count == 0
+
+    def test_successful_apply_marks_approved_with_true_count(self):
+        from unittest.mock import patch
+        from app.services import feedback_service as fb
+
+        c = self._pending_correction()
+        db = MagicMock()
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = c
+        with patch.object(fb, "_apply_correction", return_value=True):
+            result = fb.review_correction(db, 1, True)
+        assert result["status"] == "approved"
+        assert c.status == "approved"
+        versions = [call.args[0] for call in db.add.call_args_list]
+        assert len(versions) == 1 and versions[0].record_count == 1
+
+
+class TestQuotaBackoff:
+    def test_detects_daily_quota_error(self):
+        assert crawler_mod._is_quota_error(
+            "高德返回异常: USER_DAILY_QUERY_OVER_LIMIT (infocode=10044)") is True
+        assert crawler_mod._is_quota_error(None) is False
+        assert crawler_mod._is_quota_error("请求超时") is False
+
+    def test_quota_block_default_is_zero(self):
+        assert crawler_mod._quota_block_remaining() >= 0
+
+    def test_quota_marker_sets_next_day_reset(self):
+        from unittest.mock import patch
+
+        with patch.object(crawler_mod, "_quota_block_until", 0.0):
+            crawler_mod._mark_quota_exhausted()
+            assert crawler_mod._quota_block_remaining() > 0
+
+
+class TestInputHardening:
+    def test_escape_like_treats_wildcards_literally(self):
+        from app.services.poi_service import _escape_like
+
+        assert _escape_like("100%") == r"100\%"
+        assert _escape_like("a_b") == r"a\_b"
+        assert _escape_like("a\\b") == "a\\\\b"
+
+    def test_clip_prevents_varchar_overflow(self):
+        from app.services.poi_service import _clip
+
+        assert len(_clip("区" * 200, 64)) == 64
+        assert _clip(None, 64) == ""
+
+    def test_query_log_clips_district(self):
+        """district 超长时异步/同步日志都不得触发 varchar(64) 溢出 500。"""
+        from app.services import poi_service
+
+        db = MagicMock()
+        db.get_bind.return_value.dialect.name = "sqlite"
+        poi_service._log_query(db, "list", "k", "深圳", "区" * 200, {}, 3)
+        logged = db.add.call_args.args[0]
+        assert len(logged.district) == 64
+        assert len(logged.city) == len("深圳")
+
+
+class TestResultCaps:
+    def test_bounds_caps_each_layer_and_flags_truncation(self):
+        from unittest.mock import patch
+        from app.services import poi_service
+
+        cap = poi_service.BOUNDS_PER_LAYER_LIMIT
+        q = MagicMock()
+        q.filter.return_value = q
+        q.order_by.return_value = q
+        q.limit.return_value = q
+        q.all.return_value = [object()] * (cap + 1)
+        db = MagicMock()
+        db.query.return_value = q
+        with patch.object(poi_service, "_map_bank", side_effect=lambda b: {"id": 1}), \
+             patch.object(poi_service, "_map_community", side_effect=lambda c: {"id": 2}):
+            result = poi_service.points_in_bounds(db, 113.9, 22.4, 114.1, 22.6)
+        assert result["truncated"] is True
+        assert len(result["banks"]) == cap
+        assert len(result["communities"]) == cap
+        assert q.limit.call_args.args[0] == cap + 1
+
+    def test_nearby_and_map_have_hard_caps(self):
+        from app.services import poi_service
+
+        assert poi_service.NEARBY_RESULT_LIMIT == 200
+        assert poi_service.MAP_HARD_LIMIT == 5000

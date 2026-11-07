@@ -11,7 +11,12 @@
   易超过 varchar(128) 导致批量 INSERT 抛 StringDataRightTruncation，
   故这类自由文本统一用 Text（无长度上限），仅编码类短字段保留 String(n)
 """
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def _utcnow():
+    """naive UTC 时间（替代 Python 3.12+ 已弃用的 datetime.utcnow()）。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 from sqlalchemy import (
     Column,
@@ -48,8 +53,8 @@ class Bank(Base):
     source = Column(String(64), default="amap")  # 数据来源
     version_id = Column(Integer, default=0)  # 关联 data_version.id
     is_active = Column(Boolean, default=True)  # 是否有效（用户反馈关闭后置 False）
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
 class Community(Base):
@@ -72,8 +77,8 @@ class Community(Base):
     source = Column(String(64), default="amap")
     version_id = Column(Integer, default=0)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
 class DataVersion(Base):
@@ -88,7 +93,7 @@ class DataVersion(Base):
     record_count = Column(Integer, default=0)  # 影响记录数
     status = Column(String(32), default="done")  # running / done / failed
     detail = Column(JSONB, default=dict)  # 附加信息
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
 
 class CrawlTask(Base):
@@ -106,7 +111,7 @@ class CrawlTask(Base):
     new_count = Column(Integer, default=0)
     error = Column(Text, default="")
     version_id = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
     finished_at = Column(DateTime, nullable=True)
 
 
@@ -129,7 +134,7 @@ class Correction(Base):
     ai_suggestion = Column(Text, default="")  # AI 辅助审核建议，降级时仍会有规则引擎结论
     status = Column(String(32), default="pending", index=True)  # pending / approved / rejected
     reviewer = Column(String(64), default="")
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
     reviewed_at = Column(DateTime, nullable=True)
 
 
@@ -144,4 +149,4 @@ class QueryLog(Base):
     district = Column(String(64), default="", index=True)
     filters = Column(JSONB, default=dict)  # 筛选条件
     result_count = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=_utcnow, index=True)

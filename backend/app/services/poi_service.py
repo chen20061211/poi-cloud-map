@@ -6,13 +6,52 @@
 - 组合关联查询（小区周边银行 / 银行服务范围内小区）
 - 统计图表数据（银行密度、小区价格分布）
 """
+import logging
 import math
+import queue
+import threading
 from datetime import timezone
 
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
+from app.core.database import SessionLocal
 from app.models.poi import Bank, Community, DataVersion, QueryLog
+
+logger = logging.getLogger(__name__)
+
+# 只读接口的硬上限：即使调用方不传 limit，也不会把几十万行一次性序列化返回。
+MAP_HARD_LIMIT = 5000          # /poi/map 每类最多点数（正常全量约 3900，留余量）
+BOUNDS_PER_LAYER_LIMIT = 500  # 框选查询每类最多点数
+NEARBY_RESULT_LIMIT = 200     # 周边查询最多返回点数
+
+# 查询日志是「观察性」写入，不应让每个 GET 都同步 commit 一次数据库事务。
+# 单个常驻 daemon 线程 + 有界队列：不阻塞业务请求、不阻塞进程退出、
+# 队列满时直接丢弃日志（热点统计可以丢，接口延迟不能涨）。
+_LOG_QUEUE: "queue.Queue[dict | None]" = queue.Queue(maxsize=1000)
+_log_worker_started = False
+_log_worker_lock = threading.Lock()
+
+
+def _log_worker() -> None:
+    while True:
+        payload = _LOG_QUEUE.get()
+        try:
+            if payload is None:
+                return
+            _write_query_log_async(payload)
+        finally:
+            _LOG_QUEUE.task_done()
+
+
+def _ensure_log_worker() -> None:
+    global _log_worker_started
+    if _log_worker_started:
+        return
+    with _log_worker_lock:
+        if not _log_worker_started:
+            threading.Thread(target=_log_worker, name="query-log", daemon=True).start()
+            _log_worker_started = True
 
 # PostGIS 空间索引是否就绪：由 main._ensure_postgis() 启动时设置。
 # True 时附近查询走 ST_DWithin + GiST 索引（毫秒级、球面距离精确）；
@@ -57,17 +96,71 @@ def _haversine(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def _log_query(db: Session, query_type: str, keyword: str, city: str,
-               district: str, filters: dict, result_count: int):
-    """记录用户查询行为（用于优化抓取策略）。"""
+def _clip(value, n: int) -> str:
+    """按列宽裁剪字符串：district / city 是 varchar(64)，超长输入会触发 500。"""
+    return str(value or "")[:n]
+
+
+def _escape_like(value: str) -> str:
+    """转义 ILIKE 通配符：用户输入的 % / _ 必须按字面匹配，不能被当成通配。
+
+    反斜杠本身也要先转义，否则转义符会被 SQL 当成普通字符吃掉。
+    """
+    return str(value or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like_contains(column, value: str):
+    """构造带 escape 的模糊匹配条件。"""
+    return column.ilike(f"%{_escape_like(value)}%", escape="\\")
+
+
+def _write_query_log(db: Session, payload: dict) -> None:
     try:
-        db.add(QueryLog(
-            query_type=query_type, keyword=keyword, city=city,
-            district=district, filters=filters, result_count=result_count,
-        ))
+        db.add(QueryLog(**payload))
         db.commit()
     except Exception:  # noqa: BLE001
         db.rollback()
+
+
+def _write_query_log_async(payload: dict) -> None:
+    s = SessionLocal()
+    try:
+        _write_query_log(s, payload)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("异步查询日志写入失败：%s", exc)
+    finally:
+        s.close()
+
+
+def _log_query(db: Session, query_type: str, keyword: str, city: str,
+               district: str, filters: dict, result_count: int):
+    """记录用户查询行为（用于优化抓取策略）。
+
+    PostgreSQL 下提交到后台线程池用独立 Session 写入，GET 请求不再等待一次
+    INSERT+COMMIT；任何写入失败都只是影响热点统计，绝不影响业务响应。
+    """
+    payload = {
+        "query_type": _clip(query_type, 32),
+        "keyword": _clip(keyword, 2000),
+        "city": _clip(city, 64),
+        "district": _clip(district, 64),
+        "filters": filters or {},
+        "result_count": int(result_count or 0),
+    }
+    # 以「本次请求 Session 的实际方言」判断：本地单测用 SQLite/MagicMock，
+    # 保持同步写入便于断言；线上 PostgreSQL 才走后台队列，且不再依据全局
+    # engine 猜测，避免测试进程里误连不存在的数据库。
+    try:
+        dialect = getattr(getattr(db.get_bind(), "dialect", None), "name", "")
+        if dialect != "postgresql":
+            _write_query_log(db, payload)
+            return
+        _ensure_log_worker()
+        _LOG_QUEUE.put_nowait(payload)
+    except queue.Full:
+        logger.debug("查询日志队列已满，丢弃一条（不影响业务响应）")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("查询日志调度失败：%s", exc)
 
 
 def iso_utc(dt) -> str | None:
@@ -166,11 +259,11 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     if district:
         q = q.filter(Bank.district == district)
     if bank_type:
-        q = q.filter(Bank.bank_type.ilike(f"%{bank_type}%"))
+        q = q.filter(_like_contains(Bank.bank_type, bank_type))
     if keyword:
         # 名称或地址都参与匹配：用户往往只知道「XX路XX号」，不一定记得网点名
-        q = q.filter(or_(Bank.name.ilike(f"%{keyword}%"),
-                         Bank.address.ilike(f"%{keyword}%")))
+        q = q.filter(or_(_like_contains(Bank.name, keyword),
+                         _like_contains(Bank.address, keyword)))
 
     total = q.count()
     sort_col = _sort_column(Bank, sort_by, BANK_SORTABLE, Bank.id)
@@ -205,8 +298,8 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
         q = q.filter(Community.built_year <= year_max)
     if keyword:
         # 名称或地址都参与匹配（同 list_banks）
-        q = q.filter(or_(Community.name.ilike(f"%{keyword}%"),
-                         Community.address.ilike(f"%{keyword}%")))
+        q = q.filter(or_(_like_contains(Community.name, keyword),
+                         _like_contains(Community.address, keyword)))
 
     total = q.count()
     sort_col = _sort_column(Community, sort_by, COMMUNITY_SORTABLE, Community.id)
@@ -275,6 +368,7 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
             rows = _top_per_district(rows, per_district, key=lambda b: b.district)
         if limit:
             rows = rows[:limit]
+        rows = rows[:MAP_HARD_LIMIT]
         result["banks"] = [_map_bank(b) for b in rows]
 
     if "community" in layers:
@@ -294,6 +388,7 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
             rows = _top_per_district(rows, per_district, key=lambda c: c.district)
         if limit:
             rows = rows[:limit]
+        rows = rows[:MAP_HARD_LIMIT]
         result["communities"] = [_map_community(c) for c in rows]
 
     if is_full and cache_key is not None:
@@ -359,25 +454,33 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
     前端据此高亮点位并列表展示。坐标与高德 GCJ-02 一致，直接比较经纬度即可。
     """
     layers = layers or ["bank", "community"]
-    result = {"banks": [], "communities": [], "count": 0}
+    # 用户可能框住整个深圳：不设上限会一次性序列化 3900+ 个点并写巨大响应体。
+    # 每类最多取 cap+1 条用于判断是否截断，实际只返回 cap 条（按距离主表 id 稳定排序）。
+    cap = BOUNDS_PER_LAYER_LIMIT
+    result = {"banks": [], "communities": [], "count": 0, "truncated": False}
     if "bank" in layers:
         q = db.query(Bank).filter(
             Bank.is_active.is_(True),
             Bank.lng >= min_lng, Bank.lng <= max_lng,
             Bank.lat >= min_lat, Bank.lat <= max_lat,
-        )
-        result["banks"] = [_map_bank(b) for b in q.all()]
+        ).order_by(Bank.id).limit(cap + 1).all()
+        result["banks"] = [_map_bank(b) for b in q[:cap]]
+        if len(q) > cap:
+            result["truncated"] = True
     if "community" in layers:
         q = db.query(Community).filter(
             Community.is_active.is_(True),
             Community.lng >= min_lng, Community.lng <= max_lng,
             Community.lat >= min_lat, Community.lat <= max_lat,
-        )
-        result["communities"] = [_map_community(c) for c in q.all()]
+        ).order_by(Community.id).limit(cap + 1).all()
+        result["communities"] = [_map_community(c) for c in q[:cap]]
+        if len(q) > cap:
+            result["truncated"] = True
     result["count"] = len(result["banks"]) + len(result["communities"])
     _log_query(db, "box", "", "", "",
                {"min_lng": min_lng, "min_lat": min_lat,
-                "max_lng": max_lng, "max_lat": max_lat}, result["count"])
+                "max_lng": max_lng, "max_lat": max_lat,
+                "truncated": result["truncated"]}, result["count"])
     return result
 
 
@@ -398,8 +501,9 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
             "FROM banks "
             "WHERE is_active IS TRUE AND "
             "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
-            "ORDER BY dist"
-        ), {"lng": community.lng, "lat": community.lat, "radius": radius_m}).fetchall()
+            "ORDER BY dist LIMIT :cap"
+        ), {"lng": community.lng, "lat": community.lat, "radius": radius_m,
+            "cap": NEARBY_RESULT_LIMIT + 1}).fetchall()
         near = [{
             "id": r.id, "name": r.name, "lng": r.lng, "lat": r.lat,
             "bank_type": r.bank_type, "address": r.address,
@@ -419,13 +523,16 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
                 }, "distance": round(d)})
         near.sort(key=lambda x: x["distance"])
 
+    truncated = len(near) > NEARBY_RESULT_LIMIT
+    near = near[:NEARBY_RESULT_LIMIT]
     _log_query(db, "nearby", community.name, community.city, community.district,
-               {"radius": radius_m}, len(near))
+               {"radius": radius_m, "truncated": truncated}, len(near))
     return {
         "community": {"id": community.id, "name": community.name,
                       "lng": community.lng, "lat": community.lat},
         "banks": near,
         "count": len(near),
+        "truncated": truncated,
     }
 
 
@@ -442,8 +549,9 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
             "FROM communities "
             "WHERE is_active IS TRUE AND "
             "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
-            "ORDER BY dist"
-        ), {"lng": bank.lng, "lat": bank.lat, "radius": radius_m}).fetchall()
+            "ORDER BY dist LIMIT :cap"
+        ), {"lng": bank.lng, "lat": bank.lat, "radius": radius_m,
+            "cap": NEARBY_RESULT_LIMIT + 1}).fetchall()
         near = [{
             "id": r.id, "name": r.name, "lng": r.lng, "lat": r.lat,
             "avg_price": r.avg_price, "built_year": r.built_year,
@@ -461,10 +569,13 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
                     "address": c.address,
                 }, "distance": round(d)})
         near.sort(key=lambda x: x["distance"])
+    truncated = len(near) > NEARBY_RESULT_LIMIT
+    near = near[:NEARBY_RESULT_LIMIT]
     return {
         "bank": {"id": bank.id, "name": bank.name, "lng": bank.lng, "lat": bank.lat},
         "communities": near,
         "count": len(near),
+        "truncated": truncated,
     }
 
 

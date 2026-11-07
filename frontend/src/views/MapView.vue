@@ -266,6 +266,8 @@ let map = null
 // 但同屏数量被聚类控制在几十个以内（低缩放聚合、放大逐级拆分）。
 // 蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈（保留用户偏好）。
 let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
+let markerPool = new Map() // key -> Marker：跨视野复用实例，避免每次 moveend 全量 new/destroy
+let pointsRequestSeq = 0 // loadPoints 单调递增序号：丢弃过期响应，防止图层竞态
 let pointData = [] // 当前渲染点：{lng, lat, _type, _raw}，供框选高亮/淡化遍历
 let allPoints = [] // 全量点位（含图层过滤后）：{lng, lat, type, raw, price/rank}，供聚类索引重建
 let clusterIndex = null // supercluster 空间索引（bank/community 各自建，见 clusterIndexes）
@@ -311,6 +313,7 @@ const box = reactive({
   communities: [],
 })
 let mouseTool = null
+let boxDrawHandler = null // MouseTool 的 draw 回调引用：卸载时显式解绑，避免累积
 let boxRect = null // 当前框选矩形覆盖物
 
 const city = '深圳'
@@ -397,6 +400,7 @@ function refreshOnFocus() {
 }
 
 onBeforeUnmount(() => {
+  pointsRequestSeq++ // 让在途请求的结果不再改动已卸载组件的状态
   document.removeEventListener('visibilitychange', refreshOnFocus)
   document.removeEventListener('click', onDocClick)
   // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
@@ -404,9 +408,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onSliderUp)
   if (searchTimer) clearTimeout(searchTimer)
   if (mouseTool) {
-    mouseTool.close(true)
+    try {
+      if (boxDrawHandler) mouseTool.off('draw', boxDrawHandler)
+      mouseTool.close(true)
+    } catch (e) {
+      // 地图可能已销毁，忽略关闭异常
+    }
     mouseTool = null
+    boxDrawHandler = null
   }
+  clearMarkers()
   if (myMarker) {
     myMarker.setMap(null)
     myMarker = null
@@ -711,6 +722,7 @@ let allBanks = [] // 全量银行数据（供热力图使用）
 let allCommunities = [] // 全量小区数据（供热力图使用）
 
 async function loadPoints() {
+  const seq = ++pointsRequestSeq
   pageError.value = ''
   mapHint.value = ''
   if (box.visible || boxRect) closeBox()
@@ -725,6 +737,11 @@ async function loadPoints() {
     const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
     // 全量请求：不传视野边界、不传 per_district，一次拿全深圳该图层的所有点
     const data = await fetchMapPoints({ city, layers: layerStr })
+
+    // 快速切换图层 / 缩放时，先发出的旧请求可能后返回，用旧数据覆盖新图层的
+    // 索引与 Marker，正是「点了小区图层却一个点都不出现」的残留根因。
+    // 只让最后一次请求修改全局状态。
+    if (seq !== pointsRequestSeq) return
 
     // 空态可观测：图层已开启但接口没返回对应数据时给明确提示。
     // 后端缓存键串用曾导致「点了小区什么都没有」，静默空白会被误判成前端故障。
@@ -750,9 +767,10 @@ async function loadPoints() {
       updateHeatmap()
     }
   } catch (e) {
+    if (seq !== pointsRequestSeq) return
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
-    loading.value = false
+    if (seq === pointsRequestSeq) loading.value = false
   }
 }
 
@@ -810,10 +828,12 @@ function bankRank(name) {
 // 只创建视野内的 Marker。这是拖动/缩放的唯一渲染路径，无网络请求。
 function renderFromIndex() {
   if (!map) return
-  clearMarkers()
   const zoom = Math.floor(map.getZoom() || 12)
   const b = map.getBounds()
-  if (!b) return
+  if (!b) {
+    clearMarkers()
+    return
+  }
   const bbox = [
     b.getSouthWest().getLng(), b.getSouthWest().getLat(),
     b.getNorthEast().getLng(), b.getNorthEast().getLat(),
@@ -863,34 +883,70 @@ function renderFromIndex() {
 
   pointData = points
 
+  // Marker 池：同一 key 的实例跨视野复用，只销毁本次不再出现的点。
+  // 拖动/缩放时点位集合高度重叠，旧实现每次都 clearMarkers + 全部 new，
+  // 是缩放时掉帧的主要来源；复用后单帧只需少量增删。
+  const nextKeys = new Set()
+  const nextMarkers = []
   for (const p of points) {
-    const marker = new window.AMap.Marker({
-      position: [p.lng, p.lat],
+    const key = markerKey(p)
+    nextKeys.add(key)
+    let marker = markerPool.get(key)
+    if (!marker) {
+      marker = new window.AMap.Marker({
+        position: [p.lng, p.lat],
+        icon: icons[p._type],
+        anchor: 'bottom-center',
+        extData: p,
+      })
+      marker.setMap(map)
+      // 点击回调只绑一次，并从 extData 读「当前」渲染数据，避免闭包持有旧对象
+      marker.on('click', () => {
+        const cur = marker.getExtData && marker.getExtData()
+        if (!cur) return
+        // 点聚合簇弹「这个区域有哪些点」的信息卡，不再默认放大地图；
+        // 放大改为信息卡里的可选操作，避免「点图标只是把地图变大」的困惑。
+        if (cur.isCluster) openClusterPopup(cur)
+        else openPopup(cur._type, cur._raw)
+      })
+      markerPool.set(key, marker)
+    }
+    // 复用实例时同步最新数据（框选高亮、聚合拆分后都依赖 extData 是当前点）
+    if (typeof marker.setExtData === 'function') marker.setExtData(p)
+    else marker.setOptions({ extData: p })
+    marker.setOptions({
       icon: icons[p._type],
-      anchor: 'bottom-center',
       title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
       zIndex: p.isCluster ? 90 : 100,
-      // 聚合簇用半透明同款图标，和独立点位区分：两者点击都出信息，只是内容不同
       opacity: p.isCluster ? 0.6 : 1,
-      extData: p,
     })
-    marker.setMap(map)
-    marker.on('click', () => {
-      // 点聚合簇弹「这个区域有哪些点」的信息卡，不再默认放大地图；
-      // 放大改为信息卡里的可选操作，避免「点图标只是把地图变大」的困惑。
-      if (p.isCluster) openClusterPopup(p)
-      else openPopup(p._type, p._raw)
-    })
-    markers.push(marker)
+    nextMarkers.push(marker)
   }
+  for (const [key, marker] of markerPool) {
+    if (!nextKeys.has(key)) {
+      try { marker.setMap(null) } catch (e) { /* 忽略已销毁 */ }
+      markerPool.delete(key)
+    }
+  }
+  markers = nextMarkers
 
   applyHighlight()
 }
 
+function markerKey(p) {
+  // 聚合簇与单点分开；坐标参与 key，避免同一 cluster_id 在别处复用了旧位置
+  const lng = Number(p.lng || 0).toFixed(6)
+  const lat = Number(p.lat || 0).toFixed(6)
+  return p.isCluster
+    ? `${p._type}:c:${p.clusterId}:${lng}:${lat}`
+    : `${p._type}:p:${p._raw?.id ?? ''}:${lng}:${lat}`
+}
+
 function clearMarkers() {
-  for (const m of markers) {
+  for (const m of markerPool.values()) {
     try { m.setMap(null) } catch (e) { /* 忽略已销毁 */ }
   }
+  markerPool.clear()
   markers = []
   pointData = []
 }
@@ -1184,30 +1240,36 @@ function toggleBoxSelect() {
   // 关闭其它面板，进入框选模式
   nearby.visible = false
   popup.visible = false
+  if (box.visible || boxRect) closeBox()
   boxing.value = true
-  box.visible = false
-  mouseTool = new window.AMap.MouseTool(map)
+  // 复用同一个 MouseTool：旧实现每次框选都 new 一个实例且 draw 监听不解绑，
+  // 反复框选会累积实例与回调；close(true) 还会把刚画好的矩形一并删掉。
+  if (!mouseTool) {
+    mouseTool = new window.AMap.MouseTool(map)
+    boxDrawHandler = (event) => {
+      const rect = event.obj
+      if (!rect || typeof rect.getBounds !== 'function') return
+      const bounds = rect.getBounds()
+      const sw = bounds.getSouthWest()
+      const ne = bounds.getNorthEast()
+      stopBoxSelect(false) // 退出绘制模式，但保留刚画的矩形
+      queryBox(sw.getLng(), sw.getLat(), ne.getLng(), ne.getLat(), rect)
+    }
+    mouseTool.on('draw', boxDrawHandler)
+  }
   mouseTool.rectangle({ strokeColor: '#d43d2a', fillColor: '#d43d2a', fillOpacity: 0.1 })
-  mouseTool.on('draw', (event) => {
-    // 画完矩形后立即退出框选模式，并查询范围内点位
-    const rect = event.obj
-    stopBoxSelect(false) // 保留刚画的矩形
-    const bounds = rect.getBounds()
-    const sw = bounds.getSouthWest()
-    const ne = bounds.getNorthEast()
-    queryBox(sw.getLng(), sw.getLat(), ne.getLng(), ne.getLat(), rect)
-  })
 }
 
 function stopBoxSelect(clearRect = true) {
   boxing.value = false
   if (mouseTool) {
     try {
-      mouseTool.close(true) // true = 清除已画的覆盖物
+      // 画完（clearRect=false）只退出绘制状态并保留矩形；
+      // 主动取消（clearRect=true）则连半成品覆盖物一起清掉，避免残留在地图上。
+      mouseTool.close(clearRect)
     } catch (e) {
       // 忽略关闭异常
     }
-    mouseTool = null
   }
   if (clearRect && boxRect) {
     boxRect.setMap(null)
@@ -1235,6 +1297,10 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
     box.banks = data.banks || []
     box.communities = data.communities || []
     box.count = data.count || 0
+    // 后端对超大框选范围做了 500 条/类的截断，明确告知而不是静默少给
+    if (data.truncated) {
+      box.error = `范围内点位过多，仅返回前 ${box.count} 条，请缩小框选范围`
+    }
     // 高亮框内点位（只显示框内，其它标记淡出）
     highlightBoxed()
   } catch (e) {
