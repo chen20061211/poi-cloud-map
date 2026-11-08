@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MD = ROOT / "docs" / "初赛设计文档精简版.md"
 DOCX_OUT = ROOT / "docs" / "POI云图_初赛设计文档.docx"
 PDF_OUT = ROOT / "docs" / "POI云图_初赛设计文档.pdf"
+# 文档名与页脚，供 make_feasibility.py 复用时覆盖
+DOC_TITLE = "POI 云图 · 初赛设计文档精简版"
+DOC_FOOTER = "POI 云图 · 初赛设计文档精简版（2026-11-08）"
 IMG_FLOW = ROOT / "docs" / "images" / "closed_loop.png"
 IMG_ARCH = ROOT / "docs" / "images" / "architecture.png"
 IMG_ER = ROOT / "docs" / "images" / "er_diagram.png"
@@ -541,7 +544,7 @@ def build_pdf(blocks: list[dict]) -> int:
         canvas.saveState()
         canvas.setFont("MSYH", 7.5)
         canvas.setFillColor(colors.HexColor("#94A3B8"))
-        canvas.drawString(MARGIN, 0.75 * cm, "POI 云图 · 初赛设计文档精简版（2026-11-08）")
+        canvas.drawString(MARGIN, 0.75 * cm, DOC_FOOTER)
         canvas.drawRightString(PW - MARGIN, 0.75 * cm, str(counter["n"]))
         canvas.restoreState()
 
@@ -549,7 +552,7 @@ def build_pdf(blocks: list[dict]) -> int:
         str(PDF_OUT), pagesize=A4,
         leftMargin=MARGIN, rightMargin=MARGIN,
         topMargin=MARGIN, bottomMargin=1.25 * cm,
-        title="POI 云图 · 初赛设计文档精简版", author="POI 云图参赛队",
+        title=DOC_TITLE, author="POI 云图参赛队",
     )
     doc.build(story, onFirstPage=on_page, onLaterPages=on_page)
     return counter["n"]
