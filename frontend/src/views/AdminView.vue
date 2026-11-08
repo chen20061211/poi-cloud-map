@@ -6,6 +6,25 @@
       <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
     </div>
 
+    <!-- 管理令牌：仅本次会话（sessionStorage），公网启用 ADMIN_TOKEN 后填写 -->
+    <div class="panel">
+      <h4>管理令牌（仅本次会话）</h4>
+      <div class="token-controls">
+        <input
+          v-model="adminTokenInput"
+          type="password"
+          class="inp"
+          autocomplete="off"
+          placeholder="输入 ADMIN_TOKEN"
+          aria-label="管理令牌"
+          @keyup.enter="saveAdminToken"
+        />
+        <button class="btn btn-primary" :disabled="!adminTokenInput.trim()" title="保存到本次会话" @click="saveAdminToken">保存</button>
+      </div>
+      <p class="hint">公网部署启用 ADMIN_TOKEN 后，在此填写令牌，抓取 / 审核等写操作才会附带 X-Admin-Token 请求头。令牌只保存在本次会话（sessionStorage），不写入 localStorage，关闭标签页即失效。</p>
+      <p v-if="tokenSaved" class="hint ok">已保存，当前会话生效。</p>
+    </div>
+
     <!-- 抓取控制 -->
     <div class="panel">
       <h4>数据抓取</h4>
@@ -37,6 +56,8 @@
           <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
           <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
           <span class="t-time">{{ fmtTime(t.created_at) }}</span>
+          <!-- 失败原因可观测：小字展示，完整内容放 title -->
+          <span v-if="t.status === 'failed' && t.error" class="t-error" :title="t.error">{{ t.error }}</span>
         </div>
       </div>
       <!-- 任务列表：加载 / 错误 / 空 -->
@@ -90,9 +111,19 @@
       <div class="correction-list" role="list" aria-label="纠错审核队列">
         <div v-for="c in corrections" :key="c.id" class="correction-item" role="listitem">
           <div class="corr-main">
-            <span class="corr-name">{{ c.poi_name || '（新POI）' }}</span>
-            <span class="corr-field">{{ targetText(c.target_type) }}</span>
-            <span class="corr-new">→ {{ c.new_value }}</span>
+            <!-- 新增 POI：直接写「新增申请：名称」；已有纠错：字段名 + 旧值 → 新值 -->
+            <template v-if="isNewPoi(c.target_type)">
+              <span class="corr-name">新增申请：{{ c.poi_name || c.new_value || '（新POI）' }}</span>
+              <span class="corr-field">{{ targetText(c.target_type) }}</span>
+            </template>
+            <template v-else>
+              <span class="corr-name">{{ c.poi_name || '（新POI）' }}</span>
+              <span class="corr-field">{{ targetText(c.target_type) }}</span>
+              <span class="corr-field">{{ fieldText(c.field) }}</span>
+              <span class="corr-old">{{ c.old_value || '（空）' }}</span>
+              <span class="corr-arrow">→</span>
+              <span class="corr-new">{{ c.new_value }}</span>
+            </template>
           </div>
           <p class="corr-note" v-if="c.note">{{ c.note }}</p>
 
@@ -134,6 +165,10 @@
         </div>
       </div>
       <p v-if="verLoading" class="state-line" role="status">正在加载版本记录…</p>
+      <div v-else-if="verError" class="state-line err" role="alert">
+        <span>{{ verError }}</span>
+        <button class="btn btn-ghost" title="重新加载版本记录" @click="loadVersions">重试</button>
+      </div>
       <p v-else-if="!versions.length" class="state-line empty">暂无版本记录</p>
     </div>
   </div>
@@ -141,12 +176,13 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection, submitCorrection, fetchDataVersions } from '../api/poi.js'
+import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection, submitCorrection, fetchDataVersions, setAdminToken, getAdminToken } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
 const crawling = ref(false)
 const polling = ref(false)
 const crawlProgress = ref('')
+const activeTaskId = ref(null) // 本次手动触发的任务 id，来自 /poi/crawl 响应
 const tasks = ref([])
 const tasksLoading = ref(false)
 const tasksError = ref('')
@@ -165,11 +201,18 @@ const newSubmitting = ref(false)
 // 数据版本记录
 const versions = ref([])
 const verLoading = ref(false)
+const verError = ref('')
+
+// 管理令牌（仅本次会话）：sessionStorage，不写入 localStorage 的新键
+const adminTokenInput = ref(getAdminToken() || '')
+const tokenSaved = ref(!!getAdminToken())
 
 const POLL_INTERVAL = 3000 // 轮询间隔 3s
 const POLL_MAX = 8 // 最多轮询 8 次
 let pollTimer = null
 let pollCount = 0
+let pollGeneration = 0 // 每轮轮询的自增代号，卸载 / 重启时让旧回调失效
+let destroyed = false // 组件是否已卸载
 let toastTimer = null
 
 onMounted(() => {
@@ -179,8 +222,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  // 组件卸载时清理定时器，避免内存泄漏
+  // 标记销毁并递增代号：避免卸载后定时器 / 在途 await 把轮询「复活」
+  destroyed = true
+  pollGeneration++
   stopPolling()
+  // 组件卸载时清理定时器，避免内存泄漏
   if (toastTimer) clearTimeout(toastTimer)
 })
 
@@ -207,7 +253,8 @@ async function loadCorrections() {
   corrLoading.value = true
   corrError.value = ''
   try {
-    const res = await fetchCorrections()
+    // 只取待审项，避免旧已审记录挤掉待审项（审核队列里非待审无需显示）
+    const res = await fetchCorrections('pending')
     corrections.value = res.items || []
   } catch (e) {
     corrError.value = '审核队列加载失败：' + (e?.message || '网络异常，请稍后重试')
@@ -221,7 +268,9 @@ async function doCrawl() {
   crawling.value = true
   crawlProgress.value = ''
   try {
-    await triggerCrawl({ category: crawlCategory.value })
+    const res = await triggerCrawl({ category: crawlCategory.value })
+    // 后端返回 { task_id, status }：记住本次任务，轮询按 id 精确查找，不取列表第一项
+    activeTaskId.value = res?.task_id ?? res?.id ?? null
     showToast('success', '抓取任务已启动，正在跟踪进度')
     await loadTasks() // 立即拉一次，拿到最新任务
     startPolling() // 启动轻量轮询跟踪进度
@@ -232,9 +281,10 @@ async function doCrawl() {
   }
 }
 
-// 启动轮询：每 3s 拉一次任务列表，最多 8 次或最新任务不再 running
+// 启动轮询：每 3s 拉一次任务列表，最多 8 次或本次任务不再 running
 function startPolling() {
   stopPolling()
+  pollGeneration++ // 新的一轮：让上一轮在途回调立即失效
   polling.value = true
   pollCount = 0
   crawlProgress.value = '抓取进行中，正在同步任务状态…'
@@ -248,13 +298,21 @@ function stopPolling() {
   }
 }
 
+// 卸载 / 重启轮询后，旧代号或已销毁的回调一律不再继续
+function pollStale(gen) {
+  return destroyed || gen !== pollGeneration
+}
+
 async function pollOnce() {
+  const gen = pollGeneration
+  if (pollStale(gen)) return // await 前校验
   try {
     const res = await listCrawlTasks()
+    if (pollStale(gen)) return // await 后校验
     tasks.value = res.items || []
-    // 任务列表按时间倒序，取最新一条判断状态
-    const latest = tasks.value[0]
-    const status = latest?.status
+    // 按本次触发的任务 id 精确查找，不取列表第一项（列表里还有历史任务）
+    const active = tasks.value.find((t) => t.id === activeTaskId.value)
+    const status = active?.status
     if (status && status !== 'running' && status !== 'pending') {
       finishPolling(status)
       return
@@ -265,8 +323,10 @@ async function pollOnce() {
       finishPolling('running', true)
       return
     }
+    if (pollStale(gen)) return // 再次 setTimeout 前校验
     pollTimer = setTimeout(pollOnce, POLL_INTERVAL)
   } catch (e) {
+    if (pollStale(gen)) return
     finishPolling('', false, '任务状态同步失败：' + (e?.message || '网络异常，请稍后重试'))
   }
 }
@@ -283,10 +343,13 @@ function finishPolling(status, timeout = false, errMsg = '') {
 
 async function loadVersions() {
   verLoading.value = true
+  verError.value = ''
   try {
     const res = await fetchDataVersions(20)
     versions.value = res.items || []
   } catch (e) {
+    // 失败与「暂无版本记录」区分开，不要把失败伪装成空数据
+    verError.value = '版本记录加载失败：' + (e?.message || '网络异常，请稍后重试')
     versions.value = []
   } finally {
     verLoading.value = false
@@ -325,7 +388,8 @@ async function review(id, approve) {
     await loadCorrections()
     await loadVersions() // 审核会写 data_versions，同步刷新留痕
   } catch (e) {
-    showToast('error', '审核操作失败：' + (e?.message || '请稍后重试'))
+    // 后端 401 / 校验失败会在 detail 里给出可读原因，优先展示
+    showToast('error', '审核操作失败：' + (e?.response?.data?.detail || e?.message || '请稍后重试'))
   } finally {
     reviewingId.value = null
   }
@@ -338,6 +402,28 @@ function statusText(s) {
 // 审核队列里区分「纠错已有 POI」与「申请新增 POI」两类来源
 function targetText(t) {
   return { bank: '纠错', community: '纠错', new_bank: '新增银行', new_community: '新增小区' }[t] || t
+}
+
+// 是否为「申请新增 POI」类（而非对已有 POI 的纠错）
+function isNewPoi(t) {
+  return t === 'new_bank' || t === 'new_community'
+}
+
+// 纠错字段中文名，便于审核队列展示「字段名 + 旧值 → 新值」
+function fieldText(f) {
+  return {
+    name: '名称', address: '地址', phone: '电话',
+    business_hours: '营业时间', avg_price: '均价',
+    built_year: '建成年代', property_fee: '物业费',
+  }[f] || f || '字段'
+}
+
+// 管理令牌保存到 sessionStorage（仅本次会话），不写 localStorage 的新键
+function saveAdminToken() {
+  const t = adminTokenInput.value.trim()
+  setAdminToken(t)
+  tokenSaved.value = !!t
+  showToast(t ? 'success' : 'info', t ? '管理令牌已保存到本次会话' : '已清除管理令牌')
 }
 
 function sourceText(s) {
@@ -390,6 +476,8 @@ function fmtTime(iso) {
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls .inp { flex: 1; min-width: 220px; }
+.token-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.token-controls .inp { flex: 1; min-width: 220px; }
 .inp.full { width: 100%; margin-top: 10px; box-sizing: border-box; }
 .inp {
   padding: 8px 12px;
@@ -406,6 +494,7 @@ function fmtTime(iso) {
   box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.12);
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
+.hint.ok { color: var(--success); }
 
 /* 抓取进度 */
 .progress-bar {
@@ -445,6 +534,7 @@ function fmtTime(iso) {
 .t-status.pending { background: var(--accent-50); color: var(--warning); }
 .t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.t-error { flex-basis: 100%; font-size: 11.5px; color: var(--danger); word-break: break-word; }
 
 /* 下拉选择框 */
 .inp.sel { min-width: 120px; cursor: pointer; }
@@ -483,6 +573,8 @@ function fmtTime(iso) {
 .corr-name { font-weight: 600; word-break: break-word; min-width: 0; }
 .corr-field { color: var(--t3); font-size: 12px; }
 .corr-new { color: var(--brand); word-break: break-word; }
+.corr-old { color: var(--t3); font-size: 12px; word-break: break-word; }
+.corr-arrow { color: var(--t3); font-size: 12px; }
 .corr-note { font-size: 12px; color: var(--t3); margin-top: 6px; word-break: break-word; }
 
 /* AI 审核建议：浅色提示块 */

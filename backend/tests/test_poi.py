@@ -888,3 +888,291 @@ class TestResultCaps:
 
         assert poi_service.NEARBY_RESULT_LIMIT == 200
         assert poi_service.MAP_HARD_LIMIT == 5000
+
+
+# ============ 2026-11-08 安全加固 / 有界缓存 / 单事务审核 ============
+def test_redact_text_removes_config_key_and_secret_params(monkeypatch):
+    """redact_text 移除配置 Key 字面值、敏感查询参数值，整段高德 URL 打码。"""
+    from app.core.config import settings
+    from app.core.redaction import redact_text
+
+    monkeypatch.setattr(settings, "AMAP_KEY", "LIVE_AMAP_KEY_9988")
+    text = (
+        "请求 https://restapi.amap.com/v3/place/text?key=SECRET&city=x 失败；"
+        "token=abc123 api_key=xyz apikey=q secret=ss 配置 LIVE_AMAP_KEY_9988；"
+        "独立参数 key=SECRET 也要脱敏"
+    )
+    out = redact_text(text)
+    assert "LIVE_AMAP_KEY_9988" not in out
+    assert "SECRET" not in out
+    assert "restapi.amap.com" not in out
+    assert "abc123" not in out
+    assert "xyz" not in out
+    assert "[AMAP_URL_REDACTED]" in out
+    assert "key=[REDACTED]" in out
+
+
+def test_redact_value_recurses_dict_list_tuple(monkeypatch):
+    """redact_value 递归脱敏 dict / list / tuple，非字符串原样保留。"""
+    from app.core.config import settings
+    from app.core.redaction import redact_value
+
+    monkeypatch.setattr(settings, "AMAP_KEY", "CFGKEY777")
+    data = {
+        "err": "https://restapi.amap.com/v3/place/text?key=SECRET",
+        "items": ["token=abc", ("key=xyz", 3, None)],
+    }
+    out = redact_value(data)
+    assert "SECRET" not in str(out)
+    assert "abc" not in str(out)
+    assert "xyz" not in str(out)
+    assert "restapi.amap.com" not in str(out)
+    assert out["items"][1][1] == 3
+    assert out["items"][1][2] is None
+    assert isinstance(out["items"][1], tuple)
+
+
+def test_crawl_keyword_redacts_httpstatus_error(monkeypatch, caplog):
+    """httpx 503（URL 带 key=SECRET）：err / 日志 / 任务错误都不含敏感串。"""
+    import logging
+    import httpx
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AMAP_KEY", "LIVE_KEY_FOR_TEST")
+
+    async def fake_search(client, keyword, city, page, poi_types=None):
+        request = httpx.Request(
+            "GET", "https://restapi.amap.com/v3/place/text?key=SECRET&city=x"
+        )
+        response = httpx.Response(503, request=request)
+        raise httpx.HTTPStatusError("boom", request=request, response=response)
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(crawler_mod, "_search_poi", fake_search)
+    monkeypatch.setattr(crawler_mod.asyncio, "sleep", no_sleep)
+
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = None
+
+    with caplog.at_level(logging.WARNING):
+        total, new, err = asyncio.run(
+            crawler_mod._crawl_keyword(db, "银行", "深圳", "bank")
+        )
+
+    # err（即写入 crawl_tasks.error / DataVersion.detail.errors 的来源）+ 日志
+    combined = err + " " + caplog.text
+    assert "SECRET" not in combined
+    assert "restapi.amap.com" not in combined
+    assert "LIVE_KEY_FOR_TEST" not in combined
+    assert "高德 HTTP 503" in err
+
+    # _safe_error 对 HTTPStatusError 只保留状态码，彻底丢弃含 key= 的原始 URL
+    req = httpx.Request("GET", "https://restapi.amap.com/v3/place/text?key=SECRET")
+    resp = httpx.Response(503, request=req)
+    safe = crawler_mod._safe_error(
+        httpx.HTTPStatusError("boom", request=req, response=resp)
+    )
+    assert safe == "高德 HTTP 503"
+    assert "SECRET" not in safe and "restapi.amap.com" not in safe
+
+
+def test_run_crawl_outer_error_is_redacted_via_safe_error():
+    """外层异常日志 / 任务 error / DataVersion.detail.error 统一走 _safe_error。"""
+    import inspect
+
+    src = inspect.getsource(crawler_mod.run_crawl)
+    assert "_safe_error(e)" in src
+    assert "str(e)" not in src            # 不再把原始异常落库/记录
+    assert "logger.exception" not in src  # traceback 会连带泄露 URL
+    assert 'detail={"error": safe' in src
+
+
+def test_approved_bank_fields_aggregates_and_is_safe(monkeypatch):
+    """_approved_bank_fields 聚合 (id, field)，查询异常时安全返回空 dict。"""
+    from app.services import crawler as crawler_module
+
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = [
+        (5, "phone"), (5, "name"), (7, "address"), (None, "phone"), (8, None),
+    ]
+    assert crawler_module._approved_bank_fields(db) == {
+        5: {"phone", "name"}, 7: {"address"},
+    }
+    # MagicMock 不可迭代 / 查询异常时退化为不保护
+    assert crawler_module._approved_bank_fields(MagicMock()) == {}
+    boom = MagicMock()
+    boom.query.side_effect = RuntimeError("db down")
+    assert crawler_module._approved_bank_fields(boom) == {}
+
+
+def test_upsert_bank_protects_approved_phone_but_updates_name():
+    """审核过 phone 的银行重抓时 phone 不变，未审核的 name 仍可增量更新。"""
+    from app.models.poi import Bank
+    from app.services import crawler as crawler_module
+
+    item = {
+        "poi_id": "B5", "name": "新名称", "phone": "抓取电话",
+        "address": "新地址", "source": "amap", "lng": 113.9, "lat": 22.5,
+        "bank_type": "", "service_type": "", "business_hours": "", "tags": [],
+    }
+
+    existing = Bank(id=5, poi_id="B5", name="旧名称", phone="人工核实电话",
+                    lng=113.9, lat=22.5)
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = existing
+    assert crawler_module._upsert_bank(db, item, protected_fields={5: {"phone"}}) is False
+    assert existing.phone == "人工核实电话"
+    assert existing.name == "新名称"
+
+    # 默认 protected_fields=None 保持旧行为：phone 可被抓取值更新
+    default_bank = Bank(id=6, poi_id="B6", name="旧名", phone="旧电话",
+                        lng=113.9, lat=22.5)
+    db.query.return_value.filter.return_value.first.return_value = default_bank
+    assert crawler_module._upsert_bank(db, item) is False
+    assert default_bank.phone == "抓取电话"
+
+
+def test_map_etag_content_changes_and_is_stable():
+    """_map_etag(payload=...) 内容变化则 ETag 不同、相同内容稳定。"""
+    from app.api.poi_routes import _map_etag
+
+    base = dict(version_id=0, city="深圳", district=None, layer_list=["bank"],
+                min_lng=None, min_lat=None, max_lng=None, max_lat=None,
+                limit=None, per_district=None)
+    e1 = _map_etag(**base, payload={"banks": [{"id": 1}]})
+    e2 = _map_etag(**base, payload={"banks": [{"id": 2}]})
+    e3 = _map_etag(**base, payload={"banks": [{"id": 1}]})
+    assert e1 != e2
+    assert e1 == e3
+
+
+def test_get_map_points_no_longer_calls_latest_version_id():
+    """get_map_points 源码不再调用 get_latest_version_id，ETag 由内容生成。"""
+    import inspect
+    from app.api import poi_routes
+
+    src = inspect.getsource(poi_routes.get_map_points)
+    assert "get_latest_version_id" not in src
+    assert "payload=result" in src
+    assert "version_id=0" in src
+    assert "响应内容 + 查询维度 ETag" in src
+    assert "private, no-cache" in src
+    assert "Vary" in src
+
+
+def test_map_cache_bounded_lru_evicts_oldest():
+    """连续写 70 个 key 后最多保留 64 个，最新 key 仍在、最旧被淘汰。"""
+    from app.services import map_cache
+
+    map_cache.invalidate_map_cache()
+    for i in range(70):
+        map_cache.set_map_cache("k%d" % i, {"i": i})
+    assert len(map_cache._cache) <= 64
+    assert map_cache.get_map_cache("k69") == {"i": 69}
+    assert map_cache.get_map_cache("k0") is None
+    map_cache.invalidate_map_cache()
+
+
+def test_review_success_commits_exactly_once():
+    """审核成功：主表回写 + approved + 版本留痕合并为一次 commit、一个 DataVersion。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from app.services import feedback_service as fb
+
+    c = SimpleNamespace(
+        id=1, status="pending", target_type="bank", target_id=999,
+        field="name", poi_name="某网点", new_value="", ai_suggestion="",
+        reviewer="", reviewed_at=None,
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = c
+    with patch.object(fb, "_apply_correction", return_value=True), \
+         patch("app.services.map_cache.invalidate_map_cache"):
+        result = fb.review_correction(db, 1, True)
+    assert result["status"] == "approved"
+    assert db.commit.call_count == 1
+    added = [call.args[0] for call in db.add.call_args_list]
+    assert len(added) == 1
+    assert added[0].status == "done"
+
+
+def test_review_commit_failure_keeps_pending_and_writes_failed_version():
+    """成功事务 commit 失败：保持 pending、写 failed 版本、不清缓存/不触发抓取。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from app.services import feedback_service as fb
+    from app.services import map_cache
+    from app.services import crawler as crawler_module
+
+    c = SimpleNamespace(
+        id=1, status="pending", target_type="new_bank", target_id=None,
+        field="", poi_name="新增网点", new_value="科技园银行", ai_suggestion="",
+        reviewer="", reviewed_at=None,
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = c
+    # 第一次（合并事务）提交失败，第二次（failed 版本留痕）提交成功
+    db.commit.side_effect = [RuntimeError("db commit failed"), None]
+
+    with patch.object(fb, "_apply_correction", return_value=True), \
+         patch.object(map_cache, "invalidate_map_cache") as inv, \
+         patch.object(crawler_module, "run_crawl") as run_crawl:
+        result = fb.review_correction(db, 1, True)
+
+    assert result["error"] == "apply failed"
+    assert result["status"] == "pending"
+    assert c.status == "pending"
+    added = [call.args[0] for call in db.add.call_args_list]
+    assert any(getattr(v, "status", None) == "failed" for v in added)
+    inv.assert_not_called()
+    run_crawl.assert_not_called()
+
+
+def test_run_crawl_raises_crawlbusy_when_slots_full(monkeypatch):
+    """抓取槽位满时非阻塞快速失败抛 CrawlBusy，不碰真实网络 / 数据库。"""
+    import threading
+    import pytest
+    from app.services import crawler as crawler_module
+
+    busy = threading.BoundedSemaphore(1)
+    assert busy.acquire(blocking=False)  # 占满唯一槽位
+    monkeypatch.setattr(crawler_module, "_crawl_slots", busy)
+    with pytest.raises(crawler_module.CrawlBusy):
+        crawler_module.run_crawl("bank", keyword="银行")
+
+
+def test_require_admin_three_states_and_health_auth(monkeypatch):
+    """未配置令牌且关闭匿名审核时 fail-closed；health 具备 token/demo/locked 三态。"""
+    import pytest
+    from fastapi import HTTPException
+    from app.api import poi_routes as routes
+    from app.core.config import settings
+
+    # locked：未配置令牌 + 关闭匿名 => 拒绝（401/503）并说明未配置令牌
+    monkeypatch.setattr(settings, "ADMIN_TOKEN", "")
+    monkeypatch.setattr(settings, "ALLOW_ANONYMOUS_ADMIN", False)
+    with pytest.raises(HTTPException) as ei:
+        routes.require_admin(None)
+    assert ei.value.status_code in (401, 503)
+    assert "未配置" in str(ei.value.detail) or "令牌" in str(ei.value.detail)
+
+    # demo（默认）：未配置令牌但允许匿名 => 放行，保留离线演示
+    monkeypatch.setattr(settings, "ALLOW_ANONYMOUS_ADMIN", True)
+    assert routes.require_admin(None) is None
+
+    # token：配置令牌后必须匹配，否则 401
+    monkeypatch.setattr(settings, "ADMIN_TOKEN", "s3cr3t")
+    assert routes.require_admin("s3cr3t") is None
+    with pytest.raises(HTTPException) as ei2:
+        routes.require_admin("wrong")
+    assert ei2.value.status_code == 401
+
+    # health 三态：读源码断言，避免 import main 触发建表/连库
+    main_path = os.path.join(os.path.dirname(__file__), "..", "app", "main.py")
+    with open(main_path, encoding="utf-8") as f:
+        src = f.read()
+    assert 'auth_state = "token"' in src
+    assert 'auth_state = "demo"' in src
+    assert 'auth_state = "locked"' in src

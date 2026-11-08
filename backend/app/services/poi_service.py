@@ -16,6 +16,7 @@ from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
+from app.core.redaction import redact_value
 from app.models.poi import Bank, Community, DataVersion, QueryLog
 
 logger = logging.getLogger(__name__)
@@ -630,7 +631,8 @@ def list_data_versions(db: Session, limit: int = 20) -> list[dict]:
             "keyword": v.keyword or "",
             "record_count": v.record_count or 0,
             "status": v.status or "",
-            "detail": v.detail or {},
+            # 版本留痕里可能残留 historical 泄露的 Key，递归脱敏后再返回
+            "detail": redact_value(v.detail or {}),
             "created_at": iso_utc(v.created_at),
         }
         for v in rows

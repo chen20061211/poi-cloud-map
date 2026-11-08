@@ -35,8 +35,8 @@
             title="数据源状态"
             @click="statusOpen = !statusOpen"
           >
-            <span class="sys-dot" :class="{ off: !healthy }"></span>
-            {{ healthy ? '运行正常' : '服务异常' }}
+            <span class="sys-dot" :class="{ off: healthy === false }"></span>
+            {{ statusText }}
           </button>
           <div v-if="statusOpen" class="status-pop">
             <p class="pop-title">数据源状态</p>
@@ -85,7 +85,8 @@ const StatsView = defineAsyncComponent(() => import('./views/StatsView.vue'))
 const AdminView = defineAsyncComponent(() => import('./views/AdminView.vue'))
 
 const active = ref('map')
-const healthy = ref(true)
+// null = 探活尚未返回（显示「检查中…」），true = 正常，false = 异常
+const healthy = ref(null)
 const version = ref('1.0.0')
 const aiMode = ref('rules')
 const statusOpen = ref(false)
@@ -110,6 +111,11 @@ const dataSources = computed(() => [
 ])
 
 const current = computed(() => views.find((v) => v.key === active.value))
+
+const statusText = computed(() => {
+  if (healthy.value === null) return '检查中…'
+  return healthy.value ? '运行正常' : '服务异常'
+})
 
 const today = new Date().toLocaleDateString('zh-CN', {
   year: 'numeric',
@@ -466,5 +472,10 @@ onMounted(async () => {
     width: auto;
     border-radius: 14px 14px 0 0;
   }
+}
+
+/* 短高度（如手机横屏）允许外壳滚动，配合 MapView 避免地图与抽屉被裁切 */
+@media (max-height: 480px) {
+  .app { overflow: auto; }
 }
 </style>

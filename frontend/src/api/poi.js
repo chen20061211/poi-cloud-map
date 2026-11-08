@@ -5,15 +5,64 @@ const http = axios.create({
   timeout: 20000,
 })
 
-// 可选管理端令牌：演示环境未配置 ADMIN_TOKEN 时后端放行、不发该头；
-// 配置后管理员在浏览器控制台执行 localStorage.setItem('adminToken', '...') 即可
-// 让「抓取 / 房产预估 / 纠错审核」等写接口继续可用，无需改动前端页面。
-http.interceptors.request.use((config) => {
+// ============ 管理端令牌（仅本次会话） ============
+// 令牌只存 sessionStorage 的 poiAdminToken：关掉标签页即失效，避免长期明文留存。
+// 兼容旧的 localStorage.adminToken：读到后迁移到 sessionStorage 并清除旧键。
+const TOKEN_KEY = 'poiAdminToken'
+const LEGACY_TOKEN_KEY = 'adminToken'
+
+function readToken() {
   try {
-    const token = localStorage.getItem('adminToken')
-    if (token) config.headers['X-Admin-Token'] = token
+    const current = sessionStorage.getItem(TOKEN_KEY)
+    if (current) return current
+    const legacy = localStorage.getItem(LEGACY_TOKEN_KEY)
+    if (legacy) {
+      sessionStorage.setItem(TOKEN_KEY, legacy)
+      localStorage.removeItem(LEGACY_TOKEN_KEY)
+      return legacy
+    }
   } catch (e) {
-    // 隐私模式 / 非浏览器环境下 localStorage 不可用，忽略即可
+    // 隐私模式 / 非浏览器环境下 storage 不可用，忽略即可
+  }
+  return ''
+}
+
+export function getAdminToken() {
+  return readToken()
+}
+
+export function setAdminToken(token) {
+  try {
+    const t = token == null ? '' : String(token)
+    if (t) sessionStorage.setItem(TOKEN_KEY, t)
+    else sessionStorage.removeItem(TOKEN_KEY)
+    // 设置新令牌时顺手清掉旧键，避免 localStorage 里残留明文
+    localStorage.removeItem(LEGACY_TOKEN_KEY)
+  } catch (e) {
+    // 忽略 storage 不可用
+  }
+}
+
+export function clearAdminToken() {
+  try {
+    sessionStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(LEGACY_TOKEN_KEY)
+  } catch (e) {
+    // 忽略 storage 不可用
+  }
+}
+
+// 写方法（post/put/patch/delete）才附带 X-Admin-Token；GET 不强行附加。
+// 配置 ADMIN_TOKEN 后写接口需匹配令牌；公网用 ALLOW_ANONYMOUS_ADMIN=false
+// 可在未配置令牌时直接禁用匿名写操作，避免默认放行。
+http.interceptors.request.use((config) => {
+  const method = (config.method || 'get').toLowerCase()
+  if (['post', 'put', 'patch', 'delete'].includes(method)) {
+    const token = readToken()
+    if (token) {
+      config.headers = config.headers || {}
+      config.headers['X-Admin-Token'] = token
+    }
   }
   return config
 })

@@ -14,7 +14,7 @@
 # 说明：docker compose 的 ${AMAP_KEY} 读【根目录 .env】，不是 backend/.env
 #       Vite 在 build 时读【frontend/.env】，两者都必须存在且非空
 # ============================================================
-set -e
+set -euo pipefail
 
 cd "$(dirname "$0")"
 
@@ -60,26 +60,26 @@ fi
 [ -f frontend/.env ]   || cp frontend/.env.example frontend/.env
 
 # 若通过环境变量传入 Key，则写回各配置文件
-if [ -n "$AMAP_KEY" ]; then
+if [ -n "${AMAP_KEY:-}" ]; then
   set_kv .env         AMAP_KEY "$AMAP_KEY"
   set_kv backend/.env AMAP_KEY "$AMAP_KEY"
   echo "✅ 已写入后端高德 Key（根目录 .env + backend/.env）"
 fi
-if [ -n "$VITE_AMAP_KEY" ]; then
+if [ -n "${VITE_AMAP_KEY:-}" ]; then
   set_kv frontend/.env VITE_AMAP_KEY "$VITE_AMAP_KEY"
   echo "✅ 已写入前端地图 Key"
 fi
-if [ -n "$VITE_AMAP_SECURITY_CODE" ]; then
+if [ -n "${VITE_AMAP_SECURITY_CODE:-}" ]; then
   set_kv frontend/.env VITE_AMAP_SECURITY_CODE "$VITE_AMAP_SECURITY_CODE"
   echo "✅ 已写入前端安全密钥"
 fi
-if [ -n "$AMAP_CITY" ]; then
+if [ -n "${AMAP_CITY:-}" ]; then
   set_kv .env         AMAP_CITY "$AMAP_CITY"
   set_kv backend/.env AMAP_CITY "$AMAP_CITY"
 fi
 
-# 可选增强：审核令牌 / CORS / AI 服务 / 端口，仅在显式传入时写入根目录 .env
-for K in ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT \
+# 可选增强：匿名开关 / 审核令牌 / CORS / AI 服务 / 端口，仅在显式传入时写入根目录 .env
+for K in ALLOW_ANONYMOUS_ADMIN ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT \
          POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB HTTP_PORT; do
   eval "V=\${$K:-}"
   if [ -n "$V" ]; then
@@ -89,9 +89,9 @@ for K in ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT
 done
 
 # ---- 4. 校验实际生效的配置（读真正会被使用的文件）----
-ROOT_KEY=$(grep -E '^AMAP_KEY=' .env | head -1 | cut -d'=' -f2-)
-FE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | head -1 | cut -d'=' -f2-)
-FE_SCODE=$(grep -E '^VITE_AMAP_SECURITY_CODE=' frontend/.env | head -1 | cut -d'=' -f2-)
+ROOT_KEY=$(grep -E '^AMAP_KEY=' .env | head -1 | cut -d'=' -f2- || true)
+FE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | head -1 | cut -d'=' -f2- || true)
+FE_SCODE=$(grep -E '^VITE_AMAP_SECURITY_CODE=' frontend/.env | head -1 | cut -d'=' -f2- || true)
 
 WARN=0
 if [ -z "$ROOT_KEY" ]; then
@@ -110,18 +110,20 @@ else
 fi
 
 # ---- 5. 可选清理 ----
-if [ "$1" = "--clean" ]; then
+if [ "${1:-}" = "--clean" ]; then
   echo "🧹 清理旧容器与镜像..."
   docker compose down --rmi all --remove-orphans 2>/dev/null || true
 fi
 
-# ---- 6. 构建并启动 ----
+# ---- 6. 构建并启动（等待容器健康）----
 echo "🏗️  构建并启动服务（首次构建需拉取镜像，请耐心等待）..."
-docker compose up -d --build
+if ! docker compose up -d --build --wait --wait-timeout 120; then
+  echo "⚠️  当前 Compose 不支持 --wait，降级为普通启动，由脚本自行等待健康" >&2
+  docker compose up -d --build
+fi
 
 # ---- 7. 验证 ----
 echo "⏳ 等待服务就绪..."
-sleep 6
 echo ""
 echo "=============================================="
 echo " 部署结果"
@@ -129,12 +131,27 @@ echo "=============================================="
 docker compose ps
 
 echo ""
-echo "🏥 健康检查："
-HTTP_PORT=${HTTP_PORT:-$(grep -E '^HTTP_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2)}
-if curl -sf "http://localhost:${HTTP_PORT:-80}/api/health"; then
+echo "🏥 健康检查（/api/health）："
+HTTP_PORT=${HTTP_PORT:-$(grep -E '^HTTP_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2 || true)}
+HTTP_PORT=${HTTP_PORT:-80}
+HEALTH_URL="http://localhost:${HTTP_PORT}/api/health"
+HEALTH_OK=0
+for i in $(seq 1 12); do
+  if curl -sf "$HEALTH_URL" >/dev/null; then
+    HEALTH_OK=1
+    break
+  fi
+  echo "   第 ${i} 次探测未通过，5 秒后重试..."
+  sleep 5
+done
+if [ "$HEALTH_OK" = "1" ]; then
+  echo "✅ 健康检查通过："
+  curl -sf "$HEALTH_URL"
   echo ""
 else
-  echo "⚠️  健康检查暂未通过，容器可能仍在启动；稍后执行：curl -s http://localhost:${HTTP_PORT:-80}/api/health"
+  echo "❌ 健康检查失败：${HEALTH_URL} 未返回成功，部署未完成" >&2
+  echo "   排查：docker compose ps / docker compose logs backend" >&2
+  exit 1
 fi
 
 echo ""

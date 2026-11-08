@@ -135,6 +135,20 @@ for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index,
         # 迁移失败不阻断服务启动，但要留日志便于排查
         logger.warning("启动迁移失败 %s: %s", _migration.__name__, e)
 
+# 启动自愈：① 清洗历史持久化数据里泄露的高德 Key；② 把上次进程遗留的
+# pending/running 抓取任务标 failed 并留一条 failed 版本，提示部分数据可能
+# 已入库。两者都包 try/except，失败只记日志，绝不阻断服务启动。
+try:
+    from app.core.redaction import scrub_stored_secrets
+    scrub_stored_secrets()
+except Exception as e:  # noqa: BLE001
+    logger.warning("启动密钥清洗失败（不阻断启动）: %s", e)
+try:
+    from app.services.crawler import recover_interrupted_crawl_tasks
+    recover_interrupted_crawl_tasks()
+except Exception as e:  # noqa: BLE001
+    logger.warning("启动中断任务恢复失败（不阻断启动）: %s", e)
+
 
 async def _scheduled_crawl_loop():
     """定时自动抓取：按查询热点动态调整抓取优先级（查询驱动的运营闭环）。
@@ -166,6 +180,9 @@ async def _scheduled_crawl_loop():
                 logger.info("定时抓取（常规增量）")
                 crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
                 crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
+        except crawler.CrawlBusy as e:  # noqa: BLE001
+            # 抓取槽位已满只记录并忽略，不能影响定时调度主流程
+            logger.info("定时抓取跳过（已有任务占用抓取槽位）: %s", e)
         except Exception as e:  # noqa: BLE001
             logger.warning("定时抓取异常: %s", e)
 
@@ -233,13 +250,21 @@ def health():
     except Exception as e:  # noqa: BLE001
         db_ok = False
         logger.warning("健康检查：数据库连接失败 %s", e)
+    # 鉴权三态：token=已配置令牌；demo=未配置但允许匿名（离线演示）；
+    # locked=未配置且 fail-closed（写接口被禁用）。
+    if settings.ADMIN_TOKEN:
+        auth_state = "token"
+    elif settings.ALLOW_ANONYMOUS_ADMIN:
+        auth_state = "demo"
+    else:
+        auth_state = "locked"
     payload = {
         "status": "ok" if db_ok else "degraded",
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "db": "ok" if db_ok else "error",
         "ai": "llm" if settings.LLM_API_KEY else "rules",
-        "auth": "token" if settings.ADMIN_TOKEN else "off",
+        "auth": auth_state,
     }
     return JSONResponse(content=payload, status_code=200 if db_ok else 503)
 

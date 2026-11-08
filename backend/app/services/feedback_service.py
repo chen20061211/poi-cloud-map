@@ -9,12 +9,16 @@
 安全约束：纠错字段必须命中 ai_service.EDITABLE_FIELDS 白名单，
 禁止用户通过纠错接口改写主键、poi_id、版本号或 SQLAlchemy 内部属性。
 """
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from app.core.redaction import redact_text
 from app.models.poi import Bank, Community, Correction, DataVersion
 from app.services import ai_service, crawler
+
+logger = logging.getLogger(__name__)
 
 # 允许「新增 POI」类反馈（不由 _apply_correction 回写，而是触发重新抓取）
 FEEDBACK_ONLY_TYPES = ("new_bank", "new_community")
@@ -117,9 +121,9 @@ def review_correction(db: Session, correction_id: int, approve: bool,
     c.status = "approved"
     c.reviewer = reviewer
     c.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    db.commit()
 
-    # 记录版本，形成「反馈 → 变更 → 可追溯」的闭环留痕
+    # 「主表回写 + correction 状态 approved + DataVersion 留痕」合并为同一事务：
+    # 一次 commit 要么全部生效、要么全部回滚，杜绝「标了 approved 却没留痕」。
     # record_count 取真实回写结果：新增 POI 类反馈为 0（实际变更由后续抓取产生）。
     version = DataVersion(
         source="user_correction", category=c.target_type,
@@ -131,7 +135,17 @@ def review_correction(db: Session, correction_id: int, approve: bool,
         },
     )
     db.add(version)
-    db.commit()
+    try:
+        db.commit()
+    except Exception as e:  # noqa: BLE001
+        # 提交失败：主表回写与状态变更都未生效。明确恢复 pending、写一条
+        # failed 版本留痕；绝不失效缓存、绝不触发反馈抓取（数据并没有变更）。
+        db.rollback()
+        c.status = "pending"
+        reason = redact_text(str(e))
+        _record_failed_review(db, c, f"审核事务提交失败：{reason}")
+        return {"error": "apply failed", "status": "pending",
+                "detail": f"审核结果提交失败，记录仍为 pending，可修正后重新审核：{reason}"}
 
     # 审核通过已回写主表：失效地图缓存，让纠错结果立即反映到地图
     from app.services import map_cache
@@ -144,6 +158,9 @@ def review_correction(db: Session, correction_id: int, approve: bool,
                 "bank" if c.target_type == "new_bank" else "community",
                 city=None, keyword=c.new_value, trigger_type="feedback",
             )
+        except crawler.CrawlBusy as e:  # noqa: BLE001
+            # 抓取槽位已满只记录并忽略，不能影响审核结果
+            logger.info("反馈触发抓取跳过（抓取槽位已满）: %s", e)
         except Exception:  # noqa: BLE001
             # 重新抓取失败不影响审核结果，任务表里会留下 failed 记录
             pass

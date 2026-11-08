@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # 审核接口鉴权：为空表示不启用（便于演示与纯净部署）；
     # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
     ADMIN_TOKEN: str = ""
+    # 未配置 ADMIN_TOKEN 时是否放行匿名审核：
+    # True（默认）= 离线演示模式，保留纯净服务器零依赖启动；
+    # False = fail-closed，未配置令牌就拒绝写操作，避免线上裸奔。
+    ALLOW_ANONYMOUS_ADMIN: bool = True
     # 允许的前端来源，逗号分隔；"*" 表示不限制（此时自动关闭 credentials）
     CORS_ORIGINS: str = "*"
 

@@ -131,8 +131,12 @@
             <button class="cluster-item" type="button" @click="openPopup(item.type, item.raw)">{{ item.raw.name }}</button>
           </li>
         </ul>
-        <p v-if="popup.data.more" class="cluster-more">另有 {{ popup.data.more }} 个点位，放大地图可继续查看</p>
-        <button class="mini-btn" type="button" @click="zoomIntoCluster(popup.data)">放大查看该区域</button>
+        <p v-if="popup.data.more" class="cluster-more">另有 {{ popup.data.more }} 个点位，可翻页继续查看</p>
+        <div class="cluster-actions">
+          <button class="mini-btn" type="button" :disabled="!popup.data.hasPrev" @click="openClusterPopupPage(popup.data, -1)">上一页</button>
+          <button class="mini-btn" type="button" :disabled="!popup.data.hasNext" @click="openClusterPopupPage(popup.data, 1)">下一页</button>
+          <button class="mini-btn" type="button" @click="zoomIntoCluster(popup.data)">放大查看该区域</button>
+        </div>
       </template>
       <template v-else-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
@@ -164,7 +168,7 @@
     <!-- 关联查询结果面板 -->
     <div v-if="nearby.visible" class="nearby-panel" role="region" :aria-label="nearby.title">      <div class="nearby-head">
         <strong>{{ nearby.title }}</strong>
-        <button class="close" aria-label="关闭面板" @click="nearby.visible = false">×</button>
+        <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
       </div>
       <div class="nearby-list" role="list" aria-label="周边结果列表">
         <!-- 加载态 -->
@@ -194,20 +198,24 @@
       </div>
       <div class="nearby-list" role="list" aria-label="框选结果列表">
         <p v-if="box.loading" class="empty">正在查询框选范围内的点位…</p>
-        <div v-else-if="box.error" class="nearby-error" role="alert">
-          <p>{{ box.error }}</p>
-          <button class="mini-btn" title="重新框选" @click="toggleBoxSelect">重新框选</button>
-        </div>
-        <p v-else-if="!box.count" class="empty">框选范围内没有点位，换个区域试试</p>
         <template v-else>
-          <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
-            <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
-            <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+          <div v-if="box.error" class="nearby-error" role="alert">
+            <p>{{ box.error }}</p>
+            <button class="mini-btn" title="重新框选" @click="toggleBoxSelect">重新框选</button>
           </div>
-          <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
-            <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
-            <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
-          </div>
+          <!-- 截断提示独立成 warning，不占用 box.error，已返回的部分结果仍可见 -->
+          <p v-if="box.warning" class="box-warning" role="status">{{ box.warning }}</p>
+          <p v-if="!box.error && !box.count" class="empty">框选范围内没有点位，换个区域试试</p>
+          <template v-if="!box.error && box.count">
+            <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
+              <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
+              <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+            </div>
+            <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
+              <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
+              <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
+            </div>
+          </template>
         </template>
       </div>
     </div>
@@ -232,7 +240,7 @@
         role="slider"
         aria-label="缩放级别"
         aria-valuemin="3"
-        aria-valuemax="18"
+        aria-valuemax="20"
         :aria-valuenow="view.zoom"
         :aria-valuetext="`${view.zoom} 级`"
         @pointerdown="onSliderDown"
@@ -249,6 +257,7 @@
 import { onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
+import { createRequestGate } from '../utils/requestGate.js'
 import {
   fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
   fetchPoiSearch,
@@ -260,6 +269,9 @@ const loading = ref(false)
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
+// 地图拖动/缩放的本地渲染定时器与弹窗跟随 rAF：提升到模块级，卸载时统一清理
+let loadTimer = null
+let popupRaf = null
 // 空间聚类渲染：点位一次性全量拉到前端内存，用 supercluster 构建 KD-tree 空间索引，
 // 拖动/缩放时本地毫秒级查询「当前视野 + 缩放级别」该显示的点，彻底消灭
 // 「拖动→请求后端→全量重建 DOM」的卡顿链。每个 Marker 仍是普通 DOM 节点，
@@ -267,7 +279,11 @@ let map = null
 // 蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈（保留用户偏好）。
 let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
 let markerPool = new Map() // key -> Marker：跨视野复用实例，避免每次 moveend 全量 new/destroy
-let pointsRequestSeq = 0 // loadPoints 单调递增序号：丢弃过期响应，防止图层竞态
+// 四类异步请求各自独立的门闩：卸载 / 关闭面板时 invalidate，丢弃在途过期响应
+const pointsGate = createRequestGate() // loadPoints：图层切换 / 刷新竞态
+const searchGate = createRequestGate() // 关键词搜索
+const nearbyGate = createRequestGate() // 周边关联查询
+const boxGate = createRequestGate() // 框选查询
 let pointData = [] // 当前渲染点：{lng, lat, _type, _raw}，供框选高亮/淡化遍历
 let allPoints = [] // 全量点位（含图层过滤后）：{lng, lat, type, raw, price/rank}，供聚类索引重建
 let clusterIndex = null // supercluster 空间索引（bank/community 各自建，见 clusterIndexes）
@@ -283,7 +299,6 @@ let geolocation = null // 高德定位实例，首次点击时创建
 let myMarker = null // 「我的位置」独立标记，避免与业务 POI 混淆
 let myCircle = null // 定位精度圈
 let searchTimer = null
-let searchSeq = 0 // 请求序号：丢弃过期响应，避免快速输入时结果乱序
 
 // 图层默认关闭：首屏不加载任何点位，避免一进页面就渲染大量 Marker 卡顿，
 // 用户按需点开「银行」「小区」按钮才加载对应图层。
@@ -308,6 +323,7 @@ const box = reactive({
   visible: false,
   loading: false,
   error: '',
+  warning: '', // 截断提示独立存放，不占用 error，已返回的部分结果仍可见
   count: 0,
   banks: [],
   communities: [],
@@ -326,8 +342,8 @@ const counts = reactive({ bank: 0, community: 0 })
 // ============ 右侧缩放滑块 ============
 // 可拖动连续滑块：拖动映射到 zoom（ZOOM_MIN~ZOOM_MAX），滚轮/双击缩放时反向同步滑块位置
 const ZOOM_MIN = 3
-const ZOOM_MAX = 18
-const zoomPct = ref(60) // 滑块位置 0~100，初始 60%（对应初始 zoom 12，见 CENTER 的初始 view.zoom）
+const ZOOM_MAX = 20
+const zoomPct = ref(53) // 滑块位置 0~100，初始约 53%（对应初始 zoom 12 / 上限 20）
 const sliderEl = ref(null) // zs-track 元素引用，拖动时计算偏移
 let sliderDragging = false
 
@@ -400,13 +416,20 @@ function refreshOnFocus() {
 }
 
 onBeforeUnmount(() => {
-  pointsRequestSeq++ // 让在途请求的结果不再改动已卸载组件的状态
+  // 四类请求门闩全部失效：卸载后在途响应不再改动已销毁组件的状态
+  pointsGate.invalidate()
+  searchGate.invalidate()
+  nearbyGate.invalidate()
+  boxGate.invalidate()
   document.removeEventListener('visibilitychange', refreshOnFocus)
   document.removeEventListener('click', onDocClick)
   // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
   window.removeEventListener('pointermove', onSliderMove)
   window.removeEventListener('pointerup', onSliderUp)
-  if (searchTimer) clearTimeout(searchTimer)
+  // 清理未触发的定时器 / 动画帧：搜索防抖、本地聚类重渲染、弹窗跟随
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  if (loadTimer) { clearTimeout(loadTimer); loadTimer = null }
+  if (popupRaf) { cancelAnimationFrame(popupRaf); popupRaf = null }
   if (mouseTool) {
     try {
       if (boxDrawHandler) mouseTool.off('draw', boxDrawHandler)
@@ -445,20 +468,24 @@ function onDocClick(e) {
 // 全程只查本地 PostgreSQL，不产生高德调用费用。
 // 输入防抖 300ms，并用自增序号丢弃过期响应，避免快速输入时结果乱序。
 watch(() => search.keyword, (val) => {
-  if (searchTimer) clearTimeout(searchTimer)
+  // 关键词任何变化（含清空、单字母、清空搜索结果）都先让在途搜索响应失效，
+  // 再统一重置加载/结果/错误/展开状态，避免旧结果回填到新关键词的下拉里。
+  searchGate.invalidate()
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  search.loading = false
+  search.results = []
+  search.error = ''
+  search.open = false
   const kw = (val || '').trim()
-  if (!kw) {
-    search.results = []
-    search.error = ''
-    search.open = false
-    return
-  }
+  if (!kw) return
   // 单个字母检索范围过大，等用户多打一位再查
   if (kw.length < 2 && /^[a-z]$/i.test(kw)) return
   searchTimer = setTimeout(() => doSearch(), 300)
 })
 
 async function doSearch() {
+  // 清掉未触发的防抖定时器，避免按 Enter 与 300ms 防抖各发一次请求
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   const kw = search.keyword.trim()
   if (!kw) {
     search.results = []
@@ -466,7 +493,7 @@ async function doSearch() {
     search.open = true
     return
   }
-  const seq = ++searchSeq
+  const seq = searchGate.next()
   search.loading = true
   search.error = ''
   search.results = []
@@ -478,17 +505,17 @@ async function doSearch() {
       params.lat = myPos.value.lat
     }
     const res = await fetchPoiSearch(params)
-    if (seq !== searchSeq) return // 已有更新的请求，丢弃本次结果
+    if (!searchGate.isCurrent(seq)) return // 已有更新请求 / 已被 invalidate，丢弃本次结果
     search.results = res.items || []
     if (!search.results.length) {
       search.error = `本地库暂无匹配「${kw}」的地址或名称，可换小区名、银行名、街道名或拼音首字母试试`
     }
   } catch (e) {
-    if (seq === searchSeq) {
+    if (searchGate.isCurrent(seq)) {
       search.error = '检索失败：' + (e?.message || '网络异常，请稍后重试')
     }
   } finally {
-    if (seq === searchSeq) {
+    if (searchGate.isCurrent(seq)) {
       search.loading = false
       search.open = true
     }
@@ -662,6 +689,7 @@ async function initMap() {
         zoom: 12,
         center: CENTER, // 深圳中心
         viewMode: '2D',
+        zooms: [ZOOM_MIN, ZOOM_MAX], // 允许到 20 级，最高级展开同坐标聚合簇
         // 素色底图，与纸面图志统一
         mapStyle: 'amap://styles/whitesmoke',
       })
@@ -672,7 +700,6 @@ async function initMap() {
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
       // 地图拖动/缩放时，让已打开的弹窗跟随图钉重新定位（rAF 节流，避免拖动高频触发 DOM 抖动）
-      let popupRaf = null
       const schedulePopup = () => {
         if (popupRaf) return
         popupRaf = requestAnimationFrame(() => {
@@ -685,7 +712,6 @@ async function initMap() {
       map.on('mapmove', schedulePopup) // 拖动过程中实时跟随，弹窗不滞后于图钉
       // 视野变化时走本地空间索引聚类渲染：不再请求后端，毫秒级更新当前视野点位
       // （防抖，停止拖动 150ms 后重渲染；地图实时跟随事件 mapmove 不触发重绘避免高频开销）
-      let loadTimer = null
       const scheduleLoad = () => {
         if (loadTimer) clearTimeout(loadTimer)
         loadTimer = setTimeout(() => {
@@ -722,7 +748,7 @@ let allBanks = [] // 全量银行数据（供热力图使用）
 let allCommunities = [] // 全量小区数据（供热力图使用）
 
 async function loadPoints() {
-  const seq = ++pointsRequestSeq
+  const seq = pointsGate.next()
   pageError.value = ''
   mapHint.value = ''
   if (box.visible || boxRect) closeBox()
@@ -741,7 +767,7 @@ async function loadPoints() {
     // 快速切换图层 / 缩放时，先发出的旧请求可能后返回，用旧数据覆盖新图层的
     // 索引与 Marker，正是「点了小区图层却一个点都不出现」的残留根因。
     // 只让最后一次请求修改全局状态。
-    if (seq !== pointsRequestSeq) return
+    if (!pointsGate.isCurrent(seq)) return
 
     // 空态可观测：图层已开启但接口没返回对应数据时给明确提示。
     // 后端缓存键串用曾导致「点了小区什么都没有」，静默空白会被误判成前端故障。
@@ -767,10 +793,10 @@ async function loadPoints() {
       updateHeatmap()
     }
   } catch (e) {
-    if (seq !== pointsRequestSeq) return
+    if (!pointsGate.isCurrent(seq)) return
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
-    if (seq === pointsRequestSeq) loading.value = false
+    if (pointsGate.isCurrent(seq)) loading.value = false
   }
 }
 
@@ -798,7 +824,7 @@ function buildIndexes(data) {
 
   const opts = {
     radius: 60,        // 屏幕像素聚类半径：60px 内的点合并
-    maxZoom: 18,       // 最高缩放级别仍聚类
+    maxZoom: 19,       // 索引最高聚类到 19 级；更高层级在 renderFromIndex 里展开簇
     minPoints: 2,      // 2 个点以上才聚合
     // 用 rank 决定聚合质心偏向「重要」点（大银行 / 高价小区），放大拆分后代表点更有意义
     map: (props) => ({ rank: props.rank }),
@@ -828,7 +854,8 @@ function bankRank(name) {
 // 只创建视野内的 Marker。这是拖动/缩放的唯一渲染路径，无网络请求。
 function renderFromIndex() {
   if (!map) return
-  const zoom = Math.floor(map.getZoom() || 12)
+  const mapZoom = map.getZoom() || 12
+  const zoom = Math.floor(mapZoom)
   const b = map.getBounds()
   if (!b) {
     clearMarkers()
@@ -858,6 +885,24 @@ function renderFromIndex() {
       const [lng, lat] = c.geometry.coordinates
       const isCluster = c.properties.cluster === true
       const props = c.properties
+      if (isCluster && mapZoom > 19) {
+        // 超过 19 级仍返回簇时（同坐标点放大也不会拆分），用 getLeaves 展开成单点，
+        // 确保最高层级里同坐标的点位不再永远是一个聚合簇。
+        let leaves = []
+        try {
+          leaves = idx.getLeaves(props.cluster_id, props.point_count, 0) || []
+        } catch (e) {
+          leaves = []
+        }
+        for (const leaf of leaves) {
+          const [lLng, lLat] = leaf.geometry.coordinates
+          const lp = leaf.properties
+          points.push({ lng: lLng, lat: lLat, _type: kind, _raw: lp.raw, isCluster: false })
+          if (kind === 'bank') bankShown++
+          else communityShown++
+        }
+        continue
+      }
       if (isCluster) {
         const raw = { id: props.cluster_id, name: '', _cluster: true }
         points.push({
@@ -1157,39 +1202,79 @@ function openPopup(type, data) {
   positionPopup()
 }
 
-// 聚合簇信息卡：列出簇内前若干个点位，点名称直达详情。
-// 之前这里直接 setZoomAndCenter，用户点红色图钉只看到「地图变大」，
-// 以为点位点不开；现在放大降级为信息卡里的可选按钮。
-function openClusterPopup(p) {
+const CLUSTER_PAGE_SIZE = 8
+
+// 聚合簇信息卡：每页列出 8 个簇内点位，点名称直达详情；翻页用弹窗里保存的
+// clusterId/clusterType 重新取 leaves，放大降级为信息卡里的可选按钮。
+function openClusterPopup(p, offset = 0) {
   const idx = clusterIndexes[p._type]
+  const clusterId = p.clusterId
+  const clusterType = p._type
+  const total = Number(p.clusterCount) || 0
+  const pageSize = CLUSTER_PAGE_SIZE
   let leaves = []
   try {
-    leaves = idx?.getLeaves(p.clusterId, 8, 0) || []
+    leaves = idx?.getLeaves(clusterId, pageSize, offset) || []
   } catch (e) {
     leaves = []
   }
   const items = leaves
-    .map((l) => ({ type: l.properties?.type || p._type, raw: l.properties?.raw }))
+    .map((l) => ({ type: l.properties?.type || clusterType, raw: l.properties?.raw }))
     .filter((x) => x.raw && x.raw.name)
-  const total = Number(p.clusterCount) || items.length
+  const hasPrev = offset > 0
+  const hasNext = offset + pageSize < total
   openPopup('cluster', {
     lng: p.lng, lat: p.lat,
-    title: `${p._type === 'bank' ? '银行网点' : '小区'} · 该区域 ${p.clusterCountText} 个点位`,
-    subtitle: '点名称看详情，或放大地图拆分',
+    title: `${clusterType === 'bank' ? '银行网点' : '小区'} · 该区域 ${p.clusterCountText} 个点位`,
+    subtitle: '点名称看详情，可翻页，或放大地图拆分',
     items,
-    more: Math.max(0, total - items.length),
+    more: Math.max(0, total - offset - items.length),
+    clusterId,
+    clusterType,
+    total,
+    offset,
+    pageSize,
+    hasPrev,
+    hasNext,
+    countText: p.clusterCountText,
   })
 }
 
-// 信息卡里的「放大查看该区域」：只有用户主动点才缩放
+// 上一页 / 下一页：用弹窗数据里保存的簇信息重建簇描述，再取对应页的 leaves
+function openClusterPopupPage(data, direction) {
+  const offset = Math.max(0, data.offset + direction * data.pageSize)
+  openClusterPopup({
+    lng: data.lng,
+    lat: data.lat,
+    _type: data.clusterType,
+    clusterId: data.clusterId,
+    clusterCount: data.total,
+    clusterCountText: data.countText ?? data.total,
+  }, offset)
+}
+
+// 信息卡里的「放大查看该区域」：用簇的展开级别算目标 zoom，clamp 到 20；
+// 取不到 / 异常时至少放大 1 级，保证点击一定有效果。
 function zoomIntoCluster(data) {
   if (!map) return
-  const nz = Math.min((map.getZoom() || 12) + 2, 18)
+  const idx = clusterIndexes[data.clusterType]
+  const current = map.getZoom() || 12
+  let target = current + 1
+  try {
+    if (idx && data.clusterId != null) {
+      const z = idx.getClusterExpansionZoom(data.clusterId)
+      if (Number.isFinite(z)) target = Math.max(z, current + 1)
+    }
+  } catch (e) {
+    target = current + 1
+  }
+  const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, target))
   map.setZoomAndCenter(nz, [data.lng, data.lat])
   popup.visible = false
 }
 
 async function showNearby(type, data) {
+  const seq = nearbyGate.next()
   nearby.type = type
   nearby.data = data
   nearby.visible = true
@@ -1198,22 +1283,28 @@ async function showNearby(type, data) {
   nearby.error = ''
   nearby.loading = true
   try {
-    if (type === 'bank') {
-      const res = await fetchNearbyCommunities(data.id)
-      nearby.items = res.communities || []
-    } else {
-      const res = await fetchNearbyBanks(data.id)
-      nearby.items = res.banks || []
-    }
+    const res = type === 'bank'
+      ? await fetchNearbyCommunities(data.id)
+      : await fetchNearbyBanks(data.id)
+    if (!nearbyGate.isCurrent(seq)) return
+    nearby.items = type === 'bank' ? (res.communities || []) : (res.banks || [])
   } catch (e) {
+    if (!nearbyGate.isCurrent(seq)) return
     // 不再静默清空，给出可读错误 + 重试入口
     nearby.error = '周边数据加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
-    nearby.loading = false
+    if (nearbyGate.isCurrent(seq)) nearby.loading = false
   }
 }
 
+// 关闭周边面板：隐藏并 invalidate，避免关闭后旧响应回填
+function closeNearby() {
+  nearbyGate.invalidate()
+  nearby.visible = false
+}
+
 function retryNearby() {
+  // 用已保存的查询参数重发，showNearby 内部会取新的序号
   if (nearby.type && nearby.data) showNearby(nearby.type, nearby.data)
 }
 
@@ -1238,7 +1329,7 @@ function toggleBoxSelect() {
     return
   }
   // 关闭其它面板，进入框选模式
-  nearby.visible = false
+  closeNearby()
   popup.visible = false
   if (box.visible || boxRect) closeBox()
   boxing.value = true
@@ -1278,12 +1369,14 @@ function stopBoxSelect(clearRect = true) {
 }
 
 async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
+  const seq = boxGate.next()
   // 保存矩形，供下次框选前清除
   if (boxRect) boxRect.setMap(null)
   boxRect = rect
   box.visible = true
   box.loading = true
   box.error = ''
+  box.warning = ''
   box.banks = []
   box.communities = []
   box.count = 0
@@ -1294,19 +1387,23 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
       max_lng: maxLng, max_lat: maxLat,
       layers: layerStr || undefined,
     })
+    // 两个连续框选只保留最新结果；关闭面板 / 卸载后旧响应不再回填或高亮
+    if (!boxGate.isCurrent(seq)) return
     box.banks = data.banks || []
     box.communities = data.communities || []
     box.count = data.count || 0
-    // 后端对超大框选范围做了 500 条/类的截断，明确告知而不是静默少给
+    // 后端对超大框选范围做了 500 条/类截断：用独立 warning 提示，
+    // 不塞进 box.error，已返回的部分结果仍然可见。
     if (data.truncated) {
-      box.error = `范围内点位过多，仅返回前 ${box.count} 条，请缩小框选范围`
+      box.warning = `范围内点位过多，仅返回前 ${box.count} 条，请缩小框选范围`
     }
     // 高亮框内点位（只显示框内，其它标记淡出）
     highlightBoxed()
   } catch (e) {
+    if (!boxGate.isCurrent(seq)) return
     box.error = '框选查询失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
-    box.loading = false
+    if (boxGate.isCurrent(seq)) box.loading = false
   }
 }
 
@@ -1326,7 +1423,10 @@ function resetHighlight() {
 }
 
 function closeBox() {
+  // 先让在途框选响应失效，防止关闭后旧响应重新调用 highlightBoxed()
+  boxGate.invalidate()
   box.visible = false
+  box.warning = ''
   if (boxRect) {
     boxRect.setMap(null)
     boxRect = null
@@ -1645,6 +1745,9 @@ function closeBox() {
   font-weight: 600;
   font-size: 12px;
 }
+.cluster-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.cluster-actions .mini-btn { margin-top: 0; }
+.mini-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .nearby-panel {
   position: absolute;
   left: 16px;
@@ -1727,6 +1830,14 @@ function closeBox() {
 }
 .nearby-error .mini-btn {
   background: var(--danger);
+}
+.box-warning {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--t2);
+  background: var(--brand-50);
+  border-bottom: 1px solid var(--border);
+  word-break: break-word;
 }
 .empty {
   text-align: center;
@@ -1872,14 +1983,33 @@ function closeBox() {
     top: 164px;
     left: 8px;
   }
+  /* 空 / 错误提示下移，避让可换行的图层按钮条；保留 z-index 让重试 / 关闭按钮可点 */
+  .map-hint,
+  .map-error {
+    top: 250px;
+    z-index: 16;
+  }
   .info-popup,
   .nearby-panel {
     max-width: calc(100vw - 32px);
   }
+  .nearby-panel,
+  .box-panel {
+    top: 300px;
+  }
   .nearby-panel {
     left: 8px;
-    top: 220px;
   }
+}
+
+/* 手机横屏等短高度场景：取消最小高度、缩小缩放控件，避免内容被裁切 */
+@media (max-height: 480px) {
+  .map-view { min-height: 0; }
+  .zoom-slider {
+    transform: scale(0.82);
+    transform-origin: bottom right;
+  }
+  .zs-track { height: 72px; }
 }
 
 /* 热力图图例样式 */

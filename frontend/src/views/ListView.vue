@@ -13,26 +13,26 @@
         <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" @click="switchType('community')">小区</button>
       </div>
       <div class="filters">
-        <input v-model="keyword" class="inp" placeholder="搜索名称 / 地址" aria-label="按名称或地址搜索" @keyup.enter="load" />
-        <select v-model="district" class="inp sel" aria-label="按区县筛选" @change="page = 1; load()">
+        <input v-model="keyword" class="inp" placeholder="搜索名称 / 地址" aria-label="按名称或地址搜索" @keyup.enter="applyFilters" />
+        <select v-model="district" class="inp sel" aria-label="按区县筛选" @change="applyFilters">
           <option value="">全部区县</option>
           <option v-for="d in DISTRICTS" :key="d" :value="d">{{ d }}</option>
         </select>
-        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="load" />
+        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="applyFilters" />
         <template v-else>
-          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" @keyup.enter="load" />
-          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" @keyup.enter="load" />
-          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="load" />
-          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="load" />
+          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" @keyup.enter="applyFilters" />
+          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" @keyup.enter="applyFilters" />
+          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
+          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
         </template>
-        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="page = 1; load()">
+        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
           <option value="">默认排序</option>
           <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
         <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
           {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
         </button>
-        <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="page = 1; load()">{{ loading ? '查询中…' : '查询' }}</button>
+        <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
       </div>
     </div>
 
@@ -104,10 +104,10 @@
           <option value="name">名称</option>
           <option value="address">地址</option>
           <option value="phone">电话</option>
-          <option v-if="type === 'bank'" value="business_hours">营业时间</option>
-          <option v-if="type === 'community'" value="avg_price">均价</option>
-          <option v-if="type === 'community'" value="built_year">建成年代</option>
-          <option v-if="type === 'community'" value="property_fee">物业费</option>
+          <option v-if="feedback.targetType === 'bank'" value="business_hours">营业时间</option>
+          <option v-if="feedback.targetType === 'community'" value="avg_price">均价</option>
+          <option v-if="feedback.targetType === 'community'" value="built_year">建成年代</option>
+          <option v-if="feedback.targetType === 'community'" value="property_fee">物业费</option>
         </select>
         <label>新值</label>
         <input v-model="feedback.newValue" class="inp" placeholder="请输入正确的值" aria-label="新值" />
@@ -127,6 +127,10 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
+import { createRequestGate } from '../utils/requestGate.js'
+
+// load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
+const listGate = createRequestGate()
 
 const type = ref('bank')
 const items = ref([])
@@ -169,7 +173,7 @@ const submitting = ref(false)
 const toast = ref(null) // 页面内操作反馈：{ type: success/error, text }
 let toastTimer = null
 
-const feedback = ref({ visible: false, item: {}, field: 'name', newValue: '', note: '' })
+const feedback = ref({ visible: false, item: {}, targetType: '', field: 'name', newValue: '', note: '' })
 
 // 切回页面时重新拉一次列表：管理端审核通过的纠错直接改主表，
 // 不刷新的话用户回来看到的还是旧数据（业务闭环的最后一段）
@@ -184,6 +188,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshOnFocus)
+  // 卸载后让在途的 load 响应失效，避免回写已销毁组件的状态
+  listGate.invalidate()
   // 组件卸载时清理定时器，避免内存泄漏
   if (toastTimer) clearTimeout(toastTimer)
 })
@@ -213,11 +219,18 @@ function switchType(t) {
 function toggleOrder() {
   if (!sortBy.value) return
   order.value = order.value === 'asc' ? 'desc' : 'asc'
+  applyFilters()
+}
+
+// 条件变化（文本回车 / 查询按钮 / select 变更）统一回到第 1 页再查询；
+// 分页按钮不调用它，只改 page，不重置页码。
+function applyFilters() {
   page.value = 1
   load()
 }
 
 async function load() {
+  const listRequestSeq = listGate.next()
   loading.value = true
   error.value = ''
   try {
@@ -240,19 +253,27 @@ async function load() {
       params.year_max = yearMax.value || undefined
       res = await fetchCommunities(params)
     }
+    if (!listGate.isCurrent(listRequestSeq)) return
     items.value = res.items || []
     total.value = res.total || 0
   } catch (e) {
+    if (!listGate.isCurrent(listRequestSeq)) return
     error.value = '列表加载失败：' + (e?.message || '网络异常，请稍后重试')
     items.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (listGate.isCurrent(listRequestSeq)) loading.value = false
   }
 }
 
 function openFeedback(item) {
-  feedback.value = { visible: true, item, field: 'name', newValue: '', note: '' }
+  // 用 targetType 快照打开弹窗时的数据类型：弹窗开着时即便切换全局 type，
+  // 字段选项与提交的目标类型也不会跟着变，避免把纠错写进错的表
+  feedback.value = {
+    visible: true, item,
+    targetType: type.value,
+    field: 'name', newValue: '', note: '',
+  }
 }
 
 async function submitFeedback() {
@@ -264,12 +285,12 @@ async function submitFeedback() {
   submitting.value = true
   try {
     await submitCorrection({
-      target_type: type.value,
+      target_type: feedback.value.targetType,
       target_id: feedback.value.item.id,
       poi_name: feedback.value.item.name,
       field: feedback.value.field,
-      old_value: '',
-      new_value: feedback.value.newValue,
+      old_value: String(feedback.value.item[feedback.value.field] ?? ''),
+      new_value: feedback.value.newValue.trim(),
       note: feedback.value.note,
     })
     feedback.value.visible = false

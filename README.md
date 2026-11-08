@@ -12,7 +12,7 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | `66 passed`（见 `docs/项目文档.md` 4.1） |
+| 测试 | 后端 pytest 自动化测试 + 前端 Node 内置测试（本地回归，见 `docs/项目文档.md` 4.1） |
 
 > 说明：仓库名 `message-hub` 与数据库名 `messagehub` 沿用早期练习仓库命名；本作品的业务表（banks / communities / corrections / data_versions / crawl_tasks / query_logs）与全部业务代码均为赛题四新建，未复用早期系统。
 
@@ -25,10 +25,10 @@
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
 - **合规**：不爬房产网站。高德不返回的房产字段由「公开统计区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕）；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，输出的经验波动带与启发式评分如实标注为**非统计量**
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
-- **地图流畅度**：全量点位一次载入前端内存，用 `supercluster` KD-tree 空间索引按当前视野本地聚类，拖动 / 缩放零网络请求；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺；新增 `AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
-- **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（版本指纹）；`GET /poi/map` 另返回全维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
+- **地图流畅度**：已开启图层按需全量载入，切回页面重新校验；拖动与缩放仅查询本地 `supercluster` 索引，无网络往返；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺；新增 `AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
+- **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（map_cache 版本指纹）；`GET /poi/map` 另返回响应内容 + 查询维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
 - **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
-- **工程化**：可选审核令牌鉴权、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
+- **工程化**：管理写接口匿名演示 / 令牌鉴权双模式（`ALLOW_ANONYMOUS_ADMIN` 控制）、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
 
 ---
 
@@ -82,7 +82,7 @@
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
-│   ├── tests/test_poi.py         # 66 项单元测试（含空间/缓存/简称搜索回归）
+│   ├── tests/test_poi.py         # 后端自动化测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
 ├── frontend/
 │   ├── src/views/                # MapView（supercluster 聚类）+ 列表/统计/运营悬浮抽屉
@@ -96,7 +96,7 @@
 │   └── make_submission.py        # 由精简版 md 生成正式提交件 docx / pdf
 ├── db/                           # db 镜像：postgres:15 + 内置 PostGIS 3（Dockerfile + init SQL）
 ├── scripts/                      # backup.sh / restore.sh（容灾）、capture_evidence.py（证据采集）
-├── docker-compose.yml            # 三容器编排 + healthcheck + 自恢复
+├── docker-compose.yml            # 三容器编排 + db/backend 分层 healthcheck（frontend 无）+ 自恢复
 ├── deploy.sh / deploy-offline.sh / clean.sh  # 一键部署（联网）/ 离线镜像包 / 环境清理
 └── .env.example                  # Compose 变量模板
 ```
@@ -126,7 +126,7 @@ VITE_AMAP_SECURITY_CODE=<安全密钥> \
 ```
 
 脚本会：检查 Docker → 尝试 `git pull` → 生成三处 `.env` → 校验 Key → 构建启动 → 健康检查 → 打印访问地址。
-可选增强用环境变量传入即可（不传不影响运行）：`ADMIN_TOKEN`、`LLM_API_KEY`、`LLM_BASE_URL`、`CORS_ORIGINS`、`HTTP_PORT`。
+可选增强用环境变量传入即可（不传不影响运行）：`ALLOW_ANONYMOUS_ADMIN`、`ADMIN_TOKEN`、`LLM_API_KEY`、`LLM_BASE_URL`、`CORS_ORIGINS`、`HTTP_PORT`。默认 `ALLOW_ANONYMOUS_ADMIN=true` 仅适合本地演示；公网部署须置 `false` 并配置高强度 `ADMIN_TOKEN`。
 
 手动等价步骤：
 
@@ -136,6 +136,7 @@ cp .env.example .env && cp backend/.env.example backend/.env && cp frontend/.env
 docker compose up -d --build
 ```
 
+> **前端构建可复现**：`frontend/package-lock.json` 随仓库提交，构建阶段统一以 `npm ci` 按锁文件安装确定版本依赖后再 `npm run build`；更新依赖须一并更新锁文件，避免不同机器构建产物漂移。
 > 国内服务器首次构建请先配置镜像加速，见 `docs/项目文档.md` §5.1.1。
 > **db 镜像说明**：db 由 `db/Dockerfile` 从 `postgres:15` 基础镜像本地构建，apt 装 `postgresql-15-postgis-3`（走清华源），**不依赖 Docker Hub 的 `postgis/postgis` 专用镜像**（国内常拉取被拒）。首次构建需下载投影数据包，约数分钟；构建一次后永久缓存。`db/init/01-create-postgis.sql` 在空库首启时建扩展，存量库由后端 `main.py` 的 `_ensure_postgis()` 幂等迁移补齐；若扩展不可用，附近查询自动降级回 Haversine，功能不受影响。
 
@@ -163,9 +164,17 @@ curl -X POST "http://localhost/api/poi/estate/estimate"
 ### 5. 测试
 
 ```bash
+# 后端（本地 Python 环境或容器内）
 cd backend
-python -m pytest tests/ -v       # 66 passed（或在容器内：docker compose exec backend python -m pytest tests/ -q）
+python -m pytest tests/ -v
+# 或：docker compose exec backend python -m pytest tests/ -q
+
+# 前端（Node 内置测试 + 生产构建）
+cd frontend
+npm test && npm run build
 ```
+
+后端为 pytest 自动化测试，数量以最终回归结果为准（见 `docs/项目文档.md` §4.1）；前端使用 Node 内置测试运行器（`node:test`），无需额外测试框架，`npm run build` 校验生产构建。
 
 ### 6. 环境清理
 
@@ -209,10 +218,13 @@ python -m pytest tests/ -v       # 66 passed（或在容器内：docker compose 
 |------|------|
 | 纠错越权 | `EDITABLE_FIELDS` 白名单，禁止改写 `id` / `poi_id` / `version_id` / 内部属性；数值字段二次校验范围 |
 | 接口入参 | Pydantic 模型 + `Literal` / `ge` / `le` / `max_length`；排序字段白名单；错误返回标准 4xx |
-| 审核鉴权 | 可选 `ADMIN_TOKEN`（请求头 `X-Admin-Token`），未配置时不启用以便演示 |
+| 审核鉴权 | 管理写接口默认允许匿名演示（`ALLOW_ANONYMOUS_ADMIN=true`）；公网部署应设 `ALLOW_ANONYMOUS_ADMIN=false` 并配置高强度 `ADMIN_TOKEN`，此时写接口 fail-closed，未携带或不匹配 `X-Admin-Token` 一律拒绝 |
+| 令牌使用 | 前端「数据运营」可输入仅本次会话生效的令牌，随请求头 `X-Admin-Token` 携带；令牌不写入长期存储 |
+| 匿名演示边界 | 默认匿名写只适合本地 / 离线演示；公网须关闭匿名、配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS` |
+| 有界抓取队列 | 写接口采用有界抓取队列，已有任务在跑时返回 `409`，避免并发叠加触发高德限流 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
 | 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（公开区间 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
-| 高可用 | 三服务 `restart: unless-stopped`、分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
+| 高可用 | 三服务 `restart: unless-stopped`；db / backend 分层 `healthcheck`（frontend 为 nginx 静态服务，无 healthcheck）、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |
 | 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复，可挂 crontab |

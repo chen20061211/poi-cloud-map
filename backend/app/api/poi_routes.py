@@ -4,9 +4,11 @@
 - 入参统一用 Query 或 Pydantic 模型显式声明，并做类型 / 边界 / 白名单校验；
 - 错误返回标准 HTTP 状态码（400 / 401 / 404 / 409），不返回 200 + {"error": ...}；
 - 每个接口带 summary 与 docstring，Swagger（/api/docs）即核心接口定义文档；
-- 写操作（审核）支持可选令牌鉴权，未配置 ADMIN_TOKEN 时不启用，便于纯净演示。
+- 写操作支持三态鉴权：配置 ADMIN_TOKEN 后校验令牌；未配置且
+  ALLOW_ANONYMOUS_ADMIN=false 时 fail-closed；默认 true 保留纯净演示。
 """
 import hashlib
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -16,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.redaction import redact_text
 from app.services import (crawler, estate_service, feedback_service,
                           poi_service, search_service)
 
@@ -43,13 +46,23 @@ class ReviewIn(BaseModel):
 
 
 def require_admin(x_admin_token: str | None = Header(None, alias="X-Admin-Token")):
-    """审核接口的可选鉴权。
+    """审核接口鉴权（三态）。
 
-    未配置 ADMIN_TOKEN 时直接放行（比赛演示/纯净服务器零依赖）；
-    配置后必须携带 X-Admin-Token，防止任意访客篡改主表数据。
+    - 配置了 ADMIN_TOKEN：必须携带匹配的 X-Admin-Token，否则 401；
+    - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=False：fail-closed，
+      返回 503 并明确说明「服务端未配置令牌」，禁止匿名写操作；
+    - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=True（默认）：放行，
+      保留离线演示 / 纯净服务器零依赖启动。
     """
-    if settings.ADMIN_TOKEN and x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="审核令牌无效")
+    if settings.ADMIN_TOKEN:
+        if x_admin_token != settings.ADMIN_TOKEN:
+            raise HTTPException(status_code=401, detail="审核令牌无效")
+        return
+    if not settings.ALLOW_ANONYMOUS_ADMIN:
+        raise HTTPException(
+            status_code=503,
+            detail="服务端未配置审核令牌（ADMIN_TOKEN），已按 fail-closed 禁用匿名审核",
+        )
 
 
 # ============ 抓取 ============
@@ -65,9 +78,13 @@ def trigger_crawl(
     """手动触发抓取，立即返回 task_id；实际抓取在后台线程执行，
     状态与失败原因写入 crawl_tasks，可由「抓取任务列表」轮询。
 
-    注意：抓取引擎有全局串行锁，请一次只触发一个任务，等 done 后再发下一个。
+    抓取槽位为「1 执行 + 1 等待」，已满时返回 409，不再无限堆积后台线程。
     """
-    task_id = crawler.run_crawl(category, city, district, keyword, trigger_type="manual")
+    try:
+        task_id = crawler.run_crawl(category, city, district, keyword, trigger_type="manual")
+    except crawler.CrawlBusy as e:
+        # 1 执行 + 1 等待的槽位已满：明确 409 让调用方稍后重试，不排队堆积
+        raise HTTPException(status_code=409, detail=str(e)) from e
     return {"task_id": task_id, "status": "started"}
 
 
@@ -84,7 +101,7 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
                 "district": t.district, "keyword": t.keyword,
                 "trigger_type": t.trigger_type, "status": t.status,
                 "total_count": t.total_count, "new_count": t.new_count,
-                "error": t.error,
+                "error": redact_text(t.error),
                 "created_at": poi_service.iso_utc(t.created_at),
                 "finished_at": poi_service.iso_utc(t.finished_at),
             }
@@ -187,21 +204,27 @@ def _map_etag(version_id: int, city: str | None, district: str | None,
               layer_list: list[str] | None,
               min_lng: float | None, min_lat: float | None,
               max_lng: float | None, max_lat: float | None,
-              limit: int | None, per_district: int | None) -> str:
-    """生成 /poi/map 的 ETag：数据版本 + 全部影响响应的查询维度。
+              limit: int | None, per_district: int | None,
+              payload=None) -> str:
+    """生成 /poi/map 的 ETag：响应内容摘要 + 全部影响响应的查询维度。
 
-    只用版本号会让 layers=bank 与 layers=community 命中同一份缓存，与
-    map_cache 出现过的「点了小区图层却不显示」属于同一类串数据问题。
-    抽成纯函数便于单测逐维度回归。
+    payload 用 sha256(json.dumps(..., sort_keys, 紧凑分隔, default=str)) 做
+    内容摘要：数据一变 ETag 立即变，不依赖 data_versions 最新 id，避免
+    「内容变了版本号没变」的陈旧缓存。version_id 与全部查询维度仍保留在
+    指纹中（兼容旧调用/旧测试）；payload 默认 None 时摘要为固定常量。
     """
+    content = json.dumps(payload, sort_keys=True, separators=(',', ':'),
+                         ensure_ascii=False, default=str)
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     fingerprint = "|".join([
         str(version_id),
         city or "", district or "",
         ",".join(sorted(layer_list or ["bank", "community"])),
         *(str(v) if v is not None else ""
           for v in (min_lng, min_lat, max_lng, max_lat, limit, per_district)),
+        digest,
     ])
-    return '"' + hashlib.md5(fingerprint.encode("utf-8")).hexdigest() + '"'
+    return '"' + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest() + '"'
 
 
 # ============ 地图查询 ============
@@ -224,8 +247,9 @@ def get_map_points(
     传 min_lng/min_lat/max_lng/max_lat 时按视野裁剪；传 per_district 时按区县
     抽稀（每区只留重要度最高的几个，参考高德市级视图设计）；传 limit 作硬上限。
 
-    ETag 覆盖数据版本 + 全部查询维度；数据未变化时返回 304 只省传输，不省
-    校验请求，因此抓取 / 审核 / 预估写入新版本后地图能立即反映最新数据。
+    响应内容 + 查询维度 ETag：用实际响应内容的 sha256 摘要叠加全部查询维度
+    生成，不再依赖最新版本号；数据未变化时返回 304 只省传输、不省校验请求，
+    内容一变 ETag 立即变，因此抓取 / 审核 / 预估后地图能立即反映最新数据。
     """
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
@@ -239,9 +263,11 @@ def get_map_points(
         min_lng, min_lat, max_lng, max_lat, limit, per_district,
     )
     
+    # ETag 由实际响应内容 + 查询维度决定；不再二次查询最新版本号。
     etag = _map_etag(
-        poi_service.get_latest_version_id(db), city, district, layer_list,
-        min_lng, min_lat, max_lng, max_lat, limit, per_district,
+        version_id=0, city=city, district=district, layer_list=layer_list,
+        min_lng=min_lng, min_lat=min_lat, max_lng=max_lng, max_lat=max_lat,
+        limit=limit, per_district=per_district, payload=result,
     )
     cache_headers = {
         "ETag": etag,
@@ -373,8 +399,9 @@ def list_corrections(
             {
                 "id": c.id, "target_type": c.target_type, "target_id": c.target_id,
                 "poi_name": c.poi_name, "field": c.field,
-                "old_value": c.old_value, "new_value": c.new_value,
-                "note": c.note, "ai_suggestion": c.ai_suggestion or "",
+                # 用户文本/AI 建议里可能粘进高德 Key 或带 key= 的 URL，防御性脱敏
+                "old_value": redact_text(c.old_value), "new_value": redact_text(c.new_value),
+                "note": redact_text(c.note), "ai_suggestion": redact_text(c.ai_suggestion or ""),
                 "status": c.status, "reviewer": c.reviewer,
                 "created_at": poi_service.iso_utc(c.created_at),
             }

@@ -1,8 +1,9 @@
 # 前端多阶段构建：Node 构建 -> Nginx 托管
 FROM node:20-alpine AS build
 WORKDIR /app
-COPY package.json ./
-RUN npm install --registry=https://registry.npmmirror.com
+# 同时复制 lock 文件，配合 npm ci 保证依赖版本可复现
+COPY package.json package-lock.json ./
+RUN npm ci --registry=https://registry.npmmirror.com
 COPY . .
 RUN npm run build
 

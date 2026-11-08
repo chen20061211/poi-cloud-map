@@ -26,7 +26,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.poi import Bank, Community, CrawlTask, DataVersion
+from app.core.redaction import redact_text
+from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion
 
 logger = logging.getLogger("poi-crawler")
 
@@ -37,6 +38,32 @@ REQUEST_INTERVAL = 0.4
 # 全局串行锁：手动 / 定时 / 反馈触发的抓取任务排队执行，
 # 避免多个任务并发叠加请求把总 QPS 推过限额（实测会触发 infocode=10021）
 _crawl_lock = threading.Lock()
+
+
+class CrawlBusy(RuntimeError):
+    """抓取槽位已满（1 执行 + 1 等待），调用方应稍后重试。"""
+
+
+# 有界并发槽：最多 1 个任务在跑（_crawl_lock 串行）+ 1 个在等待，
+# 第 3 个及以后直接快速失败，避免无限堆积后台线程打爆高德 QPS。
+_crawl_slots = threading.BoundedSemaphore(2)
+
+
+def _safe_error(exc: Exception) -> str:
+    """把异常转成可持久化/可记录的安全文本，绝不泄露高德 URL 或 Key。
+
+    - httpx.HTTPStatusError：只保留「高德 HTTP <status>」，丢弃含 URL 的
+      原始消息（HTTPStatusError 的字符串里带完整请求 URL，含 key=）；
+    - 其它异常：只保留异常类型名 + 脱敏后的短文本。
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            status = exc.response.status_code
+        except Exception:  # noqa: BLE001
+            status = "unknown"
+        return f"高德 HTTP {status}"
+    detail = redact_text(str(exc))
+    return (type(exc).__name__ + ": " + detail)[:300]
 
 # 高德「日调用配额耗尽」(infocode=10044 / USER_DAILY_QUERY_OVER_LIMIT) 后，
 # 当天再怎么重试都必然失败。命中即停止本轮计划，并让后续任务快速失败，
@@ -217,6 +244,31 @@ def _normalize_community(poi: dict) -> dict:
     }
 
 
+def _approved_bank_fields(db) -> dict:
+    """返回「人工已核实」的银行字段：{bank.id: {field, ...}}。
+
+    只取 target_type='bank' AND status='approved' 的纠错记录。抓取重跑时
+    据此保护人工核实过的字段，不被高德返回值覆盖。查询异常或传入的是
+    MagicMock 等不可迭代对象时安全返回空 dict（退化为不保护）。
+    """
+    result: dict = {}
+    try:
+        rows = (
+            db.query(Correction.target_id, Correction.field)
+            .filter(Correction.target_type == "bank",
+                    Correction.status == "approved",
+                    Correction.target_id.isnot(None))
+            .all()
+        )
+        for target_id, field in rows:
+            if target_id is None or field is None:
+                continue
+            result.setdefault(int(target_id), set()).add(str(field))
+    except Exception:  # noqa: BLE001
+        return {}
+    return result
+
+
 async def _crawl_keyword(
     db: Session, keyword: str, city: str, category: str,
     district: str | None = None, poi_types: str | None = None,
@@ -236,6 +288,8 @@ async def _crawl_keyword(
     errors: list[str] = []
     page = 1
     MAX_RETRIES = 3
+    # 人工已核实的银行字段只查一次，整轮抓取复用，避免逐 POI 查库。
+    protected_fields = _approved_bank_fields(db)
     # 高德分页结果存在重复 POI；若同一事务里 add 两次相同 poi_id，
     # commit 时批量 INSERT 会撞唯一约束。用内存集合在本次任务内去重。
     seen_ids: set[str] = set()
@@ -251,8 +305,10 @@ async def _crawl_keyword(
                     if attempt < MAX_RETRIES:
                         await asyncio.sleep(1.0 * (2 ** attempt))
                         continue
-                    errors.append(f"请求失败: {e}")
-                    logger.warning("抓取 %s 第 %s 页失败: %s", label, page, e)
+                    # 原始异常（含高德 URL / key=）绝不落库或进日志
+                    safe = _safe_error(e)
+                    errors.append(f"请求失败: {safe}")
+                    logger.warning("抓取 %s 第 %s 页失败: %s", label, page, safe)
                     break
 
                 if candidate.get("status") == "1":
@@ -288,7 +344,7 @@ async def _crawl_keyword(
                         continue
                     seen_ids.add(pid)
                     if category == "bank":
-                        if _upsert_bank(db, item):
+                        if _upsert_bank(db, item, protected_fields=protected_fields):
                             new += 1
                     else:
                         if _upsert_community(db, item):
@@ -311,15 +367,28 @@ async def _crawl_keyword(
     return total, new, " | ".join(dict.fromkeys(errors))
 
 
-def _upsert_bank(db: Session, item: dict) -> bool:
-    """增量更新银行：按 poi_id 去重，已存在则更新变化字段。返回是否新增。"""
+def _upsert_bank(db: Session, item: dict, protected_fields=None) -> bool:
+    """增量更新银行：按 poi_id 去重，已存在则更新变化字段。返回是否新增。
+
+    protected_fields 形如 {bank.id: {field, ...}}（见 _approved_bank_fields）：
+    对应记录上人工已核实通过的字段跳过更新，避免重抓把人工纠错覆盖掉；
+    其它字段仍照常增量更新。默认 None 表示不保护，保持旧调用兼容。
+    """
     if not item["poi_id"]:
         return False
     existing = db.query(Bank).filter(Bank.poi_id == item["poi_id"]).first()
     if existing:
+        protected = set()
+        if protected_fields:
+            try:
+                protected = protected_fields.get(getattr(existing, "id", None), set()) or set()
+            except Exception:  # noqa: BLE001
+                protected = set()
         changed = False
         for k, v in item.items():
             if k in ("poi_id", "source") or k == "lng" or k == "lat":
+                continue
+            if k in protected:
                 continue
             if getattr(existing, k, None) != v and v not in ("", None):
                 setattr(existing, k, v)
@@ -347,143 +416,221 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
     """同步入口：创建一个抓取任务并执行（供 API / 定时器调用）。
 
     返回 crawl_tasks.id。实际抓取在后台事件循环里跑（FastAPI 用 asyncio.to_thread）。
+    有界并发：开头尝试非阻塞获取抓取槽位（1 执行 + 1 等待），拿不到立即抛
+    CrawlBusy；槽位由后台线程 _run() 的 finally 释放，配额冷却 / 线程启动失败 /
+    建任务失败等「未把槽位转交给后台线程」的路径统一由本函数 finally 释放。
     """
-    city = city or settings.AMAP_CITY
-    remaining = _quota_block_remaining()
-    if remaining:
-        # 快速失败：明确告诉调用方「不是系统坏了，是外部配额用完了」，
-        # 不再创建后台线程、不再消耗任何高德请求。
+    if not _crawl_slots.acquire(blocking=False):
+        raise CrawlBusy("已有抓取任务在执行或排队（上限 1 执行 + 1 等待），请稍后重试")
+
+    # 槽位是否已被后台线程接管：True 时由 _run().finally 释放，本函数不再释放，
+    # 避免重复 release 触发 BoundedSemaphore 的 ValueError。
+    slot_transferred = False
+    try:
+        city = city or settings.AMAP_CITY
+        remaining = _quota_block_remaining()
+        if remaining:
+            # 快速失败：明确告诉调用方「不是系统坏了，是外部配额用完了」，
+            # 不再创建后台线程、不再消耗任何高德请求。此路径不启动线程，
+            # 槽位交给下面的 finally 释放。
+            db = SessionLocal()
+            try:
+                task = CrawlTask(
+                    category=category, city=city, district=district or "",
+                    keyword=keyword or "", trigger_type=trigger_type, status="failed",
+                    error=(f"高德日配额已耗尽（10044），已跳过本轮抓取；"
+                           f"约 {remaining / 3600:.1f} 小时后自动恢复，或更换 Key 后重启服务"),
+                    finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                )
+                db.add(task)
+                db.commit()
+                return task.id
+            finally:
+                db.close()
         db = SessionLocal()
         try:
             task = CrawlTask(
-                category=category, city=city, district=district or "",
-                keyword=keyword or "", trigger_type=trigger_type, status="failed",
-                error=(f"高德日配额已耗尽（10044），已跳过本轮抓取；"
-                       f"约 {remaining / 3600:.1f} 小时后自动恢复，或更换 Key 后重启服务"),
-                finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                category=category,
+                city=city,
+                district=district or "",
+                keyword=keyword or "",
+                trigger_type=trigger_type,
+                status="running",
             )
             db.add(task)
             db.commit()
             task_id = task.id
-            return task_id
         finally:
             db.close()
-    db = SessionLocal()
-    try:
-        task = CrawlTask(
-            category=category,
-            city=city,
-            district=district or "",
-            keyword=keyword or "",
-            trigger_type=trigger_type,
-            status="running",
-        )
-        db.add(task)
-        db.commit()
-        task_id = task.id
-    finally:
-        db.close()
 
-    # 在独立线程里跑 asyncio 事件循环，避免阻塞 FastAPI
-    def _execute():
-        _db = SessionLocal()
-        try:
-            # 抓取计划：[(区县, 关键词, POI 分类编码)]
-            # - 指定 keyword（反馈触发）→ 单次定向抓取
-            # - 指定 district（热点调度）→ 该区县全量抓取
-            # - 小区未指定区县 → 逐区县分别抓取，避免全城检索被中心城区挤占
-            #   （旧逻辑只按「小区」关键词全城抓，导致福田占 53%、坪山仅 3 个）
-            if keyword:
-                plan = [(district, keyword, None)]
-            elif category == "bank":
-                scopes = [district] if district else [None]
-                plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
-            else:
-                scopes = [district] if district else DISTRICTS
-                plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
+        # 在独立线程里跑 asyncio 事件循环，避免阻塞 FastAPI
+        def _execute():
+            _db = SessionLocal()
+            try:
+                # 抓取计划：[(区县, 关键词, POI 分类编码)]
+                # - 指定 keyword（反馈触发）→ 单次定向抓取
+                # - 指定 district（热点调度）→ 该区县全量抓取
+                # - 小区未指定区县 → 逐区县分别抓取，避免全城检索被中心城区挤占
+                if keyword:
+                    plan = [(district, keyword, None)]
+                elif category == "bank":
+                    scopes = [district] if district else [None]
+                    plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
+                else:
+                    scopes = [district] if district else DISTRICTS
+                    plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
 
-            total = 0
-            new = 0
-            errors = []
-            labels = []
-            quota_hit = False
-            for d, kw, poi_types in plan:
-                labels.append(f"{d or city}:{kw or poi_types}")
-                t, n, err = asyncio.run(
-                    _crawl_keyword(_db, kw, city, category, district=d, poi_types=poi_types)
+                total = 0
+                new = 0
+                errors = []
+                labels = []
+                quota_hit = False
+                for d, kw, poi_types in plan:
+                    labels.append(f"{d or city}:{kw or poi_types}")
+                    t, n, err = asyncio.run(
+                        _crawl_keyword(_db, kw, city, category, district=d, poi_types=poi_types)
+                    )
+                    total += t
+                    new += n
+                    if err:
+                        errors.append(f"{d or city}/{kw or poi_types}: {err}")
+                    _db.commit()
+                    if _is_quota_error(err):
+                        # 日配额耗尽后继续跑剩下十几个关键词毫无意义，直接收尾
+                        _mark_quota_exhausted()
+                        quota_hit = True
+                        break
+
+                # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
+                failed = total == 0 and bool(errors)
+                error_text = " | ".join(errors[:3])[:2000]
+
+                # 记录数据版本
+                version = DataVersion(
+                    source="amap", category=category, city=city,
+                    keyword=",".join(labels), record_count=new,
+                    status="failed" if failed else "done",
+                    detail={"total": total, "errors": errors[:3],
+                            "quota_exhausted": quota_hit,
+                            "districts": [d for d, _, _ in plan if d]},
                 )
-                total += t
-                new += n
-                if err:
-                    errors.append(f"{d or city}/{kw or poi_types}: {err}")
+                _db.add(version)
                 _db.commit()
-                if _is_quota_error(err):
-                    # 日配额耗尽后继续跑剩下十几个关键词毫无意义，直接收尾
-                    _mark_quota_exhausted()
-                    quota_hit = True
-                    break
 
-            # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
-            failed = total == 0 and bool(errors)
-            error_text = " | ".join(errors[:3])[:2000]
-
-            # 记录数据版本
-            version = DataVersion(
-                source="amap", category=category, city=city,
-                keyword=",".join(labels), record_count=new,
-                status="failed" if failed else "done",
-                detail={"total": total, "errors": errors[:3],
-                        "quota_exhausted": quota_hit,
-                        "districts": [d for d, _, _ in plan if d]},
-            )
-            _db.add(version)
-            _db.commit()
-
-            # 回写任务状态
-            task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
-            if task:
-                task.status = "failed" if failed else "done"
-                task.total_count = total
-                task.new_count = new
-                task.error = error_text
-                task.version_id = version.id
-                task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                # 回写任务状态
+                task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
+                if task:
+                    task.status = "failed" if failed else "done"
+                    task.total_count = total
+                    task.new_count = new
+                    task.error = error_text
+                    task.version_id = version.id
+                    task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                    _db.commit()
+                # 抓取完成（无论成败）后失效地图缓存：新增/更新的点位要立即反映到地图
+                from app.services import map_cache
+                map_cache.invalidate_map_cache()
+            except Exception as e:  # noqa: BLE001
+                # 用脱敏后的安全文本：原始异常（含高德 URL / key=）绝不进日志/库
+                safe = _safe_error(e)
+                logger.error("抓取任务 %s 失败: %s", task_id, safe)
+                # 必须先 rollback：否则 Session 处于 PendingRollbackError，
+                # 连回写任务状态都会失败，任务将永远卡在 running。
+                _db.rollback()
+                # 异常前循环里已按页 commit 过数据：必须写一条 failed 版本并失效
+                # 地图缓存，否则 ETag 不变，已落库的点位最长陈旧到下一次成功抓取。
+                version = DataVersion(
+                    source="amap", category=category, city=city,
+                    keyword="抓取异常（部分数据可能已入库）",
+                    record_count=0, status="failed",
+                    detail={"error": safe[:1000]},
+                )
+                _db.add(version)
                 _db.commit()
-            # 抓取完成（无论成败）后失效地图缓存：新增/更新的点位要立即反映到地图
-            from app.services import map_cache
-            map_cache.invalidate_map_cache()
-        except Exception as e:  # noqa: BLE001
-            logger.exception("抓取任务 %s 失败", task_id)
-            # 必须先 rollback：否则 Session 处于 PendingRollbackError，
-            # 连回写任务状态都会失败，任务将永远卡在 running。
-            _db.rollback()
-            # 异常前循环里已按页 commit 过数据：必须写一条 failed 版本并失效地图缓存，
-            # 否则 data_versions 最新 id 不变、ETag 不变，已落库的点位最长陈旧到
-            # 下一次成功抓取（前端会看到「抓取失败了地图却变了一半」的不一致）。
+                task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
+                if task:
+                    task.status = "failed"
+                    task.error = safe[:2000]
+                    task.version_id = version.id
+                    task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                    _db.commit()
+                from app.services import map_cache
+                map_cache.invalidate_map_cache()
+            finally:
+                _db.close()
+
+        def _run():
+            # 全局串行：手动/定时/反馈触发的任务排队，避免并发叠加超过高德 QPS 限额
+            try:
+                with _crawl_lock:
+                    _execute()
+            finally:
+                # 无论成功 / 异常都归还槽位，避免后台线程异常导致永久占用
+                _crawl_slots.release()
+
+        # start() 前先标记槽位已转交，避免后台线程极快结束并释放后，
+        # 主线程仍误判成「未转交」而重复 release；启动失败时再改回 False。
+        slot_transferred = True
+        try:
+            threading.Thread(target=_run, daemon=True).start()
+        except Exception:
+            slot_transferred = False
+            raise
+        return task_id
+    finally:
+        if not slot_transferred:
+            _crawl_slots.release()
+
+
+def recover_interrupted_crawl_tasks() -> int:
+    """服务启动时自愈：把上次进程遗留的 pending/running 抓取任务标 failed。
+
+    附明确 error；同时写一条 status=failed 的 DataVersion 留痕并失效地图缓存，
+    表示「部分数据可能已入库」（异常中断前可能已按页 commit 过一部分点位）。
+    返回被恢复的任务数；任何异常都吞掉并返回 0，绝不阻断服务启动。
+    """
+    db = None
+    try:
+        db = SessionLocal()
+        stale = list(
+            db.query(CrawlTask)
+            .filter(CrawlTask.status.in_(("pending", "running")))
+            .all()
+        )
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        for t in stale:
+            t.status = "failed"
+            t.error = "服务重启：未完成的抓取任务已中断（部分数据可能已入库），请重新触发抓取"
+            t.finished_at = now
+
+        # 仅在确有中断任务时写恢复版本；正常重启不制造版本噪音，
+        # 也不必失效仍与磁盘数据一致的进程内地图缓存。
+        if stale:
             version = DataVersion(
-                source="amap", category=category, city=city,
-                keyword="抓取异常（部分数据可能已入库）",
+                source="amap", category="", city="",
+                keyword="服务启动恢复：清理中断的抓取任务",
                 record_count=0, status="failed",
-                detail={"error": str(e)[:1000]},
+                detail={"recovered_tasks": len(stale),
+                        "reason": "服务重启导致任务中断，部分数据可能已入库"},
             )
-            _db.add(version)
-            _db.commit()
-            task = _db.query(CrawlTask).filter(CrawlTask.id == task_id).first()
-            if task:
-                task.status = "failed"
-                task.error = str(e)[:2000]
-                task.version_id = version.id
-                task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                _db.commit()
+            db.add(version)
+            db.commit()
             from app.services import map_cache
             map_cache.invalidate_map_cache()
-        finally:
-            _db.close()
-
-    def _run():
-        # 全局串行：手动/定时/反馈触发的任务排队，避免并发叠加超过高德 QPS 限额
-        with _crawl_lock:
-            _execute()
-
-    threading.Thread(target=_run, daemon=True).start()
-    return task_id
+        else:
+            db.rollback()
+        return len(stale)
+    except Exception as e:  # noqa: BLE001
+        try:
+            if db is not None:
+                db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning("恢复中断抓取任务失败: %s", _safe_error(e))
+        return 0
+    finally:
+        try:
+            if db is not None:
+                db.close()
+        except Exception:  # noqa: BLE001
+            pass

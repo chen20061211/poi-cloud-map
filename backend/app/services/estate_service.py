@@ -24,6 +24,7 @@ import math
 import random
 from datetime import datetime, timezone
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models.poi import Community, Correction, DataVersion
@@ -133,7 +134,8 @@ def _round_to_500(price: float) -> float:
 
 def estimate_one(district: str | None, name: str | None,
                  facilities: list | None, lng: float | None = None, lat: float | None = None,
-                 nearby_prices: list[tuple[float, float, float]] | None = None) -> dict:
+                 nearby_prices: list[tuple[float, float, float]] | None = None,
+                 rng=None) -> dict:
     """为单个小区生成可解释的估算结果（含经验波动带）。纯函数，便于单测。
 
     Args:
@@ -144,15 +146,18 @@ def estimate_one(district: str | None, name: str | None,
         nearby_prices: **经用户核实**的真实价格点 [(lng, lat, price), ...]。
             严禁传入本服务自己生成的估算值，否则形成「用估算推估算」的
             自指误差传播，也无法向评委解释数据来源。
+        rng: 可选随机数发生器（如 random.Random(SEED)）。默认 None 时使用
+            模块级 random，保持旧调用（先 random.seed(SEED) 再调用）兼容。
+            局部 RNG 让 run_estimation 不再污染全局 random 状态。
 
     Returns:
         dict: price / price_low / price_high / year / fee / confidence / source。
         price_low~price_high 是基于区县公开区间的**经验波动带**，不是统计
         置信区间；confidence 是启发式可信度评分，不是统计置信度。
-        依赖模块级 random 序列，调用方需先 random.seed(SEED) 保证可复现。
     """
+    r = rng if rng is not None else random
     lo, hi = _price_range(district)
-    base_price = random.uniform(lo, hi)
+    base_price = r.uniform(lo, hi)
 
     # 1. 名称 / 配套特征加权
     price_bonus, fee, year_shift = _extract_features(name, facilities)
@@ -188,7 +193,7 @@ def estimate_one(district: str | None, name: str | None,
     # 5. 建成年代估算
     y_lo, y_hi = _year_range(district)
     mid = (y_lo + y_hi) // 2
-    final_year = mid + year_shift + random.randint(-3, 3)
+    final_year = mid + year_shift + r.randint(-3, 3)
     final_year = max(y_lo, min(y_hi, final_year))
 
     # 6. 可追溯的来源说明：每个值的来由都能当场解释
@@ -291,7 +296,8 @@ def run_estimation(db: Session) -> dict:
     当前无真实标注时自动退回「公开区间 + 特征加权」的可解释模型，绝不使用
     本服务自己生成的估算值作为插值基准。
     """
-    random.seed(SEED)
+    # 局部 RNG：只让本轮预估可复现，不改动模块级全局随机状态。
+    rng = random.Random(SEED)
 
     # 1. 只收集「均价确经用户纠错审核通过」的真实价格作为插值基准。
     #    双重校验：source=user_verified + corrections 里有 avg_price 的 approved 记录。
@@ -314,30 +320,42 @@ def run_estimation(db: Session) -> dict:
     updated = 0
     stats_by_district: dict[str, list[int]] = {}
     confidence_stats = {'high': 0, 'medium': 0, 'low': 0}  # 置信度统计
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     for c in targets:
-        # 调用增强版估算函数
+        # 调用增强版估算函数（传入局部 rng）
         result = estimate_one(
             district=c.district,
             name=c.name,
             facilities=c.facilities,
             lng=c.lng,
             lat=c.lat,
-            nearby_prices=nearby_prices
+            nearby_prices=nearby_prices,
+            rng=rng,
         )
-        
+
         # 只补空缺字段：用户已经核实过的 built_year / property_fee 必须原样保留。
         # 历史实现无条件覆盖这两个字段，会把审核通过的真实值改回随机估算值。
-        c.avg_price = result['price']
+        values = {"avg_price": result['price'], "updated_at": now}
         if c.built_year is None:
-            c.built_year = result['year']
+            values["built_year"] = result['year']
         if c.property_fee is None:
-            c.property_fee = result['fee']
+            values["property_fee"] = result['fee']
         # 已经是真实价格标注的行不会被本轮选中（avg_price IS NULL），
         # 这里再守一层，避免任何情况下把真实标注降级成估算来源。
         if c.source != "user_verified":
-            c.source = "estimated"
-        c.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            values["source"] = "estimated"
+
+        # 原子条件更新：仅当该行 avg_price 仍为 NULL 才写入（并发下已被其它
+        # 事务补齐则跳过），用 rowcount 判断是否真正写入再累加 updated/统计。
+        res = db.execute(
+            update(Community)
+            .where(Community.id == c.id, Community.avg_price.is_(None))
+            .values(values)
+            .execution_options(synchronize_session=False)
+        )
+        if not res.rowcount:
+            continue
         updated += 1
 
         # 统计置信度分布
@@ -351,13 +369,11 @@ def run_estimation(db: Session) -> dict:
 
         d = c.district or "未知"
         stats_by_district.setdefault(d, []).append(result['price'])
-        
+
         # 本轮生成的估算值不回流到 nearby_prices：只有用户核实的真实价格
         # 才能作为后续插值基准，避免自指误差传播。
 
-    db.commit()
-
-    # 3. 写入数据版本记录
+    # 3. 写入数据版本记录（循环后 add，与主表更新合并为一次 commit）
     version = DataVersion(
         source="estimated",
         category="community",
@@ -375,7 +391,7 @@ def run_estimation(db: Session) -> dict:
         },
     )
     db.add(version)
-    db.commit()
+    db.commit()  # 全函数仅此一次 commit
 
     # 4. 失效地图缓存
     from app.services import map_cache
