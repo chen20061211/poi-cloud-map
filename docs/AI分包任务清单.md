@@ -184,12 +184,12 @@ cd backend && py -3.11 -m pytest tests/ -q
 
 ### 【任务 9】服务器同步到最新代码 —— 部署（P1，需你/有服务器权限的人做）
 
-**现状问题**：服务器 HEAD 停在旧版 `9267200`，本轮框选、房产预估、AI 建议等新代码都没上服务器（Gitee 私有仓库无凭据导致 `git pull` 失败）。
+**现状问题（历史记录）**：服务器 HEAD 曾停在旧版 `9267200`，本轮框选、房产预估、AI 建议等新代码没上服务器（当时 Gitee 私有仓库无凭据导致 `git pull` 失败）。该阻塞已于 2026-11-08 仓库公开后消除。
 
-**要做的**：见 `docs/服务器同步指南.md`，三选一：
-- 方案 A：Gitee 仓库设为公开 → `git pull` + `docker compose up -d --build`
-- 方案 B：Gitee 私人令牌
-- 方案 C：`scp` 直传
+**要做的**：见 `docs/服务器同步指南.md` §0.6（仓库已公开，服务器直接 `git pull origin main` + 重建前后端）：
+- 方案 A（已采用）：公开仓库 → `git pull` + `docker compose build backend frontend`
+- 方案 B（备用）：Gitee 私人令牌
+- 方案 C（备用）：`scp` 直传
 
 **验收命令**：`curl -s http://localhost/api/health`，预期返回 `version=1.0.0, status=ok`。
 
