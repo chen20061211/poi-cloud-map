@@ -1444,3 +1444,63 @@ def test_admin_read_endpoints_require_admin():
     assert targets <= set(seen), f"缺少路由：{targets - set(seen)}"
     for path, names in seen.items():
         assert "require_admin" in names, f"{path} 未挂 require_admin，实际依赖：{names}"
+
+
+# ============ 周边列表 → 信息卡 ============
+class TestNearbyCardDetail:
+    """周边查询结果要能直接喂给地图弹窗：字段齐全，且距离不被详情覆盖。"""
+
+    def _fake_db(self, rows):
+        db = MagicMock()
+        db.query.return_value.filter.return_value.all.return_value = rows
+        return db
+
+    def test_community_item_gets_full_popup_fields(self):
+        from app.services import poi_service as svc
+
+        community = SimpleNamespace(
+            id=7, name="鹏益花园", lng=114.09, lat=22.56,
+            avg_price=61000, built_year=1998,
+            price_low=52000, price_high=70000, confidence=0.72,
+            property_fee=2.5,
+            facilities=[{"type": "地铁"}, {"type": "医院"}, {"type": "地铁"}],
+            district="福田区", address="八卦一路", source="estimated",
+        )
+        db = self._fake_db([community])
+        items = [{"id": 7, "name": "鹏益花园", "lng": 114.09, "lat": 22.56,
+                  "avg_price": 61000, "built_year": 1998, "address": "八卦一路",
+                  "distance": 130}]
+        out = svc._enrich_nearby(db, Community, svc._map_community, items)
+
+        assert out[0]["distance"] == 130
+        assert out[0]["price_low"] == 52000 and out[0]["price_high"] == 70000
+        assert out[0]["confidence"] == 0.72
+        assert out[0]["property_fee"] == 2.5
+        assert out[0]["facility_types"] == ["医院", "地铁"]
+        assert out[0]["district"] == "福田区"
+        assert out[0]["source"] == "estimated"
+
+    def test_bank_item_gets_business_hours_and_district(self):
+        from app.models.poi import Bank
+        from app.services import poi_service as svc
+
+        bank = SimpleNamespace(
+            id=3, name="招商银行(八卦岭支行)", lng=114.09, lat=22.56,
+            bank_type="支行", address="八卦一路", district="福田区",
+            phone="0755-12345678", service_type="自助银行",
+            business_hours="09:00-17:00",
+        )
+        db = self._fake_db([bank])
+        items = [{"id": 3, "name": "招商银行(八卦岭支行)", "distance": 260}]
+        out = svc._enrich_nearby(db, Bank, svc._map_bank, items)
+
+        assert out[0]["distance"] == 260
+        assert out[0]["business_hours"] == "09:00-17:00"
+        assert out[0]["district"] == "福田区"
+
+    def test_empty_list_skips_query(self):
+        from app.services import poi_service as svc
+
+        db = self._fake_db([])
+        assert svc._enrich_nearby(db, Community, svc._map_community, []) == []
+        db.query.assert_not_called()

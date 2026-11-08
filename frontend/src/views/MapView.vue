@@ -119,9 +119,15 @@
       <button class="close" aria-label="关闭提示" @click="pageError = ''">×</button>
     </div>
 
-    <!-- 信息弹窗（自定义，尽量跟随 marker 的像素位置） -->
-    <div v-if="popup.visible" class="info-popup" :style="popup.style">
-      <button class="close" aria-label="关闭弹窗" @click="popup.visible = false">×</button>
+    <!-- 信息弹窗（自定义；从图钉点开时跟随 marker，从周边列表点开时贴在面板旁） -->
+    <div
+      v-if="popup.visible"
+      class="info-popup"
+      :class="{ 'from-panel': popup.anchor === 'panel' }"
+      :style="popup.style"
+      @click.stop
+    >
+      <button class="close" aria-label="关闭弹窗" @click="closePopup">×</button>
       <!-- 聚合簇：先给信息，不再一点就放大地图 -->
       <template v-if="popup.type === 'cluster'">
         <h4>{{ popup.data.title }}</h4>
@@ -140,6 +146,10 @@
       </template>
       <template v-else-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
+        <p v-if="popup.anchor === 'panel' && popup.data._nearbyFrom" class="nearby-from">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l4-4M4 12l4 4M20 12l-4-4M20 12l-4 4"/></svg>距 {{ popup.data._nearbyFrom }}
+          <span v-if="popup.data._nearbyDistance != null" class="mono">{{ (popup.data._nearbyDistance / 1000).toFixed(2) }} km</span>
+        </p>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         <p v-if="popup.data.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ popup.data.phone }}</p>
@@ -150,6 +160,10 @@
       </template>
       <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
+        <p v-if="popup.anchor === 'panel' && popup.data._nearbyFrom" class="nearby-from">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l4-4M4 12l4 4M20 12l-4-4M20 12l-4 4"/></svg>距 {{ popup.data._nearbyFrom }}
+          <span v-if="popup.data._nearbyDistance != null" class="mono">{{ (popup.data._nearbyDistance / 1000).toFixed(2) }} km</span>
+        </p>
         <!-- 价格 hero：大数字均价 + 经验波动带区间条 + 启发式可信度 -->
         <div v-if="popup.data.avg_price" class="price-hero">
           <div class="price-main">
@@ -186,8 +200,9 @@
       </template>
     </div>
 
-    <!-- 关联查询结果面板 -->
-    <div v-if="nearby.visible" class="nearby-panel" role="region" :aria-label="nearby.title">      <div class="nearby-head">
+    <!-- 关联查询结果面板：每条名称都是一个按钮，点开对应点位的信息卡（同时只保留一张） -->
+    <div v-if="nearby.visible" ref="nearbyEl" class="nearby-panel" role="region" :aria-label="nearby.title">
+      <div class="nearby-head">
         <strong>{{ nearby.title }}</strong>
         <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
       </div>
@@ -201,11 +216,20 @@
         </div>
         <!-- 空态 -->
         <p v-else-if="!nearby.items.length" class="empty">附近暂时没有找到相关点位，换个点试试吧</p>
-        <!-- 数据列表 -->
+        <!-- 数据列表：点名称看详情；当前展示卡片的那一项高亮 -->
         <template v-else>
-          <div v-for="item in nearby.items" :key="item.id" class="nearby-item" role="listitem">
-            <span class="n-name">{{ item.name }}</span>
-            <span class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+          <div v-for="item in nearby.items" :key="item.id" class="nearby-row" role="listitem">
+            <button
+              type="button"
+              class="nearby-item is-link"
+              :class="{ active: nearby.activeKey === nearbyItemKey(nearbyItemType(), item) }"
+              :aria-label="`查看 ${item.name} 的信息`"
+              :title="`查看 ${item.name} 的信息`"
+              @click.stop="selectNearbyItem(item)"
+            >
+              <span class="n-name"><span class="s-dot" :class="nearbyItemType()" aria-hidden="true"></span>{{ item.name }}</span>
+              <span class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+            </button>
           </div>
         </template>
       </div>
@@ -285,6 +309,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
+import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../utils/nearbyCard.js'
 import {
   fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
   fetchPoiSearch,
@@ -292,6 +317,7 @@ import {
 
 const mapEl = ref(null)
 const searchEl = ref(null)
+const nearbyEl = ref(null) // 周边面板：从列表点开的卡片贴着它摆位
 const loading = ref(false)
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
@@ -341,7 +367,10 @@ const showHeatmap = ref(false) // 热力图开关状态
 let heatmap = null // 热力图实例
 let heatmapLoading = false // 高德插件异步加载中，避免重复发起加载
 let heatmapAvailable = true // 插件 / Canvas 不可用时降级为关闭，不留假开关
-const popup = reactive({ visible: false, type: 'bank', data: {}, style: {} })
+// anchor='panel' 表示这张卡是从周边列表点开的（贴在面板旁、不随图钉坐标漂移）
+const popup = reactive({ visible: false, type: 'bank', data: {}, style: {}, anchor: 'point' })
+let popupOpenedAt = 0 // 打开时间戳：忽略 AMap 图钉点击冒泡到 document 的那一次 click
+let selectedMarker = null // 从列表点开时临时高亮的图钉（图层关闭时也能看到点位在哪）
 const nearby = reactive({
   visible: false,
   title: '',
@@ -350,6 +379,7 @@ const nearby = reactive({
   error: '',
   type: '',
   data: null, // 保存查询参数，便于「重试」
+  activeKey: '', // 当前展示信息卡的列表项，同一时刻只有一张卡
 })
 // 框选查询状态
 const boxing = ref(false)
@@ -439,6 +469,7 @@ onMounted(() => {
   initMap()
   document.addEventListener('visibilitychange', refreshOnFocus)
   document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onKeyDown)
 })
 
 // 切回页面时校验点位是否变化（审核通过的新增/纠错会改主表）：
@@ -468,6 +499,8 @@ onBeforeUnmount(() => {
   boxGate.invalidate()
   document.removeEventListener('visibilitychange', refreshOnFocus)
   document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onKeyDown)
+  clearSelectedPoint()
   // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
   window.removeEventListener('pointermove', onSliderMove)
   window.removeEventListener('pointerup', onSliderUp)
@@ -502,10 +535,40 @@ onBeforeUnmount(() => {
   }
 })
 
-// 点击地图 / 页面其它区域时收起搜索结果，避免下拉一直浮在地图上
+// 点击地图 / 页面其它区域时：收起搜索结果，并关掉当前点位信息卡。
+// 卡片内部、周边面板内部（含关闭/重试/框选详情）都不算「空白处」。
 function onDocClick(e) {
-  if (!search.open) return
-  if (searchEl.value && !searchEl.value.contains(e.target)) search.open = false
+  if (search.open && searchEl.value && !searchEl.value.contains(e.target)) search.open = false
+  if (!popup.visible) return
+  // AMap 图钉的 click 会冒泡到 document；openPopup 刚执行过就不当作点空白
+  if (Date.now() - popupOpenedAt < 120) return
+  const t = e.target
+  if (t?.closest?.('.info-popup')) return
+  if (t?.closest?.('.nearby-panel')) {
+    // 面板内的空白区域同样算「点空白处」；列表项 / 重试 / 关闭等控件不误关
+    if (t?.closest?.('button, a, input, [role="button"]')) return
+    closePopup()
+    return
+  }
+  closePopup()
+}
+
+// Esc 关闭信息卡（与「点空白处」等价，键盘用户也能退出）
+function onKeyDown(e) {
+  if (e.key === 'Escape' && popup.visible) closePopup()
+}
+
+// 统一关闭入口：卡片、列表选中高亮、临时图钉一起复位，避免留下半套状态
+function closePopup() {
+  popup.visible = false
+  popup.anchor = 'point'
+  nearby.activeKey = ''
+  clearSelectedPoint()
+}
+
+// 周边列表项的反面类型：银行 → 小区，小区 → 银行
+function nearbyItemType() {
+  return nearby.type === 'bank' ? 'community' : 'bank'
 }
 
 // ============ 地址 / 名称搜索 ============
@@ -744,6 +807,12 @@ async function initMap() {
       }
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
+      // 点地图空白处收起信息卡。高德内部对 DOM 事件的处理各版本不一致，
+      // 这里与 document click 双保险：刚由其它交互打开卡片时忽略同一次点击。
+      map.on('click', () => {
+        if (!popup.visible || Date.now() - popupOpenedAt < 120) return
+        closePopup()
+      })
       // 地图拖动/缩放时，让已打开的弹窗跟随图钉重新定位（rAF 节流，避免拖动高频触发 DOM 抖动）
       const schedulePopup = () => {
         if (popupRaf) return
@@ -1103,7 +1172,7 @@ function applyHighlight() {
 function toggleLayer(key) {
   if (key !== 'bank' && key !== 'community') return
   layers[key] = !layers[key]
-  popup.visible = false
+  closePopup()
   // 热力图数据来自全量小区；关掉小区图层时同步关掉，避免「开关亮着却没有图」
   if (key === 'community' && !layers.community && showHeatmap.value) {
     showHeatmap.value = false
@@ -1235,6 +1304,11 @@ function resetView() {
 // 地图拖动/缩放后重新调用即可让弹窗始终跟随图钉。
 function positionPopup() {
   if (!popup.visible || !popup.data) return
+  // 从周边列表点开的卡片贴着面板摆，不随图钉坐标漂移（图层没开时也能稳定显示）
+  if (popup.anchor === 'panel') {
+    positionPanelPopup()
+    return
+  }
   const lng = Number(popup.data.lng)
   const lat = Number(popup.data.lat)
   const w = mapEl.value?.clientWidth || 0
@@ -1259,12 +1333,74 @@ function positionPopup() {
   popup.style = { left: `${left}px`, top: `${top}px` }
 }
 
-// 打开弹窗：绑定数据 + 初次定位
-function openPopup(type, data) {
+// 列表点开的卡片：优先贴在面板右侧，与列表顶端对齐；窄屏改放面板下方
+function positionPanelPopup() {
+  const container = mapEl.value
+  const panel = nearbyEl.value
+  if (!container) return
+  const cr = container.getBoundingClientRect()
+  const pr = panel?.getBoundingClientRect()
+    || { left: cr.left + 16, top: cr.top + 180, right: cr.left + 276, bottom: cr.top + 500 }
+  const pos = panelPopupPosition(cr, pr)
+  popup.style = { left: `${pos.left}px`, top: `${pos.top}px` }
+}
+
+// 打开弹窗：绑定数据 + 初次定位。同一时刻只有一张卡，新的直接覆盖旧的。
+function openPopup(type, data, anchor = 'point') {
   popup.type = type
   popup.data = data
+  popup.anchor = anchor
   popup.visible = true
+  popupOpenedAt = Date.now()
+  if (anchor !== 'panel') {
+    nearby.activeKey = ''
+    clearSelectedPoint()
+  }
   positionPopup()
+}
+
+// 从周边列表点一条：数据优先取已载入图层的完整点位，卡片与面板并排
+function selectNearbyItem(item) {
+  const kind = nearbyItemType()
+  const full = layerCache[kind].loaded
+    ? layerCache[kind].rows.find((r) => r.id === item.id)
+    : null
+  const data = buildNearbyCardData(item, full, nearby.data?.name || '')
+  nearby.activeKey = nearbyItemKey(kind, item)
+  openPopup(kind, data, 'panel')
+  focusSelectedPoint(data, kind)
+}
+
+// 列表点开时在地图上补一枚临时图钉：图层关闭 / 点位被聚合时也能看到它在哪；
+// 点位不在当前视野则平移过去（不改缩放级别）。关闭卡片时一并清掉。
+function focusSelectedPoint(data, kind) {
+  clearSelectedPoint()
+  const lng = Number(data?.lng)
+  const lat = Number(data?.lat)
+  if (!map || !window.AMap || !Number.isFinite(lng) || !Number.isFinite(lat)) return
+  try {
+    selectedMarker = new window.AMap.Marker({
+      position: [lng, lat],
+      icon: getPinIcons()[kind],
+      anchor: 'bottom-center',
+      zIndex: 260,
+      title: data.name || '',
+    })
+    selectedMarker.setMap(map)
+    const bounds = map.getBounds?.()
+    if (bounds && typeof bounds.contains === 'function'
+        && !bounds.contains(new window.AMap.LngLat(lng, lat))) {
+      map.panTo([lng, lat])
+    }
+  } catch (e) {
+    clearSelectedPoint()
+  }
+}
+
+function clearSelectedPoint() {
+  if (!selectedMarker) return
+  try { selectedMarker.setMap(null) } catch (e) { /* 地图可能已销毁 */ }
+  selectedMarker = null
 }
 
 // ============ 小区弹窗价格 hero ============
@@ -1357,7 +1493,7 @@ function zoomIntoCluster(data) {
   }
   const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, target))
   map.setZoomAndCenter(nz, [data.lng, data.lat])
-  popup.visible = false
+  closePopup()
 }
 
 async function showNearby(type, data) {
@@ -1368,6 +1504,7 @@ async function showNearby(type, data) {
   nearby.title = type === 'bank' ? `${data.name} 服务范围内的小区` : `${data.name} 周边的银行`
   nearby.items = []
   nearby.error = ''
+  nearby.activeKey = '' // 新列表与旧卡片不再对应，清掉旧高亮
   nearby.loading = true
   try {
     const res = type === 'bank'
@@ -1384,10 +1521,13 @@ async function showNearby(type, data) {
   }
 }
 
-// 关闭周边面板：隐藏并 invalidate，避免关闭后旧响应回填
+// 关闭周边面板：隐藏并 invalidate，避免关闭后旧响应回填；
+// 若信息卡是从这个列表点开的，一起收起（列表都没了，卡片不该孤零零留着）
 function closeNearby() {
   nearbyGate.invalidate()
   nearby.visible = false
+  nearby.activeKey = ''
+  if (popup.anchor === 'panel') closePopup()
 }
 
 function retryNearby() {
@@ -1417,7 +1557,7 @@ function toggleBoxSelect() {
   }
   // 关闭其它面板，进入框选模式
   closeNearby()
-  popup.visible = false
+  closePopup()
   if (box.visible || boxRect) closeBox()
   boxing.value = true
   // 复用同一个 MouseTool：旧实现每次框选都 new 一个实例且 draw 监听不解绑，
@@ -1748,7 +1888,8 @@ function closeBox() {
 
 .info-popup {
   position: absolute;
-  z-index: 20;
+  /* 高于周边面板：窄屏卡片贴到面板下方时仍完整可见，不被列表盖住 */
+  z-index: 24;
   background: var(--glass);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1756,6 +1897,9 @@ function closeBox() {
   padding: 16px 18px;
   min-width: 200px;
   max-width: min(300px, calc(100vw - 32px));
+  /* 小区卡片字段较多，短屏幕 / 贴面板时保证底部不被裁切 */
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
 }
 .info-popup h4 {
   font-size: 15px;
@@ -1769,6 +1913,23 @@ function closeBox() {
   color: var(--t2);
   margin: 4px 0;
   word-break: break-word;
+}
+/* 从周边列表点开：左侧品蓝竖线 + 一行「距 X 0.13km」来源说明 */
+.info-popup.from-panel {
+  border-left: 3px solid var(--brand);
+}
+.info-popup .nearby-from {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: -2px 0 8px;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+.info-popup .nearby-from .mono {
+  color: var(--brand);
+  font-weight: 600;
 }
 .info-popup .tag {
   display: inline-block;
@@ -1993,6 +2154,22 @@ function closeBox() {
   padding: 8px 16px;
   font-size: 13px;
 }
+/* 关联结果行整体可点：点小区名 / 银行名即弹出该点位信息卡 */
+.nearby-item.is-link {
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  background: transparent;
+  border-left: 3px solid transparent;
+  padding-left: 13px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.nearby-item.is-link:hover { background: var(--brand-50); }
+.nearby-item.is-link.active {
+  background: var(--brand-50);
+  border-left-color: var(--brand);
+}
+.nearby-item.is-link.active .n-name { color: var(--brand); font-weight: 600; }
 .n-name { color: var(--t1); word-break: break-word; }
 /* 行内小图标：替代系统 emoji，统一为线性 SVG */
 .ico {

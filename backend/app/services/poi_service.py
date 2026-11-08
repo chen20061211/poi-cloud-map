@@ -255,6 +255,22 @@ def _map_community(c: Community) -> dict:
     }
 
 
+def _enrich_nearby(db: Session, model, serializer, items: list[dict]) -> list[dict]:
+    """周边列表补齐「点名称看详情」所需的字段。
+
+    空间查询只 SELECT 距离与展示摘要（PostGIS 分支刻意不把 JSONB 配套整包拉出来），
+    这里按 id 一次 IN 查询取回 ORM 对象，合并地图弹窗同款轻量结构：
+    小区拿到估价区间 / 可信度 / 物业费 / 配套类别 / 区县，银行拿到营业时间 / 区县。
+    合并顺序为「详情在前、距离结果在后」，保证 distance 与空间查询的原值不被覆盖。
+    """
+    ids = [x["id"] for x in items]
+    if not ids:
+        return items
+    rows = db.query(model).filter(model.id.in_(ids)).all()
+    detail = {r.id: serializer(r) for r in rows}
+    return [{**detail.get(x["id"], {}), **x} for x in items]
+
+
 def list_banks(db: Session, city: str | None = None, district: str | None = None,
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
@@ -531,7 +547,7 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
         near.sort(key=lambda x: x["distance"])
 
     truncated = len(near) > NEARBY_RESULT_LIMIT
-    near = near[:NEARBY_RESULT_LIMIT]
+    near = _enrich_nearby(db, Bank, _map_bank, near[:NEARBY_RESULT_LIMIT])
     _log_query(db, "nearby", community.name, community.city, community.district,
                {"radius": radius_m, "truncated": truncated}, len(near))
     return {
@@ -577,7 +593,7 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
                 }, "distance": round(d)})
         near.sort(key=lambda x: x["distance"])
     truncated = len(near) > NEARBY_RESULT_LIMIT
-    near = near[:NEARBY_RESULT_LIMIT]
+    near = _enrich_nearby(db, Community, _map_community, near[:NEARBY_RESULT_LIMIT])
     return {
         "bank": {"id": bank.id, "name": bank.name, "lng": bank.lng, "lat": bank.lat},
         "communities": near,
