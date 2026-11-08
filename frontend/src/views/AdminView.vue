@@ -236,6 +236,15 @@ function showToast(typeText, text) {
   toastTimer = setTimeout(() => { toast.value = null }, 4000)
 }
 
+// 三态鉴权下的错误翻译：直接把 axios 的英文消息贴给用户，管理端看不懂
+// 也不知道去哪补令牌；401/503 明确指向「管理令牌」这一处可操作的位置。
+function adminErrText(e, prefix) {
+  const st = e?.response?.status
+  if (st === 401) return `${prefix}：管理令牌无效，请在下方「管理令牌」输入正确的值`
+  if (st === 503) return `${prefix}：服务端未配置审核令牌（ADMIN_TOKEN），管理接口已按 fail-closed 禁用`
+  return `${prefix}：${e?.message || '网络异常，请稍后重试'}`
+}
+
 async function loadTasks() {
   tasksLoading.value = true
   tasksError.value = ''
@@ -243,7 +252,7 @@ async function loadTasks() {
     const res = await listCrawlTasks()
     tasks.value = res.items || []
   } catch (e) {
-    tasksError.value = '任务列表加载失败：' + (e?.message || '网络异常，请稍后重试')
+    tasksError.value = adminErrText(e, '任务列表加载失败')
   } finally {
     tasksLoading.value = false
   }
@@ -257,7 +266,7 @@ async function loadCorrections() {
     const res = await fetchCorrections('pending')
     corrections.value = res.items || []
   } catch (e) {
-    corrError.value = '审核队列加载失败：' + (e?.message || '网络异常，请稍后重试')
+    corrError.value = adminErrText(e, '审核队列加载失败')
   } finally {
     corrLoading.value = false
   }
@@ -349,7 +358,7 @@ async function loadVersions() {
     versions.value = res.items || []
   } catch (e) {
     // 失败与「暂无版本记录」区分开，不要把失败伪装成空数据
-    verError.value = '版本记录加载失败：' + (e?.message || '网络异常，请稍后重试')
+    verError.value = adminErrText(e, '版本记录加载失败')
     versions.value = []
   } finally {
     verLoading.value = false
@@ -424,6 +433,12 @@ function saveAdminToken() {
   setAdminToken(t)
   tokenSaved.value = !!t
   showToast(t ? 'success' : 'info', t ? '管理令牌已保存到本次会话' : '已清除管理令牌')
+  // 立刻按新令牌重拉三个管理端只读接口：
+  // 抓取任务 / 纠错队列 / 版本留痕现在都要 X-Admin-Token，若只保存不重载，
+  // 用户填完令牌看到的仍是上次 401 留下的「加载失败」，会以为令牌无效。
+  loadTasks()
+  loadCorrections()
+  loadVersions()
 }
 
 function sourceText(s) {
