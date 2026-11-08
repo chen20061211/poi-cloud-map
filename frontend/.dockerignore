@@ -1,4 +1,9 @@
 node_modules
 dist
 .git
-.env
+
+# 注意：不要在这里忽略 .env。
+# Vite 在 build 阶段会把 import.meta.env.VITE_* 内联进产物；若 .env 不在构建上下文里，
+# 构建仍然成功，但 Key 为空 —— 运行时报「未配置高德 Key」，页面能开、地图全白。
+# .env 仍由 .gitignore 排除（不进版本库），且多阶段构建的最终镜像只 COPY dist，
+# 不会把 .env 带进交付镜像。
