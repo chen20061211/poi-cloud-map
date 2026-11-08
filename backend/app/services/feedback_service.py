@@ -31,7 +31,11 @@ def submit_correction(db: Session, target_type: str, target_id: int | None,
 
     同时生成 AI 辅助审核建议：配置了大模型密钥时调用 LLM，
     否则/失败时自动降级为本地规则引擎，**不影响提交主流程**。
-    非法 target_type 或越权字段抛 ValueError，由路由层转成 HTTP 400。
+    非法 target_type / 越权字段 / 目标记录不存在均抛 ValueError，由路由层转成 400。
+
+    必须校验目标存在：否则任意 target_id（如 999999999）都能入队，
+    审核时 _apply_correction 查不到行会返回 applied=False，记录永久停在
+    pending，管理员反复点「通过」也无解，队列被垃圾数据污染。
     """
     if target_type not in (*ai_service.EDITABLE_FIELDS.keys(), *FEEDBACK_ONLY_TYPES):
         raise ValueError(f"不支持的纠错类型：{target_type}")
@@ -40,6 +44,12 @@ def submit_correction(db: Session, target_type: str, target_id: int | None,
             raise ValueError(f"字段 {field} 不在可纠错白名单内")
         if not target_id:
             raise ValueError("对已有 POI 纠错必须提供 target_id")
+        model = Bank if target_type == "bank" else Community
+        if db.get(model, target_id) is None:
+            raise ValueError(
+                f"目标记录不存在（{target_type} id={target_id}），"
+                "可能已被清理，请刷新页面后重新选择"
+            )
 
     assessment = ai_service.assess_correction(
         target_type, field, old_value, new_value, note

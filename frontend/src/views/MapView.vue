@@ -994,6 +994,10 @@ function clearMarkers() {
   markerPool.clear()
   markers = []
   pointData = []
+  // 计数器必须跟着清空：两个图层都关掉时走 clearMarkers 早退分支，
+  // 若不复位，顶部仍显示上一次的「1787 / 2115」，与空地图自相矛盾。
+  counts.bank = 0
+  counts.community = 0
 }
 
 // 自定义图志点位：银行=图钉红，小区=藏青，底部尖端对准坐标

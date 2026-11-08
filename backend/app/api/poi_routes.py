@@ -88,9 +88,13 @@ def trigger_crawl(
     return {"task_id": task_id, "status": "started"}
 
 
-@router.get("/crawl/tasks", summary="查询最近 20 条抓取任务")
+@router.get("/crawl/tasks", summary="查询最近 20 条抓取任务",
+            dependencies=[Depends(require_admin)])
 def list_crawl_tasks(db: Session = Depends(get_db)):
-    """返回任务状态、抓到条数、新增条数与失败原因（失败可观测）。"""
+    """返回任务状态、抓到条数、新增条数与失败原因（失败可观测）。
+
+    管理端数据（含触发人、失败原因、抓取范围），与审核写接口同一套三态鉴权。
+    """
     from app.models.poi import CrawlTask
 
     tasks = db.query(CrawlTask).order_by(CrawlTask.id.desc()).limit(20).all()
@@ -200,6 +204,33 @@ def search_pois(
     return search_service.search_pois(db, keyword, layer_list, lng, lat, limit)
 
 
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """按 RFC 9110 §13.1.2 判断 If-None-Match 是否命中当前 ETag。
+
+    浏览器一般原样回放 ETag，但中间代理 / CDN / 客户端库可能发送：
+      - `W/"abc"`：弱验证器前缀，资源语义未变即可复用缓存；
+      - `"old", "abc"`：多个候选值（例如代理汇总了多次请求）；
+      - `*`：通配，表示「任何当前表示都算命中」。
+    早期实现用 `header == etag` 严格比较，以上三种都会漏判成 200，
+    白白重传 1.3MB 全量点位。
+    """
+    if not if_none_match:
+        return False
+    raw = if_none_match.strip()
+    if raw == "*":
+        return True
+    target = etag.strip().strip('"')
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token.strip('"') == target:
+            return True
+    return False
+
+
 def _map_etag(version_id: int, city: str | None, district: str | None,
               layer_list: list[str] | None,
               min_lng: float | None, min_lat: float | None,
@@ -278,7 +309,7 @@ def get_map_points(
         "Vary": "Accept-Encoding",
     }
 
-    if request.headers.get("if-none-match") == etag:
+    if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=cache_headers)
 
     response = JSONResponse(content=result)
@@ -351,12 +382,17 @@ def price_distribution(city: str | None = Query(None, max_length=64),
     return {"items": poi_service.price_distribution(db, city)}
 
 
-@router.get("/data-versions", summary="数据版本记录（变更留痕）")
+@router.get("/data-versions", summary="数据版本记录（变更留痕）",
+            dependencies=[Depends(require_admin)])
 def data_versions(
     limit: int = Query(20, ge=1, le=100, description="返回条数"),
     db: Session = Depends(get_db),
 ):
-    """每次抓取 / 用户纠错对主表的影响条数与时间，供管理端追溯。"""
+    """每次抓取 / 用户纠错对主表的影响条数与时间，供管理端追溯。
+
+    管理端数据（含抓取错误详情与变更明细），与审核写接口同一套三态鉴权：
+    配了 ADMIN_TOKEN 必须带 X-Admin-Token；fail-closed 时匿名不可读。
+    """
     return {"items": poi_service.list_data_versions(db, limit)}
 
 
@@ -387,12 +423,18 @@ def submit_correction(body: CorrectionIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-@router.get("/corrections", summary="纠错审核队列")
+@router.get("/corrections", summary="纠错审核队列",
+            dependencies=[Depends(require_admin)])
 def list_corrections(
     status: Literal["pending", "approved", "rejected"] | None = Query(None),
     db: Session = Depends(get_db),
 ):
-    """管理端按状态查看队列，含字段、新旧值、AI 审核建议与审核人。"""
+    """管理端按状态查看队列，含字段、新旧值、AI 审核建议与审核人。
+
+    队列里是用户提交的原始文本（备注可能含个人信息），属管理端数据，
+    不能公网匿名可读：与审核写接口共用三态鉴权，配了 ADMIN_TOKEN
+    必须带 X-Admin-Token。
+    """
     items = feedback_service.list_corrections(db, status)
     return {
         "items": [

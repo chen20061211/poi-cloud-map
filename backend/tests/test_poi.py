@@ -1176,3 +1176,96 @@ def test_require_admin_three_states_and_health_auth(monkeypatch):
     assert 'auth_state = "token"' in src
     assert 'auth_state = "demo"' in src
     assert 'auth_state = "locked"' in src
+
+
+# ============ 11-08 第二轮回归：纠错目标校验 / ETag 协商 / 管理端只读鉴权 ============
+def _sqlite_session():
+    """建一个内存 SQLite 会话（与 conftest 同口径），不依赖真实 PostgreSQL。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    import app.models.poi  # noqa: F401  确保模型已注册到 Base.metadata
+
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, future=True)()
+
+
+def test_submit_correction_rejects_missing_target():
+    """target_id 不存在时必须 400，不能把垃圾数据塞进审核队列。
+
+    早前只校验 target_id 非空，任意 id（如 999999999）都能入队；审核时
+    _apply_correction 查不到行返回 applied=False，记录永久停在 pending，
+    管理员反复点「通过」也无解。
+    """
+    import pytest
+    from app.services import feedback_service
+
+    db = _sqlite_session()
+    with pytest.raises(ValueError) as ei:
+        feedback_service.submit_correction(
+            db, "bank", 999999999, "不存在的银行", "name", "旧名", "新名",
+        )
+    assert "不存在" in str(ei.value)
+
+
+def test_submit_correction_accepts_existing_target():
+    """目标存在时正常入队，返回 pending 与 AI 建议。"""
+    from app.models.poi import Bank
+    from app.services import feedback_service
+
+    db = _sqlite_session()
+    bank = Bank(poi_id="B0TEST0001", name="招商银行测试支行", city="深圳市",
+                district="福田区", lng=114.05, lat=22.54, is_active=True)
+    db.add(bank)
+    db.commit()
+
+    res = feedback_service.submit_correction(
+        db, "bank", bank.id, bank.name, "name", "旧名", "新名",
+    )
+    assert res["status"] == "pending"
+    assert res["id"] > 0
+
+
+def test_etag_matches_handles_weak_list_and_wildcard():
+    """If-None-Match 需支持弱验证器、多值列表与 * 通配（RFC 9110）。"""
+    from app.api.poi_routes import _etag_matches
+
+    etag = '"abc123"'
+    assert _etag_matches(None, etag) is False
+    assert _etag_matches("", etag) is False
+    assert _etag_matches(etag, etag) is True
+    # 弱验证器前缀
+    assert _etag_matches('W/"abc123"', etag) is True
+    # 多值列表：命中其一即可
+    assert _etag_matches('"other", "abc123"', etag) is True
+    assert _etag_matches('"other", W/"abc123"', etag) is True
+    assert _etag_matches('"other", "third"', etag) is False
+    # 通配
+    assert _etag_matches("*", etag) is True
+    # 空 token 不应误命中
+    assert _etag_matches(" , ", etag) is False
+
+
+def test_admin_read_endpoints_require_admin():
+    """/crawl/tasks、/corrections GET、/data-versions 必须挂 require_admin。
+
+    这三个是管理端只读数据（抓取错误、用户备注、变更明细），此前匿名可读，
+    公网部署下等于把审核队列暴露给任何人。
+    """
+    from app.api import poi_routes as routes
+
+    # dependencies=[Depends(...)] 不体现在函数签名里，直接查 FastAPI 路由表：
+    # APIRoute.dependant.dependencies 会包含 require_admin。
+    # router 自带 prefix="/poi"，在 main.py 里再挂 /api；这里查的是路由表原始 path
+    targets = {"/poi/crawl/tasks", "/poi/corrections", "/poi/data-versions"}
+    seen = {}
+    for r in routes.router.routes:
+        if getattr(r, "path", None) in targets:
+            names = {
+                getattr(d.call, "__name__", "") for d in r.dependant.dependencies
+            }
+            seen.setdefault(r.path, set()).update(names)
+    assert targets <= set(seen), f"缺少路由：{targets - set(seen)}"
+    for path, names in seen.items():
+        assert "require_admin" in names, f"{path} 未挂 require_admin，实际依赖：{names}"

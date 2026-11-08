@@ -73,7 +73,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchHealth } from './api/poi.js'
 import MapView from './views/MapView.vue'
 import './styles/global.css'
@@ -124,16 +124,42 @@ const today = new Date().toLocaleDateString('zh-CN', {
   weekday: 'long',
 })
 
-onMounted(async () => {
-  // 真实探活：后端 /api/health 会连库检查，数据库异常时状态灯变红
+// 状态灯必须能自己变红：只在 onMounted 探活一次的话，页面开半小时后
+// 后端挂了、数据库断了，灯还是绿的，反而掩盖故障。改为 60s 轮询，
+// 切回标签页时立即补一次（后台标签的定时器会被浏览器节流）。
+const HEALTH_INTERVAL = 60000
+let healthTimer = null
+let healthSeq = 0
+
+async function probeHealth() {
+  const seq = ++healthSeq
   try {
     const r = await fetchHealth()
+    if (seq !== healthSeq) return // 已有更新的探活结果，丢弃本次
     healthy.value = r.status === 'ok'
     version.value = r.version || version.value
     aiMode.value = r.ai || 'rules'
   } catch {
+    if (seq !== healthSeq) return
     healthy.value = false
   }
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') probeHealth()
+}
+
+onMounted(() => {
+  // 真实探活：后端 /api/health 会连库检查，数据库异常时状态灯变红
+  probeHealth()
+  healthTimer = setInterval(probeHealth, HEALTH_INTERVAL)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+onBeforeUnmount(() => {
+  healthSeq += 1 // 卸载后在途响应不再改状态
+  if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 

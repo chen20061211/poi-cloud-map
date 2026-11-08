@@ -238,11 +238,13 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.include_router(poi_router, prefix="/api")
 
 
-@app.get("/api/health", tags=["system"], summary="健康检查（经 nginx 反代）",
-         include_in_schema=False)
-@app.get("/health", tags=["system"], summary="健康检查（容器内部探活）")
-def health():
-    """探活 + 依赖状态。数据库不可用时返回 503，供 Compose healthcheck / 前端状态灯使用。"""
+def _health_response() -> JSONResponse:
+    """探活实际逻辑：连库校验 + 鉴权三态，返回带状态码的 JSON。
+
+    两个路径共用同一份实现，但各自是独立的处理函数——若直接把两个
+    @app.api_route 叠加在同一个函数上，FastAPI 会用同一个函数名生成
+    operation_id，OpenAPI 装配时抛 Duplicate Operation ID 警告。
+    """
     db_ok = True
     try:
         with engine.connect() as conn:
@@ -267,6 +269,22 @@ def health():
         "auth": auth_state,
     }
     return JSONResponse(content=payload, status_code=200 if db_ok else 503)
+
+
+# 显式声明 HEAD：FastAPI 的 @app.get 只注册 GET，不会像 Starlette Route 那样
+# 自动补 HEAD，导致 `curl -I /api/health`、部分云监控 / 负载均衡的 HEAD 探测
+# 拿到 405，把存活实例误判为故障。探活接口必须同时支持 HEAD。
+@app.api_route("/api/health", methods=["GET", "HEAD"], tags=["system"],
+               summary="健康检查（经 nginx 反代）", include_in_schema=False)
+def health_api():
+    return _health_response()
+
+
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["system"],
+               summary="健康检查（容器内部探活）")
+def health():
+    """探活 + 依赖状态。数据库不可用时返回 503，供 Compose healthcheck / 前端状态灯使用。"""
+    return _health_response()
 
 
 @app.get("/", include_in_schema=False)

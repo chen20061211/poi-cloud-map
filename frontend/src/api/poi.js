@@ -52,12 +52,22 @@ export function clearAdminToken() {
   }
 }
 
-// 写方法（post/put/patch/delete）才附带 X-Admin-Token；GET 不强行附加。
+// 写方法（post/put/patch/delete）才附带 X-Admin-Token；GET 默认不附加。
+// 例外是三个「管理端只读」路径：抓取任务、纠错队列、版本留痕——它们与
+// 审核写接口共用鉴权，配了 ADMIN_TOKEN 后匿名读取会 401，必须带令牌。
 // 配置 ADMIN_TOKEN 后写接口需匹配令牌；公网用 ALLOW_ANONYMOUS_ADMIN=false
 // 可在未配置令牌时直接禁用匿名写操作，避免默认放行。
-http.interceptors.request.use((config) => {
+const ADMIN_READ_PATHS = ['/poi/crawl/tasks', '/poi/corrections', '/poi/data-versions']
+
+function needsAdminToken(config) {
   const method = (config.method || 'get').toLowerCase()
-  if (['post', 'put', 'patch', 'delete'].includes(method)) {
+  if (['post', 'put', 'patch', 'delete'].includes(method)) return true
+  const url = String(config.url || '')
+  return ADMIN_READ_PATHS.some((p) => url.startsWith(p))
+}
+
+http.interceptors.request.use((config) => {
+  if (needsAdminToken(config)) {
     const token = readToken()
     if (token) {
       config.headers = config.headers || {}
