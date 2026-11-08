@@ -8,6 +8,9 @@
 **拍摄方式**：浏览器无痕窗口（单标签，关闭资讯插件与无关标签页），保留地址栏以证明为线上环境；缩放 100%，窗口 2560×1525 以上，PNG 原图。
 **证据数量**：16 张，合计约 17.7 MB；其中 2 张关键图同时嵌入 `docs/POI云图_初赛设计文档.pdf` 第 9 页。
 
+> ⚠️ **2026-11-09 口径提示（提交前必读）**：本目录 16 张均为 **2026-11-06 线上历史基线**（旧版「红/蓝水滴」配色、`auth:off`、53 passed）。2026-11-09 代码已升级到 `6b8b2bc`：浅色现代风换肤、品蓝（银行）/ 青（小区）图钉、周边列表点名称直达信息卡、图层内存缓存 + ETag 304、板块级房价基准（50 个板块）、后端 **96 passed** / 前端 **9 passed**、`auth:demo`。
+> 文档与 PDF 已按新口径重生成，但**截图仍是旧 UI**——两者并列会显得材料不一致。提交前请按 **第六节「重拍清单」** 先部署 `6b8b2bc`（`docs/服务器同步指南.md` §0.7），再重拍并覆盖同名 PNG，最后重跑 `python docs/make_submission.py` 让第 9 页内嵌图同步。C / D 组（接口文档、健康检查、终端实测）可沿用，只需补拍终端里的 `96 passed`。
+
 ---
 
 ## 一、证据链与初赛关注点对照
@@ -18,8 +21,8 @@
 | 业务闭环（抓取 → 查询 → 纠错 → 审核 → 回写 → 更新） | `06` `05.1` `05.2` `10` | 运营面板含抓取任务、纠错审核队列、通过/拒绝、已通过回写记录与数据版本留痕 |
 | 核心功能质量（组合查询，非孤立功能点） | `02` `03` `04` | 小区详情 → 周边银行距离列表 → 别名搜索，形成完整查询链 |
 | 数据真实性与规模 | `05.1` `05.2` `10` `12` | banks 1787 / communities 2115，各区分布求和与合计一致（509 福田区占 28%） |
-| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、截图基线 53 项单测（11-06）；本地 11-08 回归 79 passed + 前端 3 passed |
-| 部署可复现、契约完整 | `08.1` `08.2` `09` `10` | 17 个接口操作 + Schemas、三容器状态、健康检查 JSON 原文 |
+| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、截图基线 53 项单测（11-06）；本地 11-09 回归 96 passed + 前端 9 passed |
+| 部署可复现、契约完整 | `08.1` `08.2` `09` `10` | 接口契约 + Schemas（截图为 11-06 基线，当时 17 个操作；当前 17 个路径 / 19 个操作）、三容器状态、健康检查 JSON 原文 |
 
 ---
 
@@ -29,10 +32,10 @@
 
 | 文件名 | 内容 | 证明什么 |
 |---|---|---|
-| `01_map_overview.png` | 银行 + 小区双图层全开的全市视图，红/蓝两类水滴，左下比例尺、右下缩放滑块、右上「运行正常」与实时坐标 | 两类 POI 点位渲染正常；对应线上「点小区不出现」缺陷修复后的验收 |
+| `01_map_overview.png` | 银行 + 小区双图层全开的全市视图，**11-06 旧版红/蓝水滴**（重拍后为品蓝 / 青图钉），左下比例尺、右下缩放滑块、右上「运行正常」与实时坐标 | 两类 POI 点位渲染正常；对应线上「点小区不出现」缺陷修复后的验收｜**待重拍** |
 | `01b_default_view.png` | **首屏默认状态**：两个图层均未开启，页面提示「当前未开启任何图层，点击左上角『银行』或『小区』即可显示点位」 | 首屏默认关闭图层的按需加载策略，避免一次性渲染全量点位的性能设计 |
 | `01c_zoom_limited.png` | 放大至福田 / 园岭一带（500 m 比例尺），仅开启「小区」图层后的点位分布 | 已开启图层按需全量载入 + 前端 `supercluster` 按视野本地聚类；拖动缩放无网络往返 |
-| `02_community_popup.png` | 点击蓝色水滴弹出「园岭新村」信息卡：均价、建成年代、物业费、周边配套、福田区地址、「查看周边银行」按钮 | POI 详情与房产字段补全；字段口径为「测算参考值，非官方成交价」 |
+| `02_community_popup.png` | 点击**11-06 旧版蓝色水滴**弹出「园岭新村」信息卡：均价、建成年代、物业费、周边配套、福田区地址、「查看周边银行」按钮（重拍后应增加均价区间条与参考可信度） | POI 详情与房产字段补全；字段口径为「测算参考值，非官方成交价」｜**待重拍** |
 | `03_nearby_banks.png` | 「园岭新村 周边的银行」结果列表：6 家银行，距离 0.21 / 0.21 / 0.28 / 0.32 / 0.55 / 0.56 km | PostGIS `ST_DWithin` + `ST_Distance` 空间关联，是「银行 ↔ 小区」组合查询主证据 |
 | `04_search_alias.png` | 搜索框输入「招行」，下拉返回 8 条招商银行网点 | 零配额本地搜索 + 银行简称别名展开；对应「招行返回 0 结果」缺陷的回归验证 |
 
@@ -55,7 +58,7 @@
 | `08.2_swagger.png` | `/api/docs` 下半：统计与纠错审核端点、`system` 分组 `/health`、Schemas（CorrectionIn / ReviewIn 等） | 纠错闭环与数据模型均有接口定义 |
 | `09_health.png` | `/api/health` JSON 原文：`status:ok` / `db:ok` / `ai:llm` / `auth:off` / `version:1.0.0` | 线上健康（`auth:off` 为 11-06 截图基线，当前源码 `auth` 为 token/demo/locked 三态）；与设计文档第 9 页证据表一致 |
 
-> 截图中的 `auth:"off"` 是 **2026-11-06 线上截图基线**（当时写接口匿名开放），截图按历史屏保留、未做任何修改。当前源码 `health` 的 `auth` 为 `token` / `demo` / `locked` 三态：`ALLOW_ANONYMOUS_ADMIN=false` 且配置 `ADMIN_TOKEN` 时写接口 fail-closed，前端令牌存 sessionStorage `poiAdminToken`、仅写请求附 `X-Admin-Token`；抓取队列有界，槽位已满返回 `409`。已在设计文档第 9 页如实披露；正式部署前需配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS`，不作为系统缺陷隐瞒。
+> 截图中的 `auth:"off"` 是 **2026-11-06 线上截图基线**（当时写接口匿名开放），截图按历史屏保留、未做任何修改。当前源码 `health` 的 `auth` 为 `token` / `demo` / `locked` 三态：`ALLOW_ANONYMOUS_ADMIN=false` 且配置 `ADMIN_TOKEN` 时写接口 fail-closed，前端令牌存 sessionStorage `poiAdminToken`、仅写请求附 `X-Admin-Token`；抓取队列有界，槽位已满返回 `409`。当前线上 `/api/health` 实测为 `auth:"demo"`（匿名演示模式）。已在设计文档第 9 页如实披露；正式部署前需配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS`，不作为系统缺陷隐瞒。重拍时 `09_health.png` 应显示 `auth:"demo"`。
 
 ### D 组 · 终端实测（证明「命令可复现」）
 
@@ -74,7 +77,7 @@ cd ~/message-hub
 
 # 10_terminal_verify
 docker compose ps
-docker compose exec backend python -m pytest tests/ -q   # 11-06 截图基线: 53 passed；本地 11-08 回归: 79 passed + 前端 3 passed
+docker compose exec backend python -m pytest tests/ -q   # 11-06 截图基线: 53 passed；本地 11-09 回归: 96 passed + 前端 9 passed
 docker compose exec -T db psql -U postgres -d messagehub -tAc "SELECT PostGIS_Version();"
 
 # 11_etag：两个图层 ETag 不同
@@ -91,8 +94,8 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 
 1. URL 里不要写裸中文（如 `city=深圳`）：nginx 1.25 会返回 `400 Invalid HTTP request receive`，需写成百分编码 `%E6%B7%B1%E5%9C%B3`。`12_etag_304.png` 的 A 段就是这条复现记录。
 2. `docker-compose.yml` 中只有 **db 与 backend 配置了 healthcheck**，frontend 是 nginx 静态服务、无 healthcheck，因此 `docker compose ps` 中 frontend 只显示 `Up`，不显示 `(healthy)`。各文档中曾出现的「三者均 Up (healthy)」已统一更正，以本目录截图为准。
-3. 响应头 `Vary: Accept-Encoding, Origin, Accept-Encoding` 中 `Accept-Encoding` 重复，是 CORS 与 GZip 中间件各追加一次所致，不影响缓存正确性，属已知无害现象。
-4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补测至 **66 passed**（11-07 历史基线），本地 **11-08 回归为 79 passed + 前端 3 passed**（`node:test` 请求门闩行为测试）；线上演示环境仍为截图基线，如需一致可选按 `docs/服务器同步指南.md` §0.5 重建。
+3. 11-06 截图里的响应头 `Vary: Accept-Encoding, Origin, Accept-Encoding` 曾有重复项，已在 `947971a` 修复：200 响应由 GZip / CORS 中间件统一 `add_vary_header` 追加，只有 304 空 body 自行声明 `Vary: Accept-Encoding`。重拍后响应头应只见一次 `Accept-Encoding`。
+4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补测至 **66 passed**（11-07 历史基线），此后 79 → 83 → 93 → **96 passed**（11-09 当前回归），前端 **9 passed**；线上演示环境仍为 11-06 截图基线，如需一致按 `docs/服务器同步指南.md` §0.7 重建并重拍。
 
 ---
 
@@ -104,4 +107,44 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 
 - 本目录作为「初步验证」独立材料提交；`docs/POI云图_初赛设计文档.pdf` 第 9 页嵌入 `01c_zoom_limited.png` 与 `05.2_stats.png` 两张关键图，完整 16 张以本目录为准。
 - 图片为浏览器 / 网页终端原屏截图，未做内容修改；为统一观感，部分旧图保留了浏览器标签栏，新补拍的 `01b` / `01c` / `05.2` 采用无痕窗口，均无无关标签与资讯推送。
+
+---
+
+## 六、2026-11-09 新 UI 重拍清单（提交前执行）
+
+**前置**：服务器先按 `docs/服务器同步指南.md` §0.7 部署到 `6b8b2bc`；浏览器无痕窗口、`http://47.120.71.87`，缩放 100%，窗口 ≥ 1440×900，保留地址栏，PNG 原图，**覆盖 `docs/evidence/` 同名文件**，再复制到 `初赛提交_2026-11-20/03_初步验证证据/`。
+
+| # | 文件名 | 必拍? | 操作路径 / 画面要求 |
+|---|---|---|---|
+| 1 | `01b_default_view.png` | ✅ 必拍 | 首页首屏：两个图层默认关闭，浅色现代风顶栏 +「银行 / 小区 / 重置视图 / 热力图 / 框选查询」按钮条，提示「当前未开启任何图层」 |
+| 2 | `01c_zoom_limited.png` | ✅ 必拍 | 只开「小区」，放大到福田 / 园岭一带，青色图钉分布、左下比例尺、右下缩放滑块。**此图内嵌设计文档第 9 页，务必先拍** |
+| 3 | `01_map_overview.png` | ✅ 必拍 | 双图层全开全市视图，品蓝（银行）+ 青（小区）图钉同时在场，右上「运行正常」与实时坐标 |
+| 4 | `02_community_popup.png` | ✅ 必拍 | 点一个青色图钉，信息卡显示均价大数字 + **区间条 + 参考可信度**、年代 / 物业费 / 配套 / 地址 /「查看周边银行」 |
+| 5 | `03_nearby_banks.png` | ✅ 必拍 | 在小区卡点「查看周边银行」→ 左侧列表按距离升序；**再点列表里任意一家银行名称，右侧出现该银行完整信息卡**，当前行左竖线高亮。这一张同时证明新增「周边列表联动」 |
+| 6 | `03b_nearby_communities.png` | ➕ 建议新增 | 反向链路：点品蓝图钉 →「查看周边小区」→ 点小区名，卡片显示估价区间与「距 X 0.13 km」来源行；再点另一小区，旧卡换新卡 |
+| 7 | `04_search_alias.png` | ✅ 必拍 | 搜索框输入「招行」，下拉返回招商银行网点（浅色新样式、名称/地址/距离） |
+| 8 | `05.1_stats.png` | ✅ 必拍 | 「统计」上半：银行密度与小区价格分布的浅色新卡片、轴为**绝对数量刻度** |
+| 9 | `05.2_stats.png` | ✅ 必拍 | 「统计」下半：价格分布 + 查询热点区域 + 底部合规声明。**此图内嵌设计文档第 9 页** |
+| 10 | `06_admin_loop.png` | ✅ 必拍 | 「运营」：抓取任务、纠错审核队列（AI 建议 + 通过/拒绝）、已通过回写记录、数据版本留痕；浅色新样式 |
+| 11 | `07_heatmap.png` | ✅ 必拍 | 开启热力图，彩色分布 +「低 / 中 / 高 / 单位：万元/㎡」图例 |
+| 12 | `08.1_swagger.png` `08.2_swagger.png` | ⚠️ 建议重拍 | `/api/docs`：当前为 17 个路径 / 19 个操作（含 `/api/health` 的 GET + HEAD），旧图只有 17 个操作 |
+| 13 | `09_health.png` | ✅ 必拍 | `/api/health` JSON：应为 `status:ok / db:ok / ai:llm / **auth:demo**`，旧图为 `auth:off` |
+| 14 | `10_terminal_verify.png` | ✅ 必拍 | `docker compose ps` + **`96 passed`** + `PostGIS_Version()` 3.7 |
+| 15 | `11_etag.png` | ⚠️ 可选 | 两图层 ETag 不同；接口未变，旧图可沿用 |
+| 16 | `12_etag_304.png` | ✅ 必拍 | 整屏终端：`layers=bank/community` 维度隔离、ETag 与 `private, no-cache`、**`Vary` 不再重复**、`HTTP 304 / 0 bytes`、`96 passed`、PostGIS 3.7 |
+
+**拍完后必须做两件事**
+
+```bash
+# 1) 让设计文档第 9 页内嵌的两张图同步（在项目根目录执行）
+python docs/make_submission.py
+python docs/make_feasibility.py
+
+# 2) 把新图与重生成的 PDF/DOCX 复制进交付包，再重打整包
+cp docs/evidence/*.png 初赛提交_2026-11-20/03_初步验证证据/
+cp docs/POI云图_初赛设计文档.pdf docs/POI云图_初赛设计文档.docx 初赛提交_2026-11-20/01_设计文档/
+cp docs/POI云图_可行性分析.pdf docs/POI云图_可行性分析.docx docs/可行性分析.md 初赛提交_2026-11-20/02_可行性分析/
+```
+
+> `scripts/capture_evidence.py` 已按上述清单重写为「可配置 BASE + 16 个同名产物」的 Playwright 脚本；本机未装 Playwright 时可照表格手动截图，效果一致。若新增 `03b_nearby_communities.png`，证据数变为 17 张，需同步更新 `00_提交清单.md` 的「16 张」与本文「证据数量」。
 - 数据量为定时增量后的动态值；`1787` / `2115` 为 2026-11-05 线上实测基线，随抓取任务变化。

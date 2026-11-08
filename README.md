@@ -59,7 +59,7 @@
 | 1 | 设计文档精简版 ≤10 页 | `docs/POI云图_初赛设计文档.pdf`（9 页，正式件）/ `.docx`（备用）/ `.md`（源文件） |
 | 2 | 可行性分析 | `docs/可行性分析.md` |
 | 3 | 初步验证证据 | **`docs/evidence/`：16 张线上实测截图 + 逐张证据索引**（正式提交材料）+ 精简版第 9 页证据表及 2 张内嵌截图 + `docs/项目文档.md` §4.4 + `scripts/capture_evidence.py` |
-| 4 | 源代码初版 | `https://gitee.com/chenjiaxing061211/message-hub`，Gitee `main` 分支（功能代码 `17b0481`，含完整提交历史） |
+| 4 | 源代码初版 | `https://gitee.com/chenjiaxing061211/message-hub`，Gitee `main` 分支（功能代码 `6b8b2bc`，含完整提交历史） |
 
 **结论**：只交主分支这一套完整系统，**不交**早期 MarkerCluster 版本、完整设计文档（决赛项）、演示视频与部署包（决赛项）、排障/答辩材料（备查）。详细理由与提交前核对清单见 `docs/项目总清单.md` §8。
 
@@ -81,7 +81,7 @@
 │   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
 │   │   │   ├── map_cache.py      # /poi/map 全量结果内存缓存（版本指纹失效）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
-│   │   └── api/poi_routes.py     # 17 个接口操作（Pydantic 契约）
+│   │   └── api/poi_routes.py     # 17 个路径 / 19 个操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
 │   ├── tests/test_poi.py         # 后端自动化测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
@@ -186,7 +186,7 @@ npm test && npm run build
 
 ---
 
-## 五、API 概览（17 个接口操作）
+## 五、API 概览（17 个路径 / 19 个操作）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
