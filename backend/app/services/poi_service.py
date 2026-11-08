@@ -206,6 +206,9 @@ def _community_to_dict(c: Community) -> dict:
         "address": c.address, "province": c.province, "city": c.city,
         "district": c.district, "lng": c.lng, "lat": c.lat,
         "built_year": c.built_year, "avg_price": c.avg_price,
+        # 估价区间与可信度：estimated 行有值，user_verified 真值行为 NULL
+        "price_low": c.price_low, "price_high": c.price_high,
+        "confidence": c.confidence,
         "property_fee": c.property_fee, "facilities": c.facilities or [],
         "source": c.source, "version_id": c.version_id,
         "is_active": c.is_active,
@@ -240,10 +243,13 @@ def _facility_types(c: Community) -> list[str]:
 
 
 def _map_community(c: Community) -> dict:
-    """地图/框选用轻量小区结构（含弹窗需要的均价、年代、物业费、配套类别）。"""
+    """地图/框选用轻量小区结构（含弹窗需要的均价、估价区间、年代、物业费、配套类别）。"""
     return {
         "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
         "avg_price": c.avg_price, "built_year": c.built_year,
+        # 估价区间与可信度：弹窗渲染价格区间条；estimated 行有值，真值行为 NULL
+        "price_low": c.price_low, "price_high": c.price_high,
+        "confidence": c.confidence,
         "property_fee": c.property_fee, "facility_types": _facility_types(c),
         "district": c.district, "address": c.address, "source": c.source,
     }

@@ -506,7 +506,7 @@ function fmtTime(iso) {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.12);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
 .hint.ok { color: var(--success); }
@@ -543,9 +543,9 @@ function fmtTime(iso) {
 }
 .t-cat { font-weight: 600; }
 .t-status { padding: 2px 8px; border-radius: 4px; font-size: 11px; }
-.t-status.done { background: rgba(47, 122, 85, 0.12); color: var(--success); }
+.t-status.done { background: rgba(22, 163, 74, 0.12); color: var(--success); }
 .t-status.running { background: var(--brand-50); color: var(--brand); }
-.t-status.failed { background: rgba(178, 58, 44, 0.12); color: var(--danger); }
+.t-status.failed { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
 .t-status.pending { background: var(--accent-50); color: var(--warning); }
 .t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -598,6 +598,8 @@ function fmtTime(iso) {
   padding: 8px 10px;
   background: var(--brand-50);
   border: 1px solid var(--brand-100);
+  /* 左侧品蓝竖线：与面板标题信号条同一套语言，区分「建议」与正文 */
+  border-left: 3px solid var(--brand);
   border-radius: var(--radius-sm);
   font-size: 12.5px;
   color: var(--t2);
@@ -609,8 +611,8 @@ function fmtTime(iso) {
 .ai-text { word-break: break-word; white-space: pre-wrap; }
 
 .corr-actions { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
-.btn.ok { background: var(--success); color: #f7f4ea; font-weight: 600; }
-.btn.reject { background: var(--danger); color: #f7f4ea; font-weight: 600; }
+.btn.ok { background: var(--success); color: #f0fdf4; font-weight: 600; }
+.btn.reject { background: var(--danger); color: #fef2f2; font-weight: 600; }
 .btn.ok:disabled, .btn.reject:disabled { opacity: 0.55; cursor: not-allowed; }
 .corr-status { font-size: 12px; }
 .corr-status.approved { color: var(--success); }

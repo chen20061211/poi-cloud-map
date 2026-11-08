@@ -58,17 +58,19 @@
       </div>
       <!-- 数据 -->
       <template v-else>
-        <div v-for="item in items" :key="item.id" class="card" role="listitem">
+        <div v-for="item in items" :key="item.id" class="card" :class="type" role="listitem">
           <div class="card-head">
             <span class="c-name">{{ item.name }}</span>
             <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
             <span v-else-if="type === 'community' && item.avg_price" class="c-price">
-              {{ (item.avg_price / 10000).toFixed(1) }}万/㎡
+              {{ (item.avg_price / 10000).toFixed(1) }}<em>万/㎡</em>
+              <!-- 经验波动带：来自板块级公开统计基准，非统计置信区间 -->
+              <span v-if="item.price_low && item.price_high" class="c-band mono">{{ (item.price_low / 10000).toFixed(1) }}~{{ (item.price_high / 10000).toFixed(1) }}万</span>
               <!-- 均价/年代/物业费为测算补全（高德不返回），打标避免被误当官方成交价 -->
               <span
                 v-if="item.source === 'estimated'"
                 class="c-est"
-                title="按区县基准价与小区特征测算，非官方成交价；可通过「纠错 / 补充」更正"
+                title="按板块级公开统计基准与小区特征测算，非官方成交价；可通过「纠错 / 补充」更正"
               >测算</span>
             </span>
           </div>
@@ -305,7 +307,7 @@ async function submitFeedback() {
 
 <style scoped>
 .list-view { display: flex; flex-direction: column; height: 100%; min-width: 0; }
-/* 筛选栏：一块深色控制台卡片，替代原来散落在背景上的控件 */
+/* 筛选栏：一块浅色卡片，把散落在背景上的控件收拢到同一层级 */
 .filter-bar {
   margin-bottom: 16px;
   padding: 14px;
@@ -344,7 +346,7 @@ async function submitFeedback() {
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.12);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -358,38 +360,57 @@ async function submitFeedback() {
   border-radius: var(--radius);
   padding: 14px 18px;
   box-shadow: var(--shadow-1);
-  transition: border-color 0.16s ease, transform 0.16s ease;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
+/* 左侧类型色条：银行=品蓝 / 小区=青，与地图图钉同一套语言 */
+.card.bank { border-left: 3px solid var(--brand); }
+.card.community { border-left: 3px solid var(--accent); }
 .card:hover {
   border-color: var(--border-strong);
+  box-shadow: var(--shadow-2);
   transform: translateY(-1px);
 }
-.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
 .c-tag {
   font-size: 11px;
   color: var(--brand);
   background: var(--brand-50);
-  border: 1px solid rgba(212, 61, 42, 0.2);
+  border: 1px solid rgba(37, 99, 235, 0.2);
   padding: 2px 8px;
   border-radius: 4px;
+  align-self: center;
 }
-/* 均价用藏青，与地图上小区点位的强调色同一套语言 */
+/* 均价大数字 + 单位小字 + 波动带区间小字 */
 .c-price {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 20px;
+  font-weight: 700;
   color: var(--accent);
-  font-weight: 600;
+  line-height: 1;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
 }
+.c-price em { font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--t3); }
+.c-band {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+/* 测算徽章：琥珀色系，与地图弹窗一致 */
 .c-est {
   font-size: 10.5px;
   font-weight: 400;
-  color: var(--t3);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 0 4px;
-  margin-left: 4px;
+  color: var(--warning);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+  border-radius: 4px;
+  padding: 0 5px;
   cursor: help;
 }
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
@@ -454,7 +475,7 @@ async function submitFeedback() {
 .toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
 
 .feedback-mask {
-  position: fixed; inset: 0; background: rgba(32, 29, 22, 0.4);
+  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.38);
   display: flex; align-items: center; justify-content: center; z-index: 100;
   padding: 16px;
 }

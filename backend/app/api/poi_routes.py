@@ -117,18 +117,26 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
 # ============ 房产字段合规预估 ============
 @router.post("/estate/estimate", summary="为缺少房产字段的小区生成合规预估数据")
 def estimate_estate_fields(_: None = Depends(require_admin),
+                           force: bool = False,
                            db: Session = Depends(get_db)):
     """补齐均价 / 建成年代 / 物业费（高德不返回这些字段）。
 
-    合规方案：基准值来自政府公开统计月报 + 小区名称/配套特征加权，
-    不爬取任何房产网站；生成值标注 source="estimated"，用户纠错审核
-    通过后可替换为真实值并标记 source="user_verified"，作为后续空间插值
-    的唯一真实标注基准。固定随机种子保证可复现，每次执行写
-    data_versions 留痕；幂等：只补 avg_price 为 NULL 的记录。
+    合规方案：基准值来自深圳 50 个居住板块的公开统计区间（住建局公开
+    月报与公开市场报道人工整理，见 app/data/shenzhen_plates.py），小区按
+    坐标就近匹配板块；不爬取任何房产网站。生成值标注 source="estimated"，
+    用户纠错审核通过后可替换为真实值并标记 source="user_verified"，作为
+    后续空间插值的唯一真实标注基准。固定随机种子保证可复现，每次执行写
+    data_versions 留痕。
+
+    幂等语义：
+    - 默认 force=false：只补 avg_price 为 NULL 的记录；
+    - force=true：对 source="estimated" 的存量估算行按最新板块基准重估
+      （板块表更新后刷新存量），user_verified 真值行任何模式下都不触碰。
+
     返回的 price_low/price_high 为经验波动带、confidence 为启发式评分，
     两者均不是统计意义上的置信区间 / 置信度。
     """
-    return estate_service.run_estimation(db)
+    return estate_service.run_estimation(db, force=force)
 
 
 # ============ 列表查询 ============
@@ -305,12 +313,15 @@ def get_map_points(
         # no-cache：每次都回源校验（配合 ETag 只省传输、不省请求），保证抓取 /
         # 审核 / 预估写入新版本后地图立即更新；private 禁止共享代理缓存。
         "Cache-Control": "private, no-cache",
-        # gzip 与未压缩响应不能共用同一缓存条目
-        "Vary": "Accept-Encoding",
     }
-
+    # Vary：200 响应由 GZipMiddleware / CORSMiddleware 用 add_vary_header 追加，
+    # 手写会与中间件叠加成 "Accept-Encoding, Origin, Accept-Encoding" 重复项；
+    # 304 是空 body、不经过 gzip 中间件，须自行声明「按编码区分缓存条目」。
     if _etag_matches(request.headers.get("if-none-match"), etag):
-        return Response(status_code=304, headers=cache_headers)
+        return Response(
+            status_code=304,
+            headers={**cache_headers, "Vary": "Accept-Encoding"},
+        )
 
     response = JSONResponse(content=result)
     for name, value in cache_headers.items():

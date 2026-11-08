@@ -99,13 +99,13 @@ const views = [
 ]
 
 // 数据源状态如实标注合规策略：房产字段不爬房产网站，由
-// 「政府公开数据 + 特征加权」合规预估，用户纠错审核通过后替换为真实值
+// 「板块级公开统计基准 + 特征加权」合规预估，用户纠错审核通过后替换为真实值
 const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#1e3a5f', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#c99212', state: '合规预估', tone: 'muted' },
-  { key: 'correction', name: '用户纠错', color: '#2f7a55', state: '已接入', tone: 'ok' },
+  { key: 'amap', name: '高德官方 API', color: '#2563eb', state: '已接入', tone: 'ok' },
+  { key: 'estate', name: '房产字段', color: '#0d9488', state: '板块级合规测算', tone: 'muted' },
+  { key: 'correction', name: '用户纠错', color: '#16a34a', state: '已接入', tone: 'ok' },
   {
-    key: 'ai', name: 'AI 审核', color: '#8a6fc9',
+    key: 'ai', name: 'AI 审核', color: '#7c3aed',
     state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
   },
 ])
@@ -188,7 +188,7 @@ onBeforeUnmount(() => {
   padding: 8px 14px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 14px;
   box-shadow: var(--shadow-1);
 }
 
@@ -199,29 +199,29 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* 品牌印章：图钉红方印 */
+/* 品牌标：品蓝渐变圆角方块 */
 .seal {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
-  background: var(--brand);
-  color: var(--brand-ink);
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--brand) 0%, var(--brand-400) 100%);
+  color: #fff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
 }
 
 .seal span {
-  font-family: var(--serif);
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1;
 }
 
 .brand-text h1 {
-  font-family: var(--serif);
   font-size: 16px;
-  letter-spacing: 0.06em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .brand-text p {
@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
   padding: 7px 20px;
   border-radius: 999px;
   background: transparent;
-  color: var(--t3);
+  color: var(--t2);
   font-size: 13px;
   transition: all 0.16s ease;
   white-space: nowrap;
@@ -256,10 +256,10 @@ onBeforeUnmount(() => {
 }
 
 .seg-item.on {
-  background: var(--surface);
-  color: var(--t1);
+  background: var(--brand);
+  color: var(--brand-ink);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(22, 20, 15, 0.12);
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.35);
 }
 
 /* 右侧状态 + 日期 */
@@ -305,10 +305,10 @@ onBeforeUnmount(() => {
 @keyframes sys-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(47, 122, 85, 0.4);
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(47, 122, 85, 0);
+    box-shadow: 0 0 0 4px rgba(22, 163, 74, 0);
   }
 }
 
@@ -389,11 +389,11 @@ onBeforeUnmount(() => {
   top: 76px;
   left: 12px;
   bottom: 12px;
-  width: min(560px, calc(100vw - 24px));
+  width: min(600px, calc(100vw - 24px));
   z-index: 35;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow-2);
@@ -411,9 +411,9 @@ onBeforeUnmount(() => {
 }
 
 .drawer-head h2 {
-  font-family: var(--serif);
   font-size: 20px;
-  letter-spacing: 0.04em;
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .drawer-head p {

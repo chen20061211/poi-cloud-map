@@ -56,15 +56,28 @@ def _ensure_columns():
 
     corrections.ai_suggestion 为 AI 辅助审核建议；缺失时前端按空值处理，
     但后端写入会报错，因此启动阶段必须幂等补列。
+    communities 的 price_low / price_high / confidence 为房产估价的经验
+    波动带与启发式可信度（estate_service 写入），均为可空列，存量行保持
+    NULL 直到下次运行预估（force 重估或补齐缺失）。
     """
     if engine.dialect.name == "postgresql":
         ddl = "ALTER TABLE corrections ADD COLUMN IF NOT EXISTS ai_suggestion TEXT DEFAULT ''"
+        community_ddls = [
+            f"ALTER TABLE communities ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
+            for col in ("price_low", "price_high", "confidence")
+        ]
     else:
         # SQLite 旧版本不支持 IF NOT EXISTS，重复执行报错可安全忽略
         ddl = "ALTER TABLE corrections ADD COLUMN ai_suggestion TEXT DEFAULT ''"
+        community_ddls = [
+            f"ALTER TABLE communities ADD COLUMN {col} FLOAT"
+            for col in ("price_low", "price_high", "confidence")
+        ]
     try:
         with engine.begin() as conn:
             conn.execute(text(ddl))
+            for cddl in community_ddls:
+                conn.execute(text(cddl))
     except Exception as e:  # noqa: BLE001
         logger.debug("补列跳过（通常表示列已存在）: %s", e)
 

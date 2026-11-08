@@ -150,17 +150,38 @@
       </template>
       <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
-        <p v-if="popup.data.avg_price">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5l6 6.5 6-6.5M12 11v8.5M8.5 14.5h7M8.5 18h7"/></svg>均价 {{ (popup.data.avg_price / 10000).toFixed(1) }}万/㎡
-          <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
-        </p>
-        <p v-if="popup.data.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ popup.data.built_year }} 年建成</p>
-        <p v-if="popup.data.property_fee"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h11V21l-1.8-1.4L14 21l-2-1.4L10 21l-1.7-1.4L6.5 21zM9.5 8h5M9.5 12h5"/></svg>物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
-        <p v-if="popup.data.facility_types?.length">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5 5.8 4h12.4l1.3 5.5M4.5 9.5h15V20h-15zM9.5 20v-6h5v6"/></svg>周边配套 {{ popup.data.facility_types.join(' · ') }}
-        </p>
-        <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
-        <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
+        <!-- 价格 hero：大数字均价 + 经验波动带区间条 + 启发式可信度 -->
+        <div v-if="popup.data.avg_price" class="price-hero">
+          <div class="price-main">
+            <span class="price-num mono">{{ (popup.data.avg_price / 10000).toFixed(1) }}</span>
+            <span class="price-unit">万/㎡</span>
+            <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
+          </div>
+          <div v-if="popup.data.price_low && popup.data.price_high" class="price-band" :title="bandTitle">
+            <div class="band-track"><div class="band-seg" :style="bandStyle"></div></div>
+            <div class="band-label mono">{{ (popup.data.price_low / 10000).toFixed(1) }} ~ {{ (popup.data.price_high / 10000).toFixed(1) }} 万</div>
+          </div>
+          <div v-if="popup.data.confidence != null" class="conf-row"
+               title="启发式可信度评分，非统计置信度：基于板块基准匹配、配套完整度与真实标注插值">
+            <span class="conf-dots" aria-hidden="true"><i v-for="n in 5" :key="n" :class="{ on: n <= confDots }"></i></span>
+            <span class="conf-text">参考可信度 {{ Math.round(popup.data.confidence * 100) }}%</span>
+          </div>
+        </div>
+        <div class="field-group">
+          <p v-if="popup.data.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ popup.data.built_year }} 年建成</p>
+          <p v-if="popup.data.property_fee"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h11V21l-1.8-1.4L14 21l-2-1.4L10 21l-1.7-1.4L6.5 21zM9.5 8h5M9.5 12h5"/></svg>物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
+        </div>
+        <div class="field-group">
+          <p v-if="popup.data.facility_types?.length" class="fac-row">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5 5.8 4h12.4l1.3 5.5M4.5 9.5h15V20h-15zM9.5 20v-6h5v6"/></svg>
+            <span class="fac-chips">
+              <span v-for="t in popup.data.facility_types.slice(0, 4)" :key="t" class="fac-chip">{{ t }}</span>
+              <span v-if="popup.data.facility_types.length > 4" class="fac-chip more">+{{ popup.data.facility_types.length - 4 }}</span>
+            </span>
+          </p>
+          <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
+          <p v-if="popup.data.address" class="addr-line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
+        </div>
         <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
       </template>
     </div>
@@ -220,8 +241,14 @@
       </div>
     </div>
 
-    <!-- 加载态：只在首屏 / 手动切换图层 / 切回页面重新拉全量时遮罩；拖动缩放走本地索引渲染，无遮罩无网络请求 -->
+    <!-- 加载态：只在地图 JS 初始化时全屏遮罩；点位更新走右上角非阻塞 chip，
+         地图与已有点位保持可交互（拖动缩放本就走本地索引渲染，无遮罩无网络请求） -->
     <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
+
+    <!-- 非阻塞更新提示：补拉图层 / 切回页面协商校验时出现 -->
+    <div v-if="updating" class="update-chip" role="status" aria-live="polite">
+      <span class="chip-spinner" aria-hidden="true"></span>正在更新点位…
+    </div>
 
     <!-- 视野读数：中心坐标 + 缩放级别 + 已载入点位数 -->
     <div class="map-readout mono" aria-hidden="true">
@@ -254,12 +281,12 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import {
-  fetchMapPoints, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
+  fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
   fetchPoiSearch,
 } from '../api/poi.js'
 
@@ -276,7 +303,7 @@ let popupRaf = null
 // 拖动/缩放时本地毫秒级查询「当前视野 + 缩放级别」该显示的点，彻底消灭
 // 「拖动→请求后端→全量重建 DOM」的卡顿链。每个 Marker 仍是普通 DOM 节点，
 // 但同屏数量被聚类控制在几十个以内（低缩放聚合、放大逐级拆分）。
-// 蓝色水滴=小区、红色图钉=银行，无数字聚合圆圈（保留用户偏好）。
+// 品蓝图钉=银行、青色图钉=小区，无数字聚合圆圈（保留用户偏好）。
 let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
 let markerPool = new Map() // key -> Marker：跨视野复用实例，避免每次 moveend 全量 new/destroy
 // 四类异步请求各自独立的门闩：卸载 / 关闭面板时 invalidate，丢弃在途过期响应
@@ -284,10 +311,17 @@ const pointsGate = createRequestGate() // loadPoints：图层切换 / 刷新竞�
 const searchGate = createRequestGate() // 关键词搜索
 const nearbyGate = createRequestGate() // 周边关联查询
 const boxGate = createRequestGate() // 框选查询
-let pointData = [] // 当前渲染点：{lng, lat, _type, _raw}，供框选高亮/淡化遍历
-let allPoints = [] // 全量点位（含图层过滤后）：{lng, lat, type, raw, price/rank}，供聚类索引重建
-let clusterIndex = null // supercluster 空间索引（bank/community 各自建，见 clusterIndexes）
 let clusterIndexes = { bank: null, community: null } // 分图层索引，各自独立聚类
+// 图层内存缓存：原始点位 + 响应 ETag。图层一旦载入，开关切换零网络请求；
+// 切回标签页用 If-None-Match 协商校验，304 保留缓存，200 才重建该层索引。
+// 这是「切图层 / 切回页面卡顿」的根治点：数据与聚类索引本就常驻内存，
+// 没有理由每次开关都全屏遮罩并重新请求全部已开启图层。
+const layerCache = {
+  bank: { rows: [], etag: null, loaded: false },
+  community: { rows: [], etag: null, loaded: false },
+}
+const layerTotals = reactive({ bank: 0, community: 0 }) // 已载入点位总量（图层按钮徽标）
+const updating = ref(false) // 非阻塞更新中（顶部小 chip，地图保持可交互）
 let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
 let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
 
@@ -407,12 +441,23 @@ onMounted(() => {
   document.addEventListener('click', onDocClick)
 })
 
-// 切回页面时重新拉点位（审核通过的新增/纠错会改主表）；
-// 正在框选或看框选结果时不打断，避免用户选区被清空
-function refreshOnFocus() {
+// 切回页面时校验点位是否变化（审核通过的新增/纠错会改主表）：
+// 带上次 ETag 发 If-None-Match，304 即数据未变，保留内存缓存零重建；
+// 200 才更新缓存并重建索引。正在框选时不打断，避免用户选区被清空。
+async function refreshOnFocus() {
   if (document.visibilityState !== 'visible') return
   if (box.visible || boxRect) return
-  loadPoints()
+  const loaded = ['bank', 'community'].filter((k) => layerCache[k].loaded)
+  if (!loaded.length) return
+  const seq = pointsGate.next()
+  updating.value = true
+  try {
+    await fetchLayers(loaded, seq)
+  } catch (e) {
+    // 校验失败（网络抖动等）保留旧数据即可，不打扰用户
+  } finally {
+    if (pointsGate.isCurrent(seq)) updating.value = false
+  }
 }
 
 onBeforeUnmount(() => {
@@ -668,9 +713,9 @@ function showMyLocation(position, accuracy) {
     myCircle = new window.AMap.Circle({
       center: position,
       radius: accuracy,
-      strokeColor: '#d43d2a',
+      strokeColor: '#2563eb',
       strokeWeight: 1,
-      fillColor: '#d43d2a',
+      fillColor: '#2563eb',
       fillOpacity: 0.1,
     })
     myCircle.setMap(map)
@@ -728,7 +773,9 @@ async function initMap() {
     loading.value = false
     return
   }
-  // 点位加载自身接管 loading 的收尾
+  // 全屏遮罩只服务于高德 JS 初始化这一段；之后点位更新一律走
+  // 非阻塞 updating chip，地图与已有 marker 始终可交互。
+  loading.value = false
   await loadPoints()
 }
 
@@ -742,86 +789,76 @@ function syncView() {
   syncZoomSlider() // 滚轮/双击/拖动滑块缩放后，反向同步滑块位置
 }
 
-// 一次性把「当前城市 + 已开启图层」的全量点位拉到前端内存，并构建 supercluster
-// 空间索引。之后拖动/缩放只做本地查询，不再请求后端，彻底消除网络延迟导致的卡顿。
-let allBanks = [] // 全量银行数据（供热力图使用）
-let allCommunities = [] // 全量小区数据（供热力图使用）
+// 全量原始数据（供热力图使用）：layerCache.rows 的别名引用，fetchLayers 里同步
+let allBanks = []
+let allCommunities = []
 
+// 拉取指定图层的全量点位并重建索引：首次开启走全量请求并记 ETag；
+// 已有 ETag 的后续刷新走 If-None-Match 协商，304 保留内存缓存零重建。
+async function fetchLayers(kinds, seq) {
+  const updatedKinds = []
+  // 逐图层并发请求：两层首次开启时总耗时≈单层耗时，而非串行相加
+  await Promise.all(kinds.map(async (kind) => {
+    const cache = layerCache[kind]
+    const res = await fetchMapPointsConditional({ city, layers: kind }, cache.etag)
+    if (!pointsGate.isCurrent(seq)) return // 已有更新请求 / 组件已卸载，丢弃
+    if (res.notModified) return // 304：数据未变，缓存与索引原样保留
+    const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
+    cache.rows = rows
+    cache.etag = res.etag
+    cache.loaded = true
+    layerTotals[kind] = rows.length
+    updatedKinds.push(kind)
+  }))
+  if (!pointsGate.isCurrent(seq) || !updatedKinds.length) return
+  // 只重建实际更新的图层索引，另一层的索引对象原样保留
+  for (const kind of updatedKinds) buildIndex(kind)
+  allBanks = layerCache.bank.rows
+  allCommunities = layerCache.community.rows
+  // 空态可观测：本次更新的图层接口返回 0 条时给明确提示（静默空白会被误判成前端故障）
+  const empty = updatedKinds.filter((k) => !layerCache[k].rows.length)
+  if (empty.length) {
+    const names = empty.map((k) => (k === 'bank' ? '银行' : '小区')).join(' / ')
+    mapHint.value = `「${names}」图层未返回点位：请确认服务器已抓取该类数据，或该城市暂无数据`
+  }
+  renderFromIndex()
+  if (showHeatmap.value) updateHeatmap()
+}
+
+// 入口：确保当前已开启的图层数据就绪。已载入的图层不再发请求——
+// 开关切换只翻状态 + 本地重渲染，这是「切图层全屏遮罩卡顿」的根治点。
 async function loadPoints() {
   const seq = pointsGate.next()
   pageError.value = ''
   mapHint.value = ''
   if (box.visible || boxRect) closeBox()
-  loading.value = true
-  try {
-    // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
-    if (!layers.bank && !layers.community) {
-      clearMarkers()
-      mapHint.value = '当前未开启任何图层，点击左上角「银行」或「小区」即可显示点位'
-      return
-    }
-    const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
-    // 全量请求：不传视野边界、不传 per_district，一次拿全深圳该图层的所有点
-    const data = await fetchMapPoints({ city, layers: layerStr })
-
-    // 快速切换图层 / 缩放时，先发出的旧请求可能后返回，用旧数据覆盖新图层的
-    // 索引与 Marker，正是「点了小区图层却一个点都不出现」的残留根因。
-    // 只让最后一次请求修改全局状态。
-    if (!pointsGate.isCurrent(seq)) return
-
-    // 空态可观测：图层已开启但接口没返回对应数据时给明确提示。
-    // 后端缓存键串用曾导致「点了小区什么都没有」，静默空白会被误判成前端故障。
-    const requested = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean)
-    const empty = requested.filter((k) => !(data?.[k === 'bank' ? 'banks' : 'communities'] || []).length)
-    if (empty.length) {
-      const names = empty.map((k) => (k === 'bank' ? '银行' : '小区')).join(' / ')
-      mapHint.value = `「${names}」图层未返回点位：请确认服务器已重建后端（/api/poi/map 缓存修复），或该城市暂无此类数据`
-    }
-
-    // 保存全量数据（供热力图使用）
-    allBanks = data?.banks || []
-    allCommunities = data?.communities || []
-
-    // 构建分图层空间索引与全量点数组
-    buildIndexes(data)
-
-    // 按当前视野做一次本地聚类渲染
+  const kinds = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean)
+  // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
+  if (!kinds.length) {
+    clearMarkers()
+    mapHint.value = '当前未开启任何图层，点击左上角「银行」或「小区」即可显示点位'
+    return
+  }
+  const pending = kinds.filter((k) => !layerCache[k].loaded)
+  if (!pending.length) {
     renderFromIndex()
-    
-    // 如果热力图开启，更新热力图
-    if (showHeatmap.value) {
-      updateHeatmap()
-    }
+    if (showHeatmap.value) updateHeatmap()
+    return
+  }
+  // 仅在真正需要网络请求时显示非阻塞更新提示（全屏遮罩只留给地图初始化）
+  updating.value = true
+  try {
+    await fetchLayers(pending, seq)
   } catch (e) {
     if (!pointsGate.isCurrent(seq)) return
     pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
   } finally {
-    if (pointsGate.isCurrent(seq)) loading.value = false
+    if (pointsGate.isCurrent(seq)) updating.value = false
   }
 }
 
-// 用后端返回的全量点位构建 bank/community 两个独立的 supercluster 索引
-function buildIndexes(data) {
-  const banks = (data?.banks || []).map((b) => ({
-    type: 'bank',
-    id: b.id,
-    lng: +b.lng,
-    lat: +b.lat,
-    raw: b,
-    // 银行用网点层级做聚类时的「代表点」权重（数字越大越优先保留为聚合点）
-    rank: bankRank(b.name),
-  }))
-  const communities = (data?.communities || []).map((c) => ({
-    type: 'community',
-    id: c.id,
-    lng: +c.lng,
-    lat: +c.lat,
-    raw: c,
-    rank: +(c.avg_price || 0),
-  }))
-
-  allPoints = [...banks, ...communities]
-
+// 用指定图层的缓存数据构建该层独立的 supercluster 索引（增量重建）
+function buildIndex(kind) {
   const opts = {
     radius: 60,        // 屏幕像素聚类半径：60px 内的点合并
     maxZoom: 19,       // 索引最高聚类到 19 级；更高层级在 renderFromIndex 里展开簇
@@ -830,15 +867,19 @@ function buildIndexes(data) {
     map: (props) => ({ rank: props.rank }),
     reduce: (acc, props) => { acc.rank = Math.max(acc.rank ?? 0, props.rank ?? 0) },
   }
-
-  const make = (pts) => {
-    const idx = new Supercluster(opts)
-    idx.load(pts.filter((p) => Number.isFinite(p.lng) && Number.isFinite(p.lat))
-      .map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: p })))
-    return idx
-  }
-  clusterIndexes.bank = make(banks)
-  clusterIndexes.community = make(communities)
+  const pts = layerCache[kind].rows.map((p) => ({
+    type: kind,
+    id: p.id,
+    lng: +p.lng,
+    lat: +p.lat,
+    raw: p,
+    // 银行用网点层级做聚类「代表点」权重；小区按均价（数字越大越优先保留）
+    rank: kind === 'bank' ? bankRank(p.name) : +(p.avg_price || 0),
+  }))
+  const idx = new Supercluster(opts)
+  idx.load(pts.filter((p) => Number.isFinite(p.lng) && Number.isFinite(p.lat))
+    .map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: p })))
+  clusterIndexes[kind] = idx
 }
 
 // 银行网点层级权重：总行>分行>支行>营业厅>其它，与后端 _bank_rank 保持一致
@@ -926,11 +967,12 @@ function renderFromIndex() {
   counts.bank = bankShown
   counts.community = communityShown
 
-  pointData = points
-
   // Marker 池：同一 key 的实例跨视野复用，只销毁本次不再出现的点。
   // 拖动/缩放时点位集合高度重叠，旧实现每次都 clearMarkers + 全部 new，
   // 是缩放时掉帧的主要来源；复用后单帧只需少量增删。
+  // 复用时也不再无差别 setOptions：icon/title/zIndex 在创建时定死，
+  // 只有 isCluster 形态翻转（簇拆成单点 / 单点并回簇）才更新这几项，
+  // 消除「几百个可见点每次拖动都白写一遍属性」的开销。
   const nextKeys = new Set()
   const nextMarkers = []
   for (const p of points) {
@@ -942,9 +984,14 @@ function renderFromIndex() {
         position: [p.lng, p.lat],
         icon: icons[p._type],
         anchor: 'bottom-center',
+        title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
+        zIndex: p.isCluster ? 90 : 100,
+        opacity: p.isCluster ? 0.6 : 1,
         extData: p,
       })
       marker.setMap(map)
+      marker._clusterState = p.isCluster
+      marker._lastOpacity = p.isCluster ? 0.6 : 1 // 与 applyHighlight 的差量写配套
       // 点击回调只绑一次，并从 extData 读「当前」渲染数据，避免闭包持有旧对象
       marker.on('click', () => {
         const cur = marker.getExtData && marker.getExtData()
@@ -955,16 +1002,19 @@ function renderFromIndex() {
         else openPopup(cur._type, cur._raw)
       })
       markerPool.set(key, marker)
+    } else if (marker._clusterState !== p.isCluster) {
+      // 簇 ↔ 单点形态翻转时才需要更新气泡文案、层级与基础透明度
+      marker.setOptions({
+        title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
+        zIndex: p.isCluster ? 90 : 100,
+        opacity: p.isCluster ? 0.6 : 1,
+      })
+      marker._clusterState = p.isCluster
+      marker._lastOpacity = p.isCluster ? 0.6 : 1
     }
     // 复用实例时同步最新数据（框选高亮、聚合拆分后都依赖 extData 是当前点）
     if (typeof marker.setExtData === 'function') marker.setExtData(p)
     else marker.setOptions({ extData: p })
-    marker.setOptions({
-      icon: icons[p._type],
-      title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
-      zIndex: p.isCluster ? 90 : 100,
-      opacity: p.isCluster ? 0.6 : 1,
-    })
     nextMarkers.push(marker)
   }
   for (const [key, marker] of markerPool) {
@@ -993,27 +1043,30 @@ function clearMarkers() {
   }
   markerPool.clear()
   markers = []
-  pointData = []
   // 计数器必须跟着清空：两个图层都关掉时走 clearMarkers 早退分支，
   // 若不复位，顶部仍显示上一次的「1787 / 2115」，与空地图自相矛盾。
   counts.bank = 0
   counts.community = 0
 }
 
-// 自定义图志点位：银行=图钉红，小区=藏青，底部尖端对准坐标
+// 自定义图志点位：银行=品蓝，小区=青，白描边 + 底部软阴影，尖端对准坐标
 function pinIcon(kind) {
   const isBank = kind === 'bank'
-  const color = isBank ? '#d43d2a' : '#1e3a5f'
+  const color = isBank ? '#2563eb' : '#0d9488'
   const glyph = isBank
     // ¥ 符号
-    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
+    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#f0f6ff" stroke-width="1.6" stroke-linecap="round" fill="none"/>'
     // 房屋轮廓
-    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#fdf6ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#fdf6ea" stroke-width="1.4"/>${glyph}</svg>`
+    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#f0f6ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="38" viewBox="0 0 28 38">`
+    + `<defs><filter id="s" x="-20%" y="-20%" width="140%" height="150%">`
+    + `<feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#0f172a" flood-opacity="0.35"/>`
+    + `</filter></defs>`
+    + `<g filter="url(#s)"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#ffffff" stroke-width="1.6"/>${glyph}</g></svg>`
   return new window.AMap.Icon({
-    size: new window.AMap.Size(28, 36),
+    size: new window.AMap.Size(28, 38),
     image: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
-    imageSize: new window.AMap.Size(28, 36),
+    imageSize: new window.AMap.Size(28, 38),
   })
 }
 
@@ -1025,7 +1078,9 @@ function getPinIcons() {
   return pinIcons
 }
 
-// 依据 highlightIds 淡化未命中的点（框选高亮）；null 表示恢复全部
+// 依据 highlightIds 淡化未命中的点（框选高亮）；null 表示恢复全部。
+// 差量写：与 _lastOpacity 相同就跳过 setOptions，框选状态下拖动地图
+// 每帧重渲染时不再对几百个 marker 重复写透明度。
 function applyHighlight() {
   for (const m of markers) {
     const p = m.getExtData && m.getExtData() ? m.getExtData() : null
@@ -1033,8 +1088,11 @@ function applyHighlight() {
     // 聚合簇不是具体点，框选时统一淡化；恢复时回到其 0.6 半透明态
     const baseOpacity = p.isCluster ? 0.6 : 1
     const dim = highlightIds && !highlightIds.has(`${p._type}:${p._raw?.id}`)
+    const opacity = dim ? 0.22 : baseOpacity
+    if (m._lastOpacity === opacity) continue
+    m._lastOpacity = opacity
     try {
-      m.setOptions({ opacity: dim ? 0.22 : baseOpacity })
+      m.setOptions({ opacity })
     } catch (e) {
       // 忽略不支持透明度的版本
     }
@@ -1131,18 +1189,21 @@ function updateHeatmap() {
         opacity: [0, 0.8],
         // 低于点位 Marker 的 zIndex（簇 90 / 单点 100），避免遮挡点击
         zIndex: 50,
+        // 蓝→青→黄→橙→红：与浅色现代风同一套语言（青=小区强调色）
         gradient: {
-          0.0: '#00ff00',
-          0.25: '#00ffff',
-          0.5: '#ffff00',
-          0.75: '#ff8800',
-          1.0: '#ff0000'
+          0.0: '#3b82f6',
+          0.25: '#0d9488',
+          0.5: '#facc15',
+          0.75: '#f97316',
+          1.0: '#dc2626'
         }
       })
     }
+    // 强度上限按当前数据动态取：换城市 / 数据更新后硬编码会失真
+    const maxPrice = Math.max(...heatmapData.map((d) => d.count))
     heatmap.setDataSet({
       data: heatmapData,
-      max: 15 // 深圳均价上限约 15 万元/㎡
+      max: Math.max(8, Math.ceil(maxPrice)),
     })
   } catch (e) {
     heatmapAvailable = false
@@ -1180,7 +1241,7 @@ function positionPopup() {
   const h = mapEl.value?.clientHeight || 0
   if (!map || !Number.isFinite(lng) || !Number.isFinite(lat) || !w || !h) return
 
-  let left = Math.max((w - 280) / 2, 8)
+  let left = Math.max((w - 300) / 2, 8)
   let top = Math.max((h - 150) / 2, 8)
   try {
     if (typeof map.lngLatToContainer === 'function') {
@@ -1188,7 +1249,7 @@ function positionPopup() {
       const p = map.lngLatToContainer(new window.AMap.LngLat(lng, lat))
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)
           && p.x >= -w && p.x <= w * 2 && p.y >= -h && p.y <= h * 2) {
-        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - 280 - 8, 8))
+        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - 300 - 8, 8))
         top = Math.min(Math.max(p.y - 24, 8), Math.max(h - 150, 8))
       }
     }
@@ -1205,6 +1266,28 @@ function openPopup(type, data) {
   popup.visible = true
   positionPopup()
 }
+
+// ============ 小区弹窗价格 hero ============
+// 经验波动带在全市价格标尺（2万~20万）上的位置与宽度：让「便宜/贵」
+// 一眼可读，而不是只给一个孤零零的数字。
+const PRICE_SCALE_MIN = 20000
+const PRICE_SCALE_MAX = 200000
+const bandStyle = computed(() => {
+  const lo = popup.data?.price_low
+  const hi = popup.data?.price_high
+  if (!lo || !hi || lo >= hi) return { left: '0%', width: '0%' }
+  const span = PRICE_SCALE_MAX - PRICE_SCALE_MIN
+  const left = Math.max(0, Math.min(96, ((lo - PRICE_SCALE_MIN) / span) * 100))
+  const width = Math.max(4, Math.min(100 - left, ((hi - lo) / span) * 100))
+  return { left: `${left}%`, width: `${width}%` }
+})
+const bandTitle = '均价的经验波动带（来自板块级公开统计基准 + 特征加权），非统计置信区间；'
+  + '可通过「纠错 / 补充」提交真实价格'
+const confDots = computed(() => {
+  const c = popup.data?.confidence
+  if (c == null) return 0
+  return Math.max(1, Math.min(5, Math.round(c * 5)))
+})
 
 const CLUSTER_PAGE_SIZE = 8
 
@@ -1352,7 +1435,7 @@ function toggleBoxSelect() {
     }
     mouseTool.on('draw', boxDrawHandler)
   }
-  mouseTool.rectangle({ strokeColor: '#d43d2a', fillColor: '#d43d2a', fillOpacity: 0.1 })
+  mouseTool.rectangle({ strokeColor: '#2563eb', fillColor: '#2563eb', fillOpacity: 0.1 })
 }
 
 function stopBoxSelect(clearRect = true) {
@@ -1480,7 +1563,7 @@ function closeBox() {
 }
 .search-box:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(212, 61, 42, 0.14);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 .search-inp {
   flex: 1;
@@ -1667,17 +1750,18 @@ function closeBox() {
   position: absolute;
   z-index: 20;
   background: var(--glass);
-
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   padding: 16px 18px;
   min-width: 200px;
-  max-width: min(280px, calc(100vw - 32px));
+  max-width: min(300px, calc(100vw - 32px));
 }
 .info-popup h4 {
   font-size: 15px;
-  margin-bottom: 6px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  padding-right: 20px;
   word-break: break-word;
 }
 .info-popup p {
@@ -1694,14 +1778,133 @@ function closeBox() {
   padding: 2px 8px;
   border-radius: 4px;
 }
+/* 测算徽章：琥珀色系，提示「这是估算值」 */
 .info-popup .est {
   font-size: 10.5px;
-  color: var(--t3);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 0 4px;
-  margin-left: 2px;
+  color: var(--warning);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-left: 6px;
   cursor: help;
+  white-space: nowrap;
+}
+
+/* ---- 价格 hero 区 ---- */
+.price-hero {
+  margin: 0 -6px 10px;
+  padding: 10px 12px;
+  background: linear-gradient(135deg, var(--accent-50), transparent 70%);
+  border: 1px solid rgba(13, 148, 136, 0.18);
+  border-radius: var(--radius-sm);
+}
+.price-main {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+}
+.price-num {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1;
+}
+.price-unit {
+  font-size: 12px;
+  color: var(--t3);
+}
+/* 经验波动带：区间条在全市价格标尺上的位置 */
+.price-band {
+  margin-top: 8px;
+}
+.band-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+.band-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent-400, #2dd4bf), var(--accent));
+}
+.band-label {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--t3);
+}
+/* 启发式可信度：五格点阵 */
+.conf-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  cursor: help;
+}
+.conf-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.conf-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.conf-dots i.on {
+  background: var(--accent);
+}
+.conf-text {
+  font-size: 11px;
+  color: var(--t3);
+}
+
+/* ---- 字段分组 ---- */
+.field-group {
+  padding: 2px 0;
+}
+.field-group + .field-group {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+/* 配套 chip 行：超出折叠为 +N */
+.fac-row {
+  display: flex;
+  align-items: flex-start;
+}
+.fac-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fac-chip {
+  font-size: 11px;
+  color: var(--t2);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.fac-chip.more {
+  color: var(--t3);
+  background: transparent;
+  border-style: dashed;
+}
+/* 地址最多两行，超出省略（修掉旧版溢出截断） */
+.addr-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.addr-line .ico {
+  flex-shrink: 0;
 }
 .cluster-list {
   list-style: none;
@@ -1852,7 +2055,7 @@ function closeBox() {
 .loading-mask {
   position: absolute;
   inset: 0;
-  background: rgba(239, 237, 231, 0.72);
+  background: rgba(238, 242, 247, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1860,6 +2063,36 @@ function closeBox() {
   color: var(--t2);
   font-size: 13px;
   letter-spacing: 0.06em;
+}
+
+/* 非阻塞更新 chip：右上角视野读数下方的小徽标，地图保持可交互 */
+.update-chip {
+  position: absolute;
+  top: 112px;
+  right: 18px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  background: var(--glass);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-1);
+  font-size: 12px;
+  color: var(--t2);
+  pointer-events: none;
+}
+.chip-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--brand);
+  animation: chip-spin 0.8s linear infinite;
+}
+@keyframes chip-spin {
+  to { transform: rotate(360deg); }
 }
 
 /* 视野读数：右下角浮标 */
@@ -1959,7 +2192,7 @@ function closeBox() {
   border-radius: 50%;
   background: #fff;
   border: 2px solid var(--brand);
-  box-shadow: 0 1px 4px rgba(22, 20, 15, 0.25);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
   pointer-events: none;
 }
 
@@ -2016,23 +2249,25 @@ function closeBox() {
   .zs-track { height: 72px; }
 }
 
-/* 热力图图例样式 */
+/* 热力图图例样式：与主图同一套渐变语言 */
 .heatmap-legend {
   position: absolute;
   bottom: 120px;
   right: 20px;
-  background: rgba(255, 255, 255, 0.95);
-  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   padding: 12px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-1);
   z-index: 100;
   min-width: 140px;
 }
 
 .legend-title {
   font-size: 13px;
-  font-weight: 500;
-  color: #333;
+  font-weight: 600;
+  color: var(--t1);
   margin-bottom: 8px;
   text-align: center;
 }
@@ -2044,20 +2279,20 @@ function closeBox() {
 .legend-gradient {
   height: 16px;
   border-radius: 4px;
-  background: linear-gradient(to right, #00ff00, #00ffff, #ffff00, #ff8800, #ff0000);
+  background: linear-gradient(to right, #3b82f6, #0d9488, #facc15, #f97316, #dc2626);
 }
 
 .legend-labels {
   display: flex;
   justify-content: space-between;
   font-size: 12px;
-  color: #666;
+  color: var(--t2);
   margin-bottom: 4px;
 }
 
 .legend-unit {
   font-size: 11px;
-  color: #999;
+  color: var(--t3);
   text-align: center;
 }
 </style>

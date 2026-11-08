@@ -7,6 +7,7 @@
 import asyncio
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 # 确保能导入 app 模块
@@ -19,6 +20,9 @@ from app.services.crawler import (
 )
 from app.services.poi_service import _haversine
 from app.services import estate_service as est
+from app.services import poi_service as poi_svc
+from app.data import shenzhen_plates as plates
+from app.models.poi import Community
 
 
 # ============ 数据清洗 ============
@@ -672,6 +676,177 @@ class TestEstimationVerifiedReference:
         from app.services import feedback_service
         src = inspect.getsource(feedback_service._apply_correction)
         assert "user_verified" in src
+
+
+# ============ 板块级基准价（shenzhen_plates + estimate 集成） ============
+class TestPlatePriceModel:
+    def test_nearest_plate_hit_by_coordinates(self):
+        """科技园质心附近的小区命中「科技园」板块，返回元/㎡ 区间。"""
+        plate = plates.nearest_plate("南山区", 113.948, 22.540)
+        assert plate is not None
+        name, lo, hi = plate
+        assert name == "科技园"
+        assert lo == 90000 and hi == 140000
+
+    def test_nearest_plate_district_name_compatible(self):
+        """区县名带不带「区」字都能匹配（与高德 district 字段两种写法兼容）。"""
+        assert plates.nearest_plate("南山", 113.948, 22.540) is not None
+        assert plates.nearest_plate("南山区", 113.948, 22.540) is not None
+
+    def test_nearest_plate_far_coordinate_falls_back(self):
+        """坐标距板块质心超阈值（或区县与坐标不符）返回 None，调用方回退区县基准。"""
+        # 罗湖东部坐标按南山区查：距所有南山板块 >8km，不硬匹配
+        assert plates.nearest_plate("南山区", 114.30, 22.60) is None
+        # 缺坐标 / 未知区县 / 未知坐标都安全返回 None
+        assert plates.nearest_plate("南山区", None, None) is None
+        assert plates.nearest_plate("不存在的区", 113.948, 22.540) is None
+
+    def test_estimate_one_with_plate_narrows_band_and_explains(self):
+        """命中板块时：区间更窄、可信度更高、来源说明带板块名（可当场解释）。"""
+        est.random.seed(42)
+        plain = est.estimate_one("南山区", "阳光花园", None)
+        est.random.seed(42)
+        with_plate = est.estimate_one(
+            "南山区", "阳光花园", None, lng=113.948, lat=22.540)
+        assert "板块基准" in with_plate["source"]
+        assert "科技园" in with_plate["source"]
+        assert "板块基准" not in plain["source"]
+        # 板块级区间(9-14万)窄于区县级(8-15万)：波动带同步收窄
+        assert (with_plate["price_high"] - with_plate["price_low"]) <= (
+            plain["price_high"] - plain["price_low"])
+        assert with_plate["confidence"] > plain["confidence"]
+        # 板块命中价仍落在板块区间内
+        assert 90000 <= with_plate["price"] <= 140000 * 1.25 + 1  # 含高端关键词加成冗余
+
+    def test_estimate_one_returns_band_and_score_fields(self):
+        """无论是否命中板块，返回值都带 price_low / price_high / confidence 字段。"""
+        est.random.seed(42)
+        r = est.estimate_one("龙岗区", "某小区", None, lng=114.250, lat=22.720)
+        assert r["price_low"] <= r["price"] <= r["price_high"]
+        assert 0 <= r["confidence"] <= 1
+        assert r["plate"] == "龙岗中心城"
+
+
+# ============ force 重估：板块表更新后刷新存量估算，真值绝不触碰 ============
+class TestForceReestimation:
+    @staticmethod
+    def _make_db(priced_all, targets):
+        """构造 mock Session：Correction 查询返回空、Community 分 priced/targets 两路。
+
+        注意 Community 三次查询（priced/count/targets）必须共享同一个 mock，
+        否则各自的 all() side_effect 互不消耗，targets 会错拿 priced 的返回。
+        """
+        db = MagicMock()
+        community_q = MagicMock()
+        community_q.filter.return_value = community_q
+        community_q.limit.return_value = community_q
+        # 调用序：priced_candidates(all) -> total(count) -> targets(all)
+        community_q.all.side_effect = [priced_all, targets]
+        community_q.count.return_value = len(priced_all) + len(targets)
+
+        def fake_query(model, *a, **kw):
+            if model is Community:
+                return community_q
+            # Correction.target_id 等其它查询：审核记录为空
+            q = MagicMock()
+            q.filter.return_value = q
+            q.all.return_value = []
+            return q
+
+        db.query.side_effect = fake_query
+        # 原子条件更新按 rowcount 生效
+        db.execute.return_value = SimpleNamespace(rowcount=1)
+        return db
+
+    def test_force_reestimates_estimated_only(self, monkeypatch):
+        """force=True 时 WHERE 守卫是 source='estimated'，user_verified 不可被覆盖。"""
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        estimated = SimpleNamespace(
+            id=1, district="南山区", name="测试小区", facilities=[],
+            lng=113.948, lat=22.540, built_year=None, property_fee=None,
+            source="estimated", avg_price=80000.0)
+        verified = SimpleNamespace(
+            id=9, district="南山区", name="真值小区", facilities=[],
+            lng=113.950, lat=22.542, built_year=2020, property_fee=3.0,
+            source="user_verified", avg_price=120000.0)
+        priced_all = [verified]
+        db = self._make_db(priced_all, [estimated, verified])
+
+        report = est.run_estimation(db, force=True)
+        assert report["force"] is True
+        assert db.commit.call_count == 1
+
+        # WHERE 条件：force 模式必须只允许 estimated 行更新，绝不触碰真值
+        stmt = db.execute.call_args_list[0][0][0]
+        sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "estimated" in sql          # source='estimated' 守卫
+        assert "IS NULL" not in sql        # 不再是「补缺失」语义
+
+    def test_default_mode_fills_null_only(self, monkeypatch):
+        """默认模式保持幂等语义：WHERE 含 avg_price IS NULL，只补缺失。"""
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        estimated = SimpleNamespace(
+            id=1, district="南山区", name="缺失小区", facilities=[],
+            lng=113.948, lat=22.540, built_year=None, property_fee=None,
+            source="estimated", avg_price=None)
+        db = self._make_db([], [estimated])
+
+        report = est.run_estimation(db)
+        assert report["force"] is False
+        stmt = db.execute.call_args_list[0][0][0]
+        sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "IS NULL" in sql
+
+    def test_estimation_persists_band_columns(self, monkeypatch):
+        """UPDATE 写入 price_low / price_high / confidence，接口层才能透出区间。"""
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        estimated = SimpleNamespace(
+            id=1, district="南山区", name="测试小区", facilities=[],
+            lng=113.948, lat=22.540, built_year=None, property_fee=None,
+            source="estimated", avg_price=None)
+        db = self._make_db([], [estimated])
+
+        est.run_estimation(db)
+        stmt = db.execute.call_args_list[0][0][0]
+        sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        for col in ("price_low", "price_high", "confidence"):
+            assert col in sql
+
+
+# ============ 序列化透出估价区间 ============
+class TestSerializationBandFields:
+    def test_community_to_dict_exposes_band(self):
+        from types import SimpleNamespace
+        obj = SimpleNamespace(
+            id=1, poi_id="P1", name="测试", address="", province="", city="深圳市",
+            district="南山区", lng=113.948, lat=22.54, built_year=2008,
+            avg_price=112000.0, price_low=98000.0, price_high=126000.0,
+            confidence=0.75, property_fee=2.0, facilities=[],
+            source="estimated", version_id=1, is_active=True,
+            created_at=None, updated_at=None)
+        d = poi_svc._community_to_dict(obj)
+        assert d["price_low"] == 98000
+        assert d["price_high"] == 126000
+        assert d["confidence"] == 0.75
+        assert d["source"] == "estimated"
+
+    def test_map_community_exposes_band(self):
+        from types import SimpleNamespace
+        obj = SimpleNamespace(
+            id=1, name="测试", lng=113.948, lat=22.54, avg_price=112000.0,
+            built_year=2008, price_low=98000.0, price_high=126000.0,
+            confidence=0.75, property_fee=2.0, facilities=[{"type": "学校"}],
+            district="南山区", address="", source="estimated")
+        d = poi_svc._map_community(obj)
+        assert d["price_low"] == 98000
+        assert d["price_high"] == 126000
+        assert d["confidence"] == 0.75
 
 
 # ============ /poi/map ETag 缓存维度 ============

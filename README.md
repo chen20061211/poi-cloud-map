@@ -23,9 +23,9 @@
 - **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
-- **合规**：不爬房产网站。高德不返回的房产字段由「公开统计区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕）；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，输出的经验波动带与启发式评分如实标注为**非统计量**
+- **合规**：不爬房产网站。高德不返回的房产字段由「板块级公开统计基准 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕；`?force=true` 可按最新板块基准重估存量估算行）：基准来自深圳 50 个居住板块的公开统计区间（2024 年住建局公开月报与公开市场报道人工整理，`app/data/shenzhen_plates.py`），小区按坐标就近匹配板块，估价区间从区县级 ±3.5 万收窄到 ±1 万左右；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，`price_low/price_high` 经验波动带与 `confidence` 启发式评分随接口透出并如实标注为**非统计量**
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
-- **地图流畅度**：已开启图层按需全量载入，切回页面重新校验；拖动与缩放仅查询本地 `supercluster` 索引，无网络往返；蓝色水滴（小区）/ 红色图钉（银行）纯图标，无数字聚合圈；右下角可拖动缩放滑块 + 左下角比例尺；新增 `AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
+- **地图流畅度**：图层按需载入后以内存缓存 + 响应 `ETag` 长期驻留，切图层零网络请求、切回页面 `If-None-Match` 协商（304 保留缓存、200 只重建变化图层），刷新只显示顶部非阻塞小 chip、不再全屏遮罩；拖动与缩放仅查询本地 `supercluster` 索引，Marker 池跨视野复用并差量更新属性；品蓝图钉（银行）/ 青色图钉（小区）纯图标，无数字聚合圈，点击聚合簇弹出该区域点位信息卡（放大改为卡内可选操作）；右下角可拖动缩放滑块 + 左下角比例尺；`AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
 - **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（map_cache 版本指纹）；`GET /poi/map` 另返回响应内容 + 查询维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
 - **可选 AI**：配置 `LLM_API_KEY` 后由大模型给出纠错审核建议；未配置 / 超时 / 异常一律降级为本地规则引擎，**纯净服务器零依赖可运行**
 - **工程化**：管理写接口匿名演示 / 令牌鉴权双模式（`ALLOW_ANONYMOUS_ADMIN` 控制）、参数白名单校验、健康检查、容器自恢复、启动幂等迁移
@@ -202,7 +202,7 @@ npm test && npm run build
 | GET | `/api/poi/stats/price-distribution` | 小区均价分布 |
 | GET | `/api/poi/data-versions` | 数据版本记录（变更留痕） |
 | GET | `/api/poi/stats/hot-regions` | 查询热点区域 |
-| POST | `/api/poi/estate/estimate` | 房产字段合规预估（幂等，写版本留痕） |
+| POST | `/api/poi/estate/estimate` | 房产字段合规预估（幂等，写版本留痕；`?force=true` 按最新板块基准重估存量估算行） |
 | POST | `/api/poi/corrections` | 提交纠错（返回 AI 审核建议） |
 | GET | `/api/poi/corrections` | 纠错审核队列 |
 | POST | `/api/poi/corrections/{id}/review` | 审核并回写主表 |
@@ -223,7 +223,7 @@ npm test && npm run build
 | 匿名演示边界 | 默认匿名写只适合本地 / 离线演示；公网须关闭匿名、配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS` |
 | 有界抓取队列 | 写接口采用有界抓取队列，已有任务在跑时返回 `409`，避免并发叠加触发高德限流 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
-| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（公开区间 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点 |
+| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（50 个板块的公开统计基准 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
 | 高可用 | 三服务 `restart: unless-stopped`；db / backend 分层 `healthcheck`（frontend 为 nginx 静态服务，无 healthcheck）、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |

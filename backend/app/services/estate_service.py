@@ -3,9 +3,12 @@
 背景与合规边界：
 - 高德 place/text 不返回房产字段；贝壳/链家等商业平台无免费额度，
   且赛题红线禁止爬取房产网站；
-- 采用「政府公开统计数据 + 小区特征加权」的合规预估方案：
-  基准均价来自深圳市住建局 2024 年各区域二手住宅均价公开月报区间，
-  小区名称关键词与已存 facilities 做 ±10~25% 偏移；
+- 采用「板块级公开统计基准 + 小区特征加权」的合规预估方案：
+  基准均价来自 `app/data/shenzhen_plates.py`（50 个深圳居住板块，
+  整理自 2024 年深圳市住建局公开月报与公开市场报道），小区按坐标就近
+  匹配板块质心，价格区间从区县级 ±3.5 万收窄到板块级 ±1 万左右；
+  坐标超出板块覆盖或区县无板块数据时回退区县级公开月报区间；
+- 小区名称关键词与已存 facilities 做 ±10~25% 特征偏移；
 - 可选增强：用户纠错审核通过后的真实价格（source=user_verified）可作为
   IDW 空间插值基准；无真实标注时自动退回上面的可解释模型。估算值绝不
   回流为插值基准，避免「用估算推估算」的自指误差与合规风险；
@@ -16,7 +19,9 @@
 - 所有生成值标注 source="estimated"，用户纠错审核通过后可替换为真实值；
 - 固定随机种子（42），同一批数据多次执行结果一致；
 - 每次执行写入 data_versions 留痕，纳入版本管理闭环；
-- 幂等：只补 avg_price 为 NULL 的记录，不会覆盖已有值（含纠错后的真实值）。
+- 幂等：默认只补 avg_price 为 NULL 的记录，不会覆盖已有值（含纠错后的
+  真实值）；force=True 时可对 source="estimated" 的行重估（板块表更新后
+  刷新存量估算），user_verified 真值在任何模式下都不会被触碰。
 """
 import heapq
 import logging
@@ -27,6 +32,7 @@ from datetime import datetime, timezone
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.data.shenzhen_plates import normalize_district, nearest_plate
 from app.models.poi import Community, Correction, DataVersion
 
 logger = logging.getLogger(__name__)
@@ -142,7 +148,8 @@ def estimate_one(district: str | None, name: str | None,
         district: 区县名
         name: 小区名
         facilities: 配套设施列表
-        lng, lat: 经纬度；仅当存在真实标注价格时用于空间插值
+        lng, lat: 经纬度；用于就近匹配板块基准价，并在存在真实标注价格时
+            参与空间插值
         nearby_prices: **经用户核实**的真实价格点 [(lng, lat, price), ...]。
             严禁传入本服务自己生成的估算值，否则形成「用估算推估算」的
             自指误差传播，也无法向评委解释数据来源。
@@ -156,7 +163,13 @@ def estimate_one(district: str | None, name: str | None,
         置信区间；confidence 是启发式可信度评分，不是统计置信度。
     """
     r = rng if rng is not None else random
-    lo, hi = _price_range(district)
+    # 基准价优先走板块级公开统计（区间更窄、更贴近实际），未命中回退区县级
+    plate = nearest_plate(district, lng, lat)
+    if plate:
+        plate_name, lo, hi = plate
+    else:
+        plate_name = None
+        lo, hi = _price_range(district)
     base_price = r.uniform(lo, hi)
 
     # 1. 名称 / 配套特征加权
@@ -172,8 +185,9 @@ def estimate_one(district: str | None, name: str | None,
             has_real_reference = True
             feature_price = interpolated_price * 0.6 + feature_price * 0.4
 
-    # 3. 经验波动带（宽度来自公开区间的经验比例，非统计置信区间）
-    spread = (hi - lo) * 0.2
+    # 3. 经验波动带（宽度来自公开区间的经验比例，非统计置信区间）；
+    #    板块级基准本身更窄，波动带同步收窄，避免把区间重新拉宽回区级水平
+    spread = (hi - lo) * (0.15 if plate else 0.2)
     if has_real_reference:
         spread *= 0.5  # 有真实参考点时收窄
     price_low = max(lo, feature_price - spread)
@@ -182,6 +196,8 @@ def estimate_one(district: str | None, name: str | None,
 
     # 4. 启发式可信度评分（非统计置信度，仅用于相对比较）
     confidence = 0.5
+    if plate:
+        confidence += 0.15  # 板块基准粒度更细，可信度相应上调
     if has_real_reference:
         confidence += 0.3
     if facilities and len(facilities) > 3:
@@ -197,7 +213,11 @@ def estimate_one(district: str | None, name: str | None,
     final_year = max(y_lo, min(y_hi, final_year))
 
     # 6. 可追溯的来源说明：每个值的来由都能当场解释
-    source_parts = [f"基准价: {district or '深圳'} {lo/10000:.1f}-{hi/10000:.1f}万/㎡"]
+    if plate_name:
+        source_parts = [f"板块基准: {normalize_district(district) or '深圳'}·{plate_name} "
+                        f"{lo/10000:.1f}-{hi/10000:.1f}万/㎡"]
+    else:
+        source_parts = [f"基准价: {district or '深圳'} {lo/10000:.1f}-{hi/10000:.1f}万/㎡"]
     if price_bonus != 0:
         source_parts.append(f"特征调整: {price_bonus*100:+.0f}%")
     if has_real_reference:
@@ -212,6 +232,7 @@ def estimate_one(district: str | None, name: str | None,
         'year': final_year,
         'fee': fee,
         'confidence': round(confidence, 2),
+        'plate': plate_name,
         'source': '; '.join(source_parts),
     }
 
@@ -286,15 +307,17 @@ def _real_price_points(priced: list, approved_ids: set[int]) -> list[tuple[float
     ]
 
 
-def run_estimation(db: Session) -> dict:
+def run_estimation(db: Session, force: bool = False) -> dict:
     """补齐所有 avg_price 为 NULL 的小区房产字段，并写数据版本留痕。
 
-    幂等：只处理缺失记录；重复执行不会把已有值（含用户纠错后的真实值）重新随机覆盖。
+    幂等：默认只处理缺失记录；重复执行不会把已有值（含用户纠错后的真实值）
+    重新随机覆盖。force=True 时对 source="estimated" 的行重估（板块基准表
+    更新后刷新存量估算），user_verified 真值在任何模式下都不会被选中或覆盖。
     固定种子保证同一批数据多次生成结果一致。
 
     空间插值只使用「用户纠错审核通过」的真实标注价格（source=user_verified）。
-    当前无真实标注时自动退回「公开区间 + 特征加权」的可解释模型，绝不使用
-    本服务自己生成的估算值作为插值基准。
+    当前无真实标注时自动退回「板块/区县公开区间 + 特征加权」的可解释模型，
+    绝不使用本服务自己生成的估算值作为插值基准。
     """
     # 局部 RNG：只让本轮预估可复现，不改动模块级全局随机状态。
     rng = random.Random(SEED)
@@ -314,9 +337,12 @@ def run_estimation(db: Session) -> dict:
 
     logger.info("房价估算：可用于空间插值的真实标注价格 %d 条", len(nearby_prices))
 
-    # 2. 估算缺失价格的小区
+    # 2. 估算缺失价格的小区；force 模式改选 source="estimated" 的存量估算行
     total = db.query(Community).count()
-    targets = db.query(Community).filter(Community.avg_price.is_(None)).all()
+    if force:
+        targets = db.query(Community).filter(Community.source == "estimated").all()
+    else:
+        targets = db.query(Community).filter(Community.avg_price.is_(None)).all()
     updated = 0
     stats_by_district: dict[str, list[int]] = {}
     confidence_stats = {'high': 0, 'medium': 0, 'low': 0}  # 置信度统计
@@ -336,21 +362,29 @@ def run_estimation(db: Session) -> dict:
 
         # 只补空缺字段：用户已经核实过的 built_year / property_fee 必须原样保留。
         # 历史实现无条件覆盖这两个字段，会把审核通过的真实值改回随机估算值。
-        values = {"avg_price": result['price'], "updated_at": now}
+        values = {
+            "avg_price": result['price'],
+            "price_low": result['price_low'],
+            "price_high": result['price_high'],
+            "confidence": result['confidence'],
+            "updated_at": now,
+        }
         if c.built_year is None:
             values["built_year"] = result['year']
         if c.property_fee is None:
             values["property_fee"] = result['fee']
-        # 已经是真实价格标注的行不会被本轮选中（avg_price IS NULL），
+        # 已经是真实价格标注的行不会被本轮选中（见上方 targets 过滤），
         # 这里再守一层，避免任何情况下把真实标注降级成估算来源。
         if c.source != "user_verified":
             values["source"] = "estimated"
 
-        # 原子条件更新：仅当该行 avg_price 仍为 NULL 才写入（并发下已被其它
-        # 事务补齐则跳过），用 rowcount 判断是否真正写入再累加 updated/统计。
+        # 原子条件更新：默认模式仅当 avg_price 仍为 NULL 才写入（并发下已被
+        # 其它事务补齐则跳过）；force 模式仅当该行仍是 estimated（并发下刚被
+        # 纠错升为 user_verified 则跳过），都绝不触碰真实标注行。
+        guard = Community.avg_price.is_(None) if not force else Community.source == "estimated"
         res = db.execute(
             update(Community)
-            .where(Community.id == c.id, Community.avg_price.is_(None))
+            .where(Community.id == c.id, guard)
             .values(values)
             .execution_options(synchronize_session=False)
         )
@@ -378,16 +412,19 @@ def run_estimation(db: Session) -> dict:
         source="estimated",
         category="community",
         city="深圳",
-        keyword="房产字段预估补齐（公开区间 + 特征加权 + 可选真实标注插值）",
+        keyword=("房产字段重估（板块基准 + 特征加权 + 可选真实标注插值）" if force
+                 else "房产字段预估补齐（板块基准 + 特征加权 + 可选真实标注插值）"),
         record_count=updated,
         status="done",
         detail={
-            "method": "district_price_range + name_feature + facilities"
+            "method": "plate_price_range(approx. 45 plates) + name_feature + facilities"
                       " (+ IDW when verified prices exist)",
+            "force": force,
             "real_labeled_points": len(priced_communities),
             "heuristic_score_distribution": confidence_stats,
             "note": "价格区间为基于公开区间的经验波动带，非统计置信区间；"
-                    "confidence 为启发式评分；插值基准仅取用户核实的真实价格",
+                    "confidence 为启发式评分；插值基准仅取用户核实的真实价格；"
+                    "板块基准整理自住建局公开月报与公开市场报道",
         },
     )
     db.add(version)
@@ -399,8 +436,8 @@ def run_estimation(db: Session) -> dict:
 
     # 5. 生成详细报告
     avg_confidence = (
-        confidence_stats['high'] * 0.8 + 
-        confidence_stats['medium'] * 0.6 + 
+        confidence_stats['high'] * 0.8 +
+        confidence_stats['medium'] * 0.6 +
         confidence_stats['low'] * 0.4
     ) / max(updated, 1)
 
@@ -408,6 +445,7 @@ def run_estimation(db: Session) -> dict:
         "filled": updated,
         "total": total,
         "source": "estimated",
+        "force": force,
         "version_id": version.id,
         "avg_confidence": round(avg_confidence, 2),  # 启发式评分均值，非统计置信度
         "confidence_distribution": confidence_stats,

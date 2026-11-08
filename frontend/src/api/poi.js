@@ -106,6 +106,24 @@ export function fetchMapPoints(params = {}) {
   return http.get('/poi/map', { params }).then((r) => r.data)
 }
 
+// 带协商缓存的地图点图层请求：上次响应带 ETag 时走 If-None-Match，
+// 304（数据未变）返回 notModified=true 且不携带数据，200 返回新数据与新 ETag。
+// 用途：图层已载入内存后，切回标签页 / 定时刷新只做廉价校验，避免全量重拉。
+export function fetchMapPointsConditional(params = {}, etag = null) {
+  return http
+    .get('/poi/map', {
+      params,
+      headers: etag ? { 'If-None-Match': etag } : undefined,
+      // axios 默认把 304 当错误；协商语义里 304 是「命中」，必须放行
+      validateStatus: (s) => (s >= 200 && s < 300) || s === 304,
+    })
+    .then((r) => ({
+      notModified: r.status === 304,
+      data: r.status === 304 ? null : r.data,
+      etag: r.headers?.etag || null,
+    }))
+}
+
 // 地址 / 名称智能搜索：本地库模糊匹配（含拼音），可带 lng/lat 返回距离
 export function fetchPoiSearch(params = {}) {
   return http.get('/poi/search', { params }).then((r) => r.data)

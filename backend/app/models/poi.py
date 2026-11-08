@@ -72,6 +72,11 @@ class Community(Base):
     lat = Column(Float, nullable=False)
     built_year = Column(Integer, nullable=True)  # 建成年代（房产字段，可能缺失）
     avg_price = Column(Float, nullable=True)  # 均价（元/㎡）
+    # 估价的经验波动带与启发式可信度：与 avg_price 同源于 estate_service 预估，
+    # user_verified 真值行两者为 NULL（真实价无需区间）。非统计置信区间/置信度。
+    price_low = Column(Float, nullable=True)  # 经验波动带下界（元/㎡）
+    price_high = Column(Float, nullable=True)  # 经验波动带上界（元/㎡）
+    confidence = Column(Float, nullable=True)  # 启发式可信度评分 0~1
     property_fee = Column(Float, nullable=True)  # 物业费（元/㎡/月）
     facilities = Column(JSONB, default=list)  # 周边配套（学校/医院/地铁等）
     source = Column(String(64), default="amap")
