@@ -209,8 +209,21 @@ def estimate_one(district: str | None, name: str | None,
             has_real_reference = True
             feature_price = interpolated_price * 0.6 + feature_price * 0.4
 
-    # 3. 经验波动带（宽度来自公开区间的经验比例，非统计置信区间）；
-    #    板块级基准本身更窄，波动带同步收窄，避免把区间重新拉宽回区级水平
+    # 3. 点估计不得越出公开价格带。
+    #    名称 / 配套特征加成与真实标注插值都可能把 feature_price 推到 hi 之上，
+    #    历史实现随后又把波动带 clamp 到 [lo, hi]，于是 feature_price 很高时
+    #    price_low = feature_price - spread 会大于 price_high = hi，产生
+    #    「低值 > 高值」的倒置区间，均价也落在区间之外（线上实测存在此类行）。
+    #    特征加权只决定点在公开价格带内的位置，不生成无公开依据的高位估值。
+    clamped_to_band = False
+    if feature_price > hi:
+        feature_price, clamped_to_band = hi, True
+    elif feature_price < lo:
+        feature_price, clamped_to_band = lo, True
+
+    # 4. 经验波动带（宽度来自公开区间的经验比例，非统计置信区间）；
+    #    板块级基准本身更窄，波动带同步收窄，避免把区间重新拉宽回区级水平。
+    #    点估计已落在 [lo, hi] 内，clamp 后仍恒有 low <= price <= high。
     spread = (hi - lo) * (0.15 if plate else 0.2)
     if has_real_reference:
         spread *= 0.5  # 有真实参考点时收窄
@@ -218,7 +231,7 @@ def estimate_one(district: str | None, name: str | None,
     price_high = min(hi, feature_price + spread)
     final_price = _round_to_500(feature_price)
 
-    # 4. 启发式可信度评分（非统计置信度，仅用于相对比较）
+    # 5. 启发式可信度评分（非统计置信度，仅用于相对比较）
     confidence = 0.5
     if plate:
         confidence += 0.15  # 板块基准粒度更细，可信度相应上调
@@ -230,13 +243,13 @@ def estimate_one(district: str | None, name: str | None,
         confidence += 0.1
     confidence = min(1.0, confidence)
 
-    # 5. 建成年代估算
+    # 6. 建成年代估算
     y_lo, y_hi = _year_range(district)
     mid = (y_lo + y_hi) // 2
     final_year = mid + year_shift + r.randint(-3, 3)
     final_year = max(y_lo, min(y_hi, final_year))
 
-    # 6. 可追溯的来源说明：每个值的来由都能当场解释
+    # 7. 可追溯的来源说明：每个值的来由都能当场解释
     if plate_name:
         source_parts = [f"板块基准: {normalize_district(district) or '深圳'}·{plate_name} "
                         f"{lo/10000:.1f}-{hi/10000:.1f}万/㎡"]
@@ -246,6 +259,9 @@ def estimate_one(district: str | None, name: str | None,
         source_parts.append(f"特征调整: {price_bonus*100:+.0f}%")
     if has_real_reference:
         source_parts.append(f"真实标注插值: {interpolated_price/10000:.1f}万/㎡")
+    if clamped_to_band:
+        # 如实标注：加成/插值被公开价格带截断，避免来源说明与实际值不符
+        source_parts.append("点估计已限制在公开价格带内（不越界）")
     source_parts.append(f"经验波动带 ±{spread/10000:.1f}万/㎡")
     source_parts.append(f"启发式评分: {confidence*100:.0f}%")
     source_parts.append(price_baseline.baseline_label())

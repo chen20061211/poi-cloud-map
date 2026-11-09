@@ -646,6 +646,27 @@ class TestEstimationVerifiedReference:
         assert "置信区间" not in r["source"]
         assert 0 <= r["confidence"] <= 1
 
+        # 回归：高端名称 / 配套特征会把点估计推到板块上界之外，历史实现
+        # 仍把波动带 clamp 到 [lo, hi]，导致 price_low > price_high 的倒置
+        # 区间、均价落在区间之外（线上存量估算行曾大量出现）。修复后点估计
+        # 必须留在公开价格带内，且区间恒自洽。
+        lux = [{"name": "购物中心", "type": "商业"},
+               {"name": "三甲医院", "type": "医院"},
+               {"name": "地铁站", "type": "地铁站"},
+               {"name": "名校", "type": "学校"}]
+        for district, name, lng, lat in (("福田区", "黄埔雅苑翠悠园", 114.05, 22.54),
+                                         ("南山区", "天鹅湖花园3期", 113.95, 22.53)):
+            plate = plates.nearest_plate(district, lng, lat)
+            assert plate is not None, "回归用例需命中板块基准"
+            lo, hi = plate[1], plate[2]
+            for seed in (42, 7, 2026, 1, 20241106):
+                x = est.estimate_one(district, name, lux, lng, lat,
+                                     rng=est.random.Random(seed))
+                assert x["price_low"] <= x["price"] <= x["price_high"]
+                assert lo - 500 <= x["price"] <= hi + 500
+                assert x["price_low"] >= lo - 500
+                assert x["price_high"] <= hi + 500
+
     def test_idw_interpolate_only_uses_nearby_points(self):
         """IDW 只受近邻主导；超距点被忽略；无参考点返回 None。"""
         pts = [(114.05, 22.54, 100000), (114.20, 22.70, 50000)]
