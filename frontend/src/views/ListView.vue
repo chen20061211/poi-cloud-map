@@ -1,7 +1,7 @@
 <template>
   <div class="list-view">
     <!-- 页面内操作反馈条（替代 alert） -->
-    <div v-if="toast" class="toast" :class="toast.type" role="status">
+    <div v-if="toast" class="toast" :class="toast.type" role="status" data-overlay>
       <span>{{ toast.text }}</span>
       <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
     </div>
@@ -94,7 +94,7 @@
     </div>
 
     <!-- 反馈弹窗 -->
-    <div v-if="feedback.visible" class="feedback-mask" @click.self="feedback.visible = false">
+    <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
       <div class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`">
         <h4>纠错 / 补充：{{ feedback.item.name }}</h4>
         <label>字段</label>

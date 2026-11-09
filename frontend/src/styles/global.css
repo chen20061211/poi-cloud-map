@@ -230,14 +230,24 @@ textarea::placeholder {
 
    2026-11-09 二轮补充：Teleport 到 body 的浮层（价格来源卡 `.ps-pop`）不在
    `.map-view` 子树里，会漏掉下面第二组选择器，于是「打开来源卡，卡后面一大块
-   地图发白」。这里按结构兜底三类位置，任何新浮层无论挂在哪都不会再复现：
+   地图发白」。
+
+   2026-11-09 三轮全量审计：地图全屏铺底，凡是「压在 canvas 上、且会形成合成层」
+   的元素都可能触发同一问题。用脚本枚举所有 `fixed/absolute + 滚动/transform`
+   且与 canvas 相交的元素，逐个检查祖先是否已有 opacity<1，剩余漏网的两类补入：
+     ④ 抽屉（.app 直系 drawer，内部 .card-list / .admin-view 是滚动容器）；
+     ⑤ 抽屉内的 fixed 浮层（.toast / .feedback-mask 加 data-overlay 显式标记）。
+   因此下面按结构兜底五类位置，任何新浮层无论挂在哪都不会再复现：
      ① 页头（.app 直系 topbar）；
      ② 地图页内的所有覆盖层（.map-view 直系、非 canvas）；
-     ③ 任何 Teleport 到 body 的浮层（body 直系、非 #app）。
-   另提供 `[data-overlay]` 显式标记，供挂到更深处（如 .map-view 孙子层）的浮层使用。
-   实测 1000×1000 / DPR1：来源卡背后空白区纹理 9.23 → 15.35（正常底图约 15.3）。 */
+     ③ 任何 Teleport 到 body 的浮层（body 直系、非 #app）；
+     ④ 左侧抽屉（列表 / 统计 / 运营，整块压在背景地图上）；
+     ⑤ 其余深层浮层用 `[data-overlay]` 显式标记。
+   实测：搜索下拉下方空白区纹理 4.06 → 10.43（正常约 10.4）；来源卡背后
+   9.23 → 15.35（正常约 15.3）；1000×1000 / DPR1。 */
 [data-overlay],
 .app > .topbar,
+.app > .drawer,
 .map-view > :not(.map-canvas),
 body > :not(#app) {
   opacity: 0.9999;

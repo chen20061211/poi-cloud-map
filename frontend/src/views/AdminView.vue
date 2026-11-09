@@ -1,7 +1,7 @@
 <template>
   <div class="admin-view">
     <!-- 页面内操作反馈条（替代 alert） -->
-    <div v-if="toast" class="toast" :class="toast.type" role="status">
+    <div v-if="toast" class="toast" :class="toast.type" role="status" data-overlay>
       <span>{{ toast.text }}</span>
       <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
     </div>
