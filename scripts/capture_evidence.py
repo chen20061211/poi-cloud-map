@@ -1,7 +1,7 @@
 """初赛「初步验证证据」自动截图脚本（2026-11-09 新 UI 版）。
 
 用 Playwright 打开线上 / 本地演示环境，按 `docs/evidence/README.md` 第六节「重拍清单」
-生成与现有 16 张证据**同名**的 PNG，覆盖后重跑 `make_submission.py` 即可让 PDF 内嵌图同步。
+生成与现有 22 张证据**同名**的 PNG，覆盖后重跑 `make_submission.py` 即可让 PDF 内嵌图同步。
 
 前置：
     pip install playwright
