@@ -365,8 +365,8 @@ let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 I
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
-// 下拉候选固定展示前 6 条、不做面板内滚动：滚动合成层会让下方高德 canvas
-// 出现一块「地图空白」（详见 utils/searchDrop.js 注释）。
+// 防御性上限：后端 limit=10，正常不折叠；地图空白由 global.css 的
+// 「所有浮层保持非不透明」护栏统一根治（详见 utils/searchDrop.js 注释）。
 const dropView = computed(() => visibleSearchItems(search.results))
 const locating = ref(false)
 const myPos = ref(null) // 最近一次定位结果，用于搜索按距离排序
@@ -1850,12 +1850,10 @@ function closeBox() {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
-  /* 关键：不要加回 max-height + overflow-y:auto。
-     滚动合成层会被 Chromium 当成「不透明遮挡物」，导致本面板正下方
-     一整块高德地图 canvas 被跳过绘制（道路 / 地名消失、只剩 DOM 图钉），
-     即窄屏下「一搜索地图就空了一块」。2026-11-09 实测去掉滚动层即恢复。
-     候选条数由 utils/searchDrop.js 固定为前 6 条，面板永远不需要滚动。 */
-  overflow: visible;
+  /* 面板内滚动会生成合成层，但底图被跳绘的问题已由 global.css 的
+     「所有地图浮层保持非不透明」统一护栏根治，不必再削减候选条数。 */
+  max-height: 260px;
+  overflow-y: auto;
 }
 .search-more {
   padding: 8px 10px 5px;

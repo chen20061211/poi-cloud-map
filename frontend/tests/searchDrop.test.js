@@ -18,39 +18,40 @@ test('少于上限时全部展示，折叠数为 0', () => {
   assert.equal(searchDropHint(0), '')
 })
 
-test('恰好等于上限时全部展示，不出现「还有 N 条」提示', () => {
+test('恰好等于上限（10 条，与后端 limit 一致）时全部展示', () => {
   const r = visibleSearchItems(rows(SEARCH_DROP_LIMIT))
-  assert.equal(r.items.length, SEARCH_DROP_LIMIT)
+  assert.equal(r.items.length, 10)
   assert.equal(r.hiddenCount, 0)
   assert.equal(searchDropHint(r.hiddenCount), '')
 })
 
-test('10 条结果裁成前 6 条，折叠 4 条并给出提示', () => {
-  const src = rows(10)
+test('只有超过上限才折叠并给出提示，且不修改原数组', () => {
+  const src = rows(13)
   const r = visibleSearchItems(src)
-  assert.deepEqual(r.items, src.slice(0, 6))
-  assert.equal(r.hiddenCount, 4)
-  assert.match(searchDropHint(r.hiddenCount), /还有 4 条结果/)
-  assert.equal(src.length, 10, '不得就地修改原结果数组')
+  assert.deepEqual(r.items, src.slice(0, 10))
+  assert.equal(r.hiddenCount, 3)
+  assert.match(searchDropHint(r.hiddenCount), /还有 3 条结果/)
+  assert.equal(src.length, 13)
 })
 
-test('自定义上限；非法上限回退到默认 6', () => {
-  assert.equal(visibleSearchItems(rows(9), 3).items.length, 3)
-  assert.equal(visibleSearchItems(rows(9), 3).hiddenCount, 6)
+test('自定义上限；非法上限回退到默认 10', () => {
+  assert.equal(visibleSearchItems(rows(12), 4).items.length, 4)
+  assert.equal(visibleSearchItems(rows(12), 4).hiddenCount, 8)
   for (const bad of [0, -1, NaN, Infinity, '3', null]) {
-    assert.equal(visibleSearchItems(rows(9), bad).items.length, SEARCH_DROP_LIMIT)
+    assert.equal(visibleSearchItems(rows(12), bad).items.length, SEARCH_DROP_LIMIT)
   }
 })
 
-test('回归护栏：候选下拉不得再生成滚动合成层', () => {
-  // 滚动层会让 Chromium 跳过其下方高德地图 canvas 的绘制，
-  // 表现为「一搜索，下拉下方地图空了一块」。见 utils/searchDrop.js 注释。
-  const src = readFileSync(new URL('../src/views/MapView.vue', import.meta.url), 'utf8')
-  const start = src.indexOf('.search-drop {')
-  const end = src.indexOf('.search-item {', start)
+test('回归护栏：地图浮层统一保持非不透明，候选可保留滚动', () => {
+  // 根因是 Chromium 把「不透明浮层」当遮挡物、跳过其下方高德 canvas 的绘制。
+  // 统一护栏必须存在，否则删掉滚动 / 削减条数之类的单点补丁会再次失效。
+  const css = readFileSync(new URL('../src/styles/global.css', import.meta.url), 'utf8')
+  assert.match(css, /\.app > \.topbar,[\s\S]{0,200}opacity:\s*0\.9999/)
+  const vue = readFileSync(new URL('../src/views/MapView.vue', import.meta.url), 'utf8')
+  const start = vue.indexOf('.search-drop {')
+  const end = vue.indexOf('.search-item {', start)
   assert.ok(start > -1 && end > start)
-  const css = src.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '') // 去掉说明性注释
-  assert.match(css, /overflow:\s*visible/)
-  assert.doesNotMatch(css, /overflow-y:\s*(auto|scroll)/)
-  assert.doesNotMatch(css, /max-height/)
+  const block = vue.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.match(block, /overflow-y:\s*auto/)
+  assert.match(block, /max-height:\s*260px/)
 })

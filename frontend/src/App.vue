@@ -178,17 +178,22 @@ onBeforeUnmount(() => {
 /* ============ 顶部指挥条 ============ */
 .topbar {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  /* 贴顶：原先 top:12px 会在顶栏上方露出一条 12px 的「半截地图」横带
+     （图钉被切成一半、看起来像一条常驻的空白横条），与搜索无关、一直在。
+     贴顶后这条带消失，顶栏上沿与浏览器内容区齐平。 */
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 40;
   display: flex;
   align-items: center;
   gap: 16px;
   padding: 8px 14px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  /* 全宽贴顶：左右也不再露出地图，避免把「横条」变成「两条竖条」 */
+  border-radius: 0 0 14px 14px;
   box-shadow: var(--shadow-1);
 }
 
