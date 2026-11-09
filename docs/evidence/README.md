@@ -3,7 +3,7 @@
 > 本目录是官方初赛四项材料之三「初步验证」的正式内容。**22 张线上实测截图 + 本索引**一起提交。
 > 拍摄环境：阿里云 ECS 2 核 4G / Ubuntu 22.04，公网 `47.120.71.87`，演示入口 `http://47.120.71.87`，接口文档 `http://47.120.71.87/api/docs`。
 > 拍摄方式：浏览器无痕窗口单标签、缩放 100%、保留地址栏以证明为线上环境；终端图为服务器网页终端原屏。**未修改页面内容、未拼接、未合成。**
-> 拍摄日期：2026-11-09（对应代码基线为仓库 `main` 分支当日最新提交）；`09_health.png` 为 2026-11-10 补拍——当日线上启用写接口分级鉴权（配置 `ADMIN_TOKEN`），该图随之更新为 `auth:"token"`，其余 21 张不受影响。**图中数值为拍摄时点快照**，随定时增量抓取与查询持续增长。
+> 拍摄日期：2026-11-09（对应代码基线为仓库 `main` 分支当日最新提交）。其中 `09_health.png` 与 `10.1`–`10.4` 为 2026-11-10 重拍：当日线上启用写接口分级鉴权（`auth:"token"`）并部署冲刺轮代码，`10.1` 画面中的 `138 passed` 即部署后实测值，其余 17 张不变。**图中数值为拍摄时点快照**，随定时增量抓取与查询持续增长。
 
 ---
 
@@ -72,10 +72,10 @@ D 组是同一条命令连续跑下来的四个画面，按序看即完整输出
 
 | 文件名 | 画面内容 | 证明什么 | 对应设计文档 |
 |---|---|---|---|
-| `10.1_terminal_verify.png` | `docker compose ps`：db / backend `Up (healthy)`（3 分钟）、frontend `Up`（4 分钟）、`0.0.0.0:80->80`；`116 passed in 2.39s`；随后拉起 `node:20-alpine` 跑前端测试，`ok 1`–`ok 5` | 三容器编排正常、后端单测全过、前端测试在纯净 node 镜像内可复现 | 第 8 页第 2 步、第 9 页 |
-| `10.2_terminal_verify.png` | 前端测试 `ok 6`–`ok 15`：缩短视野保留旧点位、顶层接口自带数据、卡片按面板高度摆位、统一护栏覆盖五类浮层位置、护栏取值必须 ≤ 0.9999 | 地图渲染与浮层遮挡问题的回归用例，属真实踩坑后补的防线 | 第 7 页 ⑦ |
-| `10.3_terminal_verify.png` | 前端测试 `ok 16`–`ok 25`：`fixed` 浮层必须带 `data-overlay`、全屏样式不允许出现 `fixed` 浮层绕开护栏、本地源码路径不得外链、接口未就绪时给出空兜底、旧请求被新请求淘汰等 | 前端健壮性与安全边界的自动化约束 | 第 7 页 ⑦ |
-| `10.4_terminal_verify.png` | 前端测试 `ok 26`–`ok 30` 与汇总：`# tests 30 / # pass 30 / # fail 0 / # skipped 0`；`postgis_version()` → `3.7 USE_GEOS=1 USE_PROJ=1 USE_STATS=1` | 前端 30 项全过、PostGIS 空间扩展就绪 | 第 8 页第 2 步、第 9 页 |
+| `10.1_terminal_verify.png` | 同一条命令链的三段输出：`docker compose ps`（db `Up (healthy)` 3 天、backend `Up (healthy)` 半小时、frontend `Up` 4 分钟、`0.0.0.0:80->80`）→ `docker compose exec backend python -m pytest tests/ -q` **`138 passed in 1.21s`** → 纯净 `node:20-alpine` 容器内 `npm test` 起跑 `ok 1`–`ok 5` | 三容器编排正常、**后端 138 项单测全过**、前端测试可在纯净 node 镜像内复现（不依赖本机环境） | 第 8 页第 2 步、第 9 页 |
+| `10.2_terminal_verify.png` | 前端测试 `ok 7`–`ok 16`（TAP）：图层缓存优先用完整点位、图层未载入时改用周边接口自带数据、卡片按面板宽度贴边、窄屏右侧放不下时收起、容器极小值不产生 `NaN`、统一护栏覆盖五类浮层位置、护栏取值必须 ≤ `0.9999`、`[data-overlay]` 显式标记生效 | 地图渲染与浮层遮挡问题的回归用例，全部来自线上真实踩坑 | 第 7 页 ⑦ |
+| `10.3_terminal_verify.png` | 前端测试 `ok 16`–`ok 25`：列表 / 运营页的 `fixed` 浮层必须带 `data-overlay`、全屏样式不允许 `fixed` 浮层绕开护栏（白名单 `ps-pop` / `toast` / `feedback-mask`）、本地源码路径与非 https 协议都当外链处理、接口未就绪时给空兜底不编造、残缺字段容错过滤、旧请求被新请求淘汰、卸载后 invalidate 仍生效、空结果 / 非数组输入返回空候选 | 前端健壮性与安全边界的自动化约束 | 第 7 页 ⑦ |
+| `10.4_terminal_verify.png` | 前端测试 `ok 26`–`ok 30` 与汇总：`# tests 30 / # pass 30 / # fail 0 / # skipped 0 / # todo 0`；随后 `select postgis_version()` → `3.7 USE_GEOS=1 USE_PROJ=1 USE_STATS=1` | 前端 30 项全过、PostGIS 空间扩展就绪 | 第 8 页第 2 步、第 9 页 |
 | `11_etag.png` | `for L in bank community; do curl -D - ... done` 两组响应头，`etag` 完全不同，均为 `cache-control: private, no-cache`，`vary` 只有一条 `Accept-Encoding` | 缓存键按图层维度隔离，银行缓存不会串给小区（曾有该缺陷，已修） | 第 7 页 ⑦ 传输 / HTTP 缓存 |
 | `12_etag_304.png` | 同一终端：图层维度隔离（`bank → banks 1787 / communities 0`）、ETag 重放 `If-None-Match` → **`HTTP 304 / 0 bytes`** | 协商缓存真正生效：数据未变时第二次访问零字节传输 | 第 7 页 ⑦ |
 
@@ -86,7 +86,7 @@ D 组是同一条命令连续跑下来的四个画面，按序看即完整输出
 ```bash
 cd ~/message-hub
 docker compose ps                                              # 10.1：db / backend Up (healthy)，frontend Up
-docker compose exec backend python -m pytest tests/ -q         # 当前基线 138 passed（10.1 图为 11-09 快照）
+docker compose exec backend python -m pytest tests/ -q         # 138 passed（10.1 画面即此条命令的真实输出）
 docker run --rm -v "$PWD/frontend":/app -w /app node:20-alpine npm test   # 10.2–10.4：# tests 30 / # pass 30
 docker compose exec db psql -U postgres -d messagehub -c "select postgis_version();"  # 10.4：3.7 USE_GEOS=1 ...
 
