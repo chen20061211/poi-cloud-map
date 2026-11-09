@@ -6,9 +6,9 @@
 | 项目 | 说明 |
 |------|------|
 | 赛题 | 四 · 银行/小区信息采集与查询系统（抽签锁定） |
-| 参赛单位 / 成员 | 25移动互联3-2班 · 陈家兴（学号 `2507040227`），1 人组队 |
+| 参赛单位 / 成员 | 25移动互联3-2班 · 陈家兴（学号 `2507040227`） |
 | 技术栈 | Vue 3 + Vite + 高德 JS API + supercluster ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 + PostGIS 3 ／ Docker Compose |
-| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重）；三个高德 Key 与 `LLM_API_KEY` 由本队自行申请 |
+| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重）；三个高德 Key 与 `LLM_API_KEY` 自行申请 |
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`，**已公开**，2026-11-08 起可匿名 clone；公开前已完成全历史密钥扫描） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
