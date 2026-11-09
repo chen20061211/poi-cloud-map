@@ -8,8 +8,10 @@
 **拍摄方式**：浏览器无痕窗口（单标签，关闭资讯插件与无关标签页），保留地址栏以证明为线上环境；缩放 100%，窗口 2560×1525 以上，PNG 原图。
 **证据数量**：16 张，合计约 17.7 MB；其中 2 张关键图同时嵌入 `docs/POI云图_初赛设计文档.pdf` 第 9 页。
 
-> ⚠️ **2026-11-09 口径提示（提交前必读）**：本目录 16 张均为 **2026-11-06 线上历史基线**（旧版「红/蓝水滴」配色、`auth:off`、53 passed）。2026-11-09 代码已升级到 `6b8b2bc`：浅色现代风换肤、品蓝（银行）/ 青（小区）图钉、周边列表点名称直达信息卡、图层内存缓存 + ETag 304、板块级房价基准（50 个板块）、后端 **96 passed** / 前端 **9 passed**、`auth:demo`。
-> 文档与 PDF 已按新口径重生成，但**截图仍是旧 UI**——两者并列会显得材料不一致。提交前请按 **第六节「重拍清单」** 先部署 `6b8b2bc`（`docs/服务器同步指南.md` §0.7），再重拍并覆盖同名 PNG，最后重跑 `python docs/make_submission.py` 让第 9 页内嵌图同步。C / D 组（接口文档、健康检查、终端实测）可沿用，只需补拍终端里的 `96 passed`。
+> ⚠️ **2026-11-09 口径提示（提交前必读）**：本目录 16 张均为 **2026-11-06 线上历史基线**（旧版「红/蓝水滴」配色、`auth:off`、53 passed）。2026-11-09 代码已升级到 `6b8b2bc`：浅色现代风换肤、品蓝（银行）/ 青（小区）图钉、周边列表点名称直达信息卡、图层内存缓存 + ETag 304、板块级房价基准（50 个板块）、后端 **104 passed** / 前端 **9 passed**、`auth:demo`。
+> 文档与 PDF 已按新口径重生成，但**截图仍是旧 UI**——两者并列会显得材料不一致。提交前请按 **第六节「重拍清单」** 先部署 `6b8b2bc`（`docs/服务器同步指南.md` §0.7），再重拍并覆盖同名 PNG，最后重跑 `python docs/make_submission.py` 让第 9 页内嵌图同步。C / D 组（接口文档、健康检查、终端实测）可沿用，只需补拍终端里的 `104 passed`。
+>
+> **2026-11-09 房价口径治理追加说明**：`docs/房价数据口径与来源登记.md` 与 `backend/app/data/price_baseline.py` 只改后端来源登记、留痕与「无公开基准不估价」闸门，**价格数值、界面配色、交互全部未变**，因此本轮**不新增截图任务**，也不改变第六节 16 张重拍清单。重拍时服务器按 `docs/服务器同步指南.md` §0.8 一并部署到当前 `main`，终端证据 `10` / `12` 里的单测数应为 `104 passed`。
 
 ---
 
@@ -21,7 +23,7 @@
 | 业务闭环（抓取 → 查询 → 纠错 → 审核 → 回写 → 更新） | `06` `05.1` `05.2` `10` | 运营面板含抓取任务、纠错审核队列、通过/拒绝、已通过回写记录与数据版本留痕 |
 | 核心功能质量（组合查询，非孤立功能点） | `02` `03` `04` | 小区详情 → 周边银行距离列表 → 别名搜索，形成完整查询链 |
 | 数据真实性与规模 | `05.1` `05.2` `10` `12` | banks 1787 / communities 2115，各区分布求和与合计一致（509 福田区占 28%） |
-| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、截图基线 53 项单测（11-06）；本地 11-09 回归 96 passed + 前端 9 passed |
+| 技术可行性与性能实测 | `07` `10` `11` `12` | 热力图、PostGIS 3.7、gzip/ETag 维度隔离、`HTTP 304 / 0 bytes`、截图基线 53 项单测（11-06）；本地 11-09 回归 104 passed + 前端 9 passed |
 | 部署可复现、契约完整 | `08.1` `08.2` `09` `10` | 接口契约 + Schemas（截图为 11-06 基线，当时 17 个操作；当前 17 个路径 / 19 个操作）、三容器状态、健康检查 JSON 原文 |
 
 ---
@@ -77,7 +79,7 @@ cd ~/message-hub
 
 # 10_terminal_verify
 docker compose ps
-docker compose exec backend python -m pytest tests/ -q   # 11-06 截图基线: 53 passed；本地 11-09 回归: 96 passed + 前端 9 passed
+docker compose exec backend python -m pytest tests/ -q   # 11-06 截图基线: 53 passed；本地 11-09 回归: 104 passed + 前端 9 passed
 docker compose exec -T db psql -U postgres -d messagehub -tAc "SELECT PostGIS_Version();"
 
 # 11_etag：两个图层 ETag 不同
@@ -95,7 +97,7 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 1. URL 里不要写裸中文（如 `city=深圳`）：nginx 1.25 会返回 `400 Invalid HTTP request receive`，需写成百分编码 `%E6%B7%B1%E5%9C%B3`。`12_etag_304.png` 的 A 段就是这条复现记录。
 2. `docker-compose.yml` 中只有 **db 与 backend 配置了 healthcheck**，frontend 是 nginx 静态服务、无 healthcheck，因此 `docker compose ps` 中 frontend 只显示 `Up`，不显示 `(healthy)`。各文档中曾出现的「三者均 Up (healthy)」已统一更正，以本目录截图为准。
 3. 11-06 截图里的响应头 `Vary: Accept-Encoding, Origin, Accept-Encoding` 曾有重复项，已在 `947971a` 修复：200 响应由 GZip / CORS 中间件统一 `add_vary_header` 追加，只有 304 空 body 自行声明 `Vary: Accept-Encoding`。重拍后响应头应只见一次 `Accept-Encoding`。
-4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补测至 **66 passed**（11-07 历史基线），此后 79 → 83 → 93 → **96 passed**（11-09 当前回归），前端 **9 passed**；线上演示环境仍为 11-06 截图基线，如需一致按 `docs/服务器同步指南.md` §0.7 重建并重拍。
+4. `10` / `12` 两张终端截图里的 `53 passed` 是 **2026-11-06 拍摄时的线上基线**，截图按原屏保留、未做任何修改；2026-11-07 全量体检补测至 **66 passed**（11-07 历史基线），此后 79 → 83 → 93 → **104 passed**（11-09 当前回归），前端 **9 passed**；线上演示环境仍为 11-06 截图基线，如需一致按 `docs/服务器同步指南.md` §0.7 重建并重拍。
 
 ---
 
@@ -129,9 +131,9 @@ curl -s -o /dev/null -w "HTTP %{http_code} / %{size_download} bytes\n" -H "If-No
 | 11 | `07_heatmap.png` | ✅ 必拍 | 开启热力图，彩色分布 +「低 / 中 / 高 / 单位：万元/㎡」图例 |
 | 12 | `08.1_swagger.png` `08.2_swagger.png` | ⚠️ 建议重拍 | `/api/docs`：当前为 17 个路径 / 19 个操作（含 `/api/health` 的 GET + HEAD），旧图只有 17 个操作 |
 | 13 | `09_health.png` | ✅ 必拍 | `/api/health` JSON：应为 `status:ok / db:ok / ai:llm / **auth:demo**`，旧图为 `auth:off` |
-| 14 | `10_terminal_verify.png` | ✅ 必拍 | `docker compose ps` + **`96 passed`** + `PostGIS_Version()` 3.7 |
+| 14 | `10_terminal_verify.png` | ✅ 必拍 | `docker compose ps` + **`104 passed`** + `PostGIS_Version()` 3.7 |
 | 15 | `11_etag.png` | ⚠️ 可选 | 两图层 ETag 不同；接口未变，旧图可沿用 |
-| 16 | `12_etag_304.png` | ✅ 必拍 | 整屏终端：`layers=bank/community` 维度隔离、ETag 与 `private, no-cache`、**`Vary` 不再重复**、`HTTP 304 / 0 bytes`、`96 passed`、PostGIS 3.7 |
+| 16 | `12_etag_304.png` | ✅ 必拍 | 整屏终端：`layers=bank/community` 维度隔离、ETag 与 `private, no-cache`、**`Vary` 不再重复**、`HTTP 304 / 0 bytes`、`104 passed`、PostGIS 3.7 |
 
 **拍完后必须做两件事**
 

@@ -3,11 +3,17 @@
 背景与合规边界：
 - 高德 place/text 不返回房产字段；贝壳/链家等商业平台无免费额度，
   且赛题红线禁止爬取房产网站；
-- 采用「板块级公开统计基准 + 小区特征加权」的合规预估方案：
-  基准均价来自 `app/data/shenzhen_plates.py`（50 个深圳居住板块，
-  整理自 2024 年深圳市住建局公开月报与公开市场报道），小区按坐标就近
-  匹配板块质心，价格区间从区县级 ±3.5 万收窄到板块级 ±1 万左右；
-  坐标超出板块覆盖或区县无板块数据时回退区县级公开月报区间；
+- 采用「板块级公开区间 + 小区特征加权」的合规预估方案：
+  基准来自 `app/data/shenzhen_plates.py`（50 个深圳居住板块，
+  由 2024 年官方月度楼市信息与公开市场报道人工整理，数据期 2024），
+  来源分层、数据期与复核状态登记在 `app/data/price_baseline.py`；
+  小区按坐标就近匹配板块质心，价格区间从区县级 ±3.5 万收窄到板块级
+  ±1 万左右；坐标超出板块覆盖或区县无板块数据时回退区县级公开区间。
+  住建部门月报只发布网签量 / 价格指数 / 全市成交均价，**不发布板块级
+  均价区间**，故板块级只能登记为「公开报道人工整理」，不得称为官方月报数据；
+- **房价一律以住建部门公开月报 / 权威公开报道的最新数据为准**：不爬房产
+  网站、不凭空生成公开来源中不存在的数值；没有登记公开基准的城市或区县
+  一律跳过估算（`avg_price` 留 NULL），绝不拿深圳价位冒充其它城市；
 - 小区名称关键词与已存 facilities 做 ±10~25% 特征偏移；
 - 可选增强：用户纠错审核通过后的真实价格（source=user_verified）可作为
   IDW 空间插值基准；无真实标注时自动退回上面的可解释模型。估算值绝不
@@ -18,7 +24,8 @@
 追溯与可复现：
 - 所有生成值标注 source="estimated"，用户纠错审核通过后可替换为真实值；
 - 固定随机种子（42），同一批数据多次执行结果一致；
-- 每次执行写入 data_versions 留痕，纳入版本管理闭环；
+- 每次执行写入 data_versions 留痕，并带上基准编号 / 数据期 / 来源分层 /
+  复核状态与跳过计数，可追溯到具体公开来源，纳入版本管理闭环；
 - 幂等：默认只补 avg_price 为 NULL 的记录，不会覆盖已有值（含纠错后的
   真实值）；force=True 时可对 source="estimated" 的行重估（板块表更新后
   刷新存量估算），user_verified 真值在任何模式下都不会被触碰。
@@ -32,13 +39,16 @@ from datetime import datetime, timezone
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.data import price_baseline
 from app.data.shenzhen_plates import normalize_district, nearest_plate
 from app.models.poi import Community, Correction, DataVersion
 
 logger = logging.getLogger(__name__)
 
 # ============================================================
-# 深圳市各区二手住宅均价基准（来源：2024 年深圳市住建局 / 房协公开月报）
+# 深圳市各区二手住宅常见价格带（非成交均价、非实时挂牌价）
+# 数据期 2024；来源分层、官方渠道局限与复核状态见 app/data/price_baseline.py。
+# 住建部门月报不发布区级均价区间，此处为公开报道人工整理近似值。
 # 单位：万元/㎡ → 转成元/㎡ 存入数据库
 # ============================================================
 DISTRICT_PRICE_RANGES = {
@@ -224,6 +234,7 @@ def estimate_one(district: str | None, name: str | None,
         source_parts.append(f"真实标注插值: {interpolated_price/10000:.1f}万/㎡")
     source_parts.append(f"经验波动带 ±{spread/10000:.1f}万/㎡")
     source_parts.append(f"启发式评分: {confidence*100:.0f}%")
+    source_parts.append(price_baseline.baseline_label())
 
     return {
         'price': final_price,
@@ -318,6 +329,9 @@ def run_estimation(db: Session, force: bool = False) -> dict:
     空间插值只使用「用户纠错审核通过」的真实标注价格（source=user_verified）。
     当前无真实标注时自动退回「板块/区县公开区间 + 特征加权」的可解释模型，
     绝不使用本服务自己生成的估算值作为插值基准。
+
+    合规闸门：只处理已登记公开价格基准的城市 / 区县。无基准的行跳过并计入
+    ``skipped_no_baseline``，``avg_price`` 保持 NULL，不套用深圳默认区间。
     """
     # 局部 RNG：只让本轮预估可复现，不改动模块级全局随机状态。
     rng = random.Random(SEED)
@@ -344,11 +358,22 @@ def run_estimation(db: Session, force: bool = False) -> dict:
     else:
         targets = db.query(Community).filter(Community.avg_price.is_(None)).all()
     updated = 0
+    skipped_no_baseline = 0
     stats_by_district: dict[str, list[int]] = {}
     confidence_stats = {'high': 0, 'medium': 0, 'low': 0}  # 置信度统计
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     for c in targets:
+        # 合规闸门：没有可溯源公开价格基准的城市 / 区县不估价。
+        # 旧实现遇到未知区县会静默回退「深圳全市默认区间」，等于拿深圳价
+        # 冒充其它城市；这里改为跳过，让 avg_price 保持 NULL。
+        if not price_baseline.has_price_baseline(
+                getattr(c, "city", None), getattr(c, "district", None)):
+            skipped_no_baseline += 1
+            logger.info("房价估算：跳过无公开基准的点位 id=%s city=%s district=%s",
+                        getattr(c, "id", None), getattr(c, "city", None),
+                        getattr(c, "district", None))
+            continue
         # 调用增强版估算函数（传入局部 rng）
         result = estimate_one(
             district=c.district,
@@ -411,20 +436,23 @@ def run_estimation(db: Session, force: bool = False) -> dict:
     version = DataVersion(
         source="estimated",
         category="community",
-        city="深圳",
+        city=price_baseline.BASELINE_CITY,
         keyword=("房产字段重估（板块基准 + 特征加权 + 可选真实标注插值）" if force
                  else "房产字段预估补齐（板块基准 + 特征加权 + 可选真实标注插值）"),
         record_count=updated,
         status="done",
         detail={
-            "method": "plate_price_range(approx. 45 plates) + name_feature + facilities"
+            "method": "plate_price_range(50 plates) + name_feature + facilities"
                       " (+ IDW when verified prices exist)",
             "force": force,
             "real_labeled_points": len(priced_communities),
             "heuristic_score_distribution": confidence_stats,
+            "skipped_no_baseline": skipped_no_baseline,
+            "baseline": price_baseline.baseline_detail(),
             "note": "价格区间为基于公开区间的经验波动带，非统计置信区间；"
                     "confidence 为启发式评分；插值基准仅取用户核实的真实价格；"
-                    "板块基准整理自住建局公开月报与公开市场报道",
+                    "住建部门月报不发布板块级均价，板块区间为公开报道人工整理；"
+                    "无登记公开基准的城市 / 区县跳过估价，不套用深圳价",
         },
     )
     db.add(version)
@@ -447,6 +475,8 @@ def run_estimation(db: Session, force: bool = False) -> dict:
         "source": "estimated",
         "force": force,
         "version_id": version.id,
+        "baseline_id": price_baseline.BASELINE_ID,
+        "skipped_no_baseline": skipped_no_baseline,
         "avg_confidence": round(avg_confidence, 2),  # 启发式评分均值，非统计置信度
         "confidence_distribution": confidence_stats,
         "nearby_data_used": len(priced_communities),  # 真实标注条数（非估算值）

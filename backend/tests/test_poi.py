@@ -1504,3 +1504,124 @@ class TestNearbyCardDetail:
         db = self._fake_db([])
         assert svc._enrich_nearby(db, Community, svc._map_community, []) == []
         db.query.assert_not_called()
+
+
+# ============ 房价基准来源登记与「无公开基准不估价」闸门 ============
+class TestPriceBaselineGovernance:
+    """口径：房价一律以住建部门公开月报 / 权威公开报道为准；无基准不估价。"""
+
+    def test_registered_city_and_districts_are_priced(self):
+        from app.data import price_baseline as pb
+
+        assert pb.BASELINE_AS_OF == "2024"
+        assert pb.BASELINE_REVIEW_STATUS == "pending_refresh"
+        assert len(pb.SUPPORTED_DISTRICTS) == 10
+        assert pb.has_price_baseline("深圳", "南山区") is True
+        assert pb.has_price_baseline("深圳市", "南山") is True
+        assert pb.has_price_baseline("", "大鹏新区") is True
+        assert pb.has_price_baseline("深圳", "") is True  # 全市默认区间已登记
+
+    def test_unregistered_city_or_district_is_not_priced(self):
+        from app.data import price_baseline as pb
+
+        # 多城市扩展后，未登记公开基准的城市绝不能静默套用深圳价
+        assert pb.has_price_baseline("东莞", "南山区") is False
+        assert pb.has_price_baseline("惠州", "") is False
+        assert pb.has_price_baseline("深圳", "不存在的区") is False
+
+    def test_baseline_metadata_is_traceable_and_json_safe(self):
+        import json
+        from app.data import price_baseline as pb
+
+        label = pb.baseline_label()
+        assert pb.BASELINE_AS_OF in label and pb.BASELINE_ID in label
+        assert "置信区间" not in label
+
+        detail = pb.baseline_detail()
+        assert detail["baseline_id"] == pb.BASELINE_ID
+        assert detail["source_layer"].startswith("L3")
+        assert "不发布" in detail["official_limitation"]
+        assert detail["source_count"] == len(pb.SOURCES) == 4
+        assert len(detail["latest_public_anchors"]) == 2
+        assert all(a["url"].startswith("https://") for a in detail["latest_public_anchors"])
+        json.dumps(detail, ensure_ascii=False)  # data_versions.detail 是 JSONB
+
+    def test_estimate_source_carries_baseline_label(self):
+        from app.data import price_baseline as pb
+
+        est.random.seed(42)
+        r = est.estimate_one("南山区", "阳光花园", None)
+        assert pb.BASELINE_ID in r["source"]
+        assert "置信区间" not in r["source"]
+
+    def test_version_record_no_longer_claims_45_plates(self):
+        import inspect
+        from app.data import price_baseline as pb
+
+        src = inspect.getsource(est.run_estimation)
+        assert "approx. 45 plates" not in src
+        assert "50 plates" in src
+        assert "has_price_baseline" in src
+        assert "skipped_no_baseline" in src
+        assert "baseline_detail" in src
+        assert pb.BASELINE_CITY == "深圳"
+
+    def _fake_estimation_db(self, targets):
+        """调用序：priced_candidates(all) -> total(count) -> targets(all)。"""
+        db = MagicMock()
+        q = MagicMock()
+        q.filter.return_value = q
+        q.limit.return_value = q
+        q.all.side_effect = [[], targets]
+        q.count.return_value = len(targets)
+
+        def fake_query(model, *a, **kw):
+            if model is Community:
+                return q
+            other = MagicMock()
+            other.filter.return_value = other
+            other.all.return_value = []
+            return other
+
+        db.query.side_effect = fake_query
+        db.execute.return_value = SimpleNamespace(rowcount=1)
+        return db
+
+    @staticmethod
+    def _row(**kw):
+        base = dict(
+            id=1, city="深圳", district="南山区", name="某小区", facilities=[],
+            lng=114.05, lat=22.54, built_year=None, property_fee=None,
+            source="estimated", avg_price=None,
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_shenzhen_row_still_gets_priced(self, monkeypatch):
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        report = est.run_estimation(self._fake_estimation_db([self._row()]))
+        assert report["filled"] == 1
+        assert report["skipped_no_baseline"] == 0
+        assert report["baseline_id"] == "shenzhen-plates-2024-v1"
+
+    def test_unregistered_city_row_is_skipped_not_priced(self, monkeypatch):
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        db = self._fake_estimation_db([self._row(city="东莞", district="南山区")])
+        report = est.run_estimation(db)
+        assert report["filled"] == 0
+        assert report["skipped_no_baseline"] == 1
+        db.execute.assert_not_called()  # 绝不写 avg_price
+
+    def test_unregistered_district_row_is_skipped_not_priced(self, monkeypatch):
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        db = self._fake_estimation_db([self._row(district="不存在的区")])
+        report = est.run_estimation(db)
+        assert report["filled"] == 0
+        assert report["skipped_no_baseline"] == 1
+        db.execute.assert_not_called()

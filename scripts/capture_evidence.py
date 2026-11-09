@@ -128,7 +128,7 @@ def main() -> int:
         browser.close()
 
     # 终端实测 10 / 11 / 12 必须在服务器网页终端执行，脚本无法代拍：
-    # 命令见 docs/evidence/README.md 第三节，期望 96 passed / HTTP 304 / 0 bytes。
+    # 命令见 docs/evidence/README.md 第三节，期望 104 passed / HTTP 304 / 0 bytes。
     print("\n浏览器截图完成：", OUT)
     print("待手动补拍：10_terminal_verify.png / 11_etag.png / 12_etag_304.png")
     return 0
