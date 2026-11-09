@@ -310,6 +310,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
+import { boundsToBbox } from '../utils/mapBounds.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../utils/nearbyCard.js'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import {
@@ -327,6 +328,11 @@ let map = null
 // 地图拖动/缩放的本地渲染定时器与弹窗跟随 rAF：提升到模块级，卸载时统一清理
 let loadTimer = null
 let popupRaf = null
+// 视野读数异常时的重渲染重试；点搜索结果后等地图停稳再摆弹窗的句柄
+let renderRetryTimer = null
+let renderRetryCount = 0
+let pickPopupTimer = null
+let pickFinish = null
 // 空间聚类渲染：点位一次性全量拉到前端内存，用 supercluster 构建 KD-tree 空间索引，
 // 拖动/缩放时本地毫秒级查询「当前视野 + 缩放级别」该显示的点，彻底消灭
 // 「拖动→请求后端→全量重建 DOM」的卡顿链。每个 Marker 仍是普通 DOM 节点，
@@ -510,6 +516,15 @@ onBeforeUnmount(() => {
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   if (loadTimer) { clearTimeout(loadTimer); loadTimer = null }
   if (popupRaf) { cancelAnimationFrame(popupRaf); popupRaf = null }
+  if (renderRetryTimer) { clearTimeout(renderRetryTimer); renderRetryTimer = null }
+  if (pickPopupTimer) { clearTimeout(pickPopupTimer); pickPopupTimer = null }
+  if (pickFinish && map) {
+    try {
+      map.off('moveend', pickFinish)
+      map.off('zoomend', pickFinish)
+    } catch (e) { /* 地图可能已销毁 */ }
+    pickFinish = null
+  }
   if (mouseTool) {
     try {
       if (boxDrawHandler) mouseTool.off('draw', boxDrawHandler)
@@ -635,7 +650,12 @@ async function doSearch() {
 }
 
 
-// 选中一条搜索结果：必要时打开对应图层，飞到该点并弹窗
+// 选中一条搜索结果：必要时打开对应图层，飞到该点并弹窗。
+// 旧实现无条件 setZoomAndCenter(16, ...)：从全市视角一次跨 4 级会重载整屏
+// 底图瓦片、同屏点位从几百骤减到十几个，视觉上就是「地图卡一下、点没了」。
+// 现在：目标点已在高倍视野内就完全不动地图；否则最多放到 15 级，
+// 并等 moveend / zoomend 真正停稳后再按新像素位置摆弹窗（原来固定延时 60ms
+// 落在缩放动画中间，弹窗会先出现在错误位置再跳一下）。
 async function pickResult(item) {
   const type = item.type
   const lng = Number(item.lng)
@@ -656,13 +676,44 @@ async function pickResult(item) {
     layers[type] = true
     await loadPoints()
   }
-  if (map) {
-    map.setZoomAndCenter(16, [lng, lat])
-    // 等地图完成缩放再按新像素位置摆弹窗，避免弹窗停在旧坐标
-    setTimeout(() => openPopup(type, data), 60)
-  } else {
+  if (!map) { openPopup(type, data); return }
+
+  const curZoom = map.getZoom() || 12
+  let inside = false
+  try {
+    const bounds = map.getBounds?.()
+    inside = !!(bounds && typeof bounds.contains === 'function'
+      && bounds.contains(new window.AMap.LngLat(lng, lat)))
+  } catch (e) { inside = false }
+  // 已在高倍视野内：只弹窗，零缩放、零瓦片重载
+  if (inside && curZoom >= 15) { openPopup(type, data); return }
+
+  const targetZoom = Math.min(ZOOM_MAX, Math.max(curZoom, 15))
+  // 清掉上一次未完成的飞行，避免连点两条结果时弹窗互相覆盖
+  if (pickPopupTimer) { clearTimeout(pickPopupTimer); pickPopupTimer = null }
+  if (pickFinish && map) {
+    try {
+      map.off('moveend', pickFinish)
+      map.off('zoomend', pickFinish)
+    } catch (e) { /* 地图可能已销毁 */ }
+  }
+  let done = false
+  pickFinish = () => {
+    if (done) return
+    done = true
+    if (pickPopupTimer) { clearTimeout(pickPopupTimer); pickPopupTimer = null }
+    try {
+      map.off('moveend', pickFinish)
+      map.off('zoomend', pickFinish)
+    } catch (e) { /* 地图可能已销毁 */ }
+    pickFinish = null
     openPopup(type, data)
   }
+  map.on('moveend', pickFinish)
+  map.on('zoomend', pickFinish)
+  // 个别版本在中心 / zoom 未真正变化时可能不发事件，兜底保证弹窗一定出现
+  pickPopupTimer = setTimeout(pickFinish, 700)
+  map.setZoomAndCenter(targetZoom, [lng, lat])
 }
 
 // ============ 我的位置 ============
@@ -966,24 +1017,39 @@ function bankRank(name) {
 
 // 本地聚类渲染：读当前视野 bbox + 缩放级别，从索引里毫秒级取出该显示的点/聚合簇，
 // 只创建视野内的 Marker。这是拖动/缩放的唯一渲染路径，无网络请求。
+// 视野读数暂时拿不全（缩放动画中、地图容器尺寸为 0 等）时，绝不能清空现有点位：
+// 旧实现只要一次 getBounds() 返回空就 clearMarkers()，用户看到的就是「地图上的点
+// 突然全没了」，而且不会自动回来。改为保留画面 + 稍后重试同一帧渲染。
+function scheduleRenderRetry() {
+  if (renderRetryTimer) return
+  // 视野读数长时间拿不到（地图被隐藏、容器尺寸为 0）时最多重试 5 次就停，
+  // 保留现有点位，避免一直空转定时器拖慢页面。
+  if (renderRetryCount >= 5) return
+  renderRetryCount++
+  renderRetryTimer = setTimeout(() => {
+    renderRetryTimer = null
+    renderFromIndex()
+  }, 220)
+}
+
 function renderFromIndex() {
   if (!map) return
   const mapZoom = map.getZoom() || 12
   const zoom = Math.floor(mapZoom)
-  const b = map.getBounds()
-  if (!b) {
-    clearMarkers()
-    return
+  // 视野读数暂时不可读时保留现有点位并重试（判定逻辑与单测见 utils/mapBounds.js）
+  let bbox
+  try {
+    bbox = boundsToBbox(map.getBounds())
+  } catch (e) {
+    bbox = null
   }
-  const bbox = [
-    b.getSouthWest().getLng(), b.getSouthWest().getLat(),
-    b.getNorthEast().getLng(), b.getNorthEast().getLat(),
-  ]
+  if (!bbox) { scheduleRenderRetry(); return }
 
   const icons = getPinIcons()
   const points = [] // 渲染点：{lng, lat, _type, _raw, isCluster, clusterCount}
   let bankShown = 0
   let communityShown = 0
+  const failedKinds = [] // 索引查询失败的图层：保留旧 marker，不把该层算成「空」
 
   for (const kind of ['bank', 'community']) {
     if (!layers[kind]) continue
@@ -993,7 +1059,15 @@ function renderFromIndex() {
     try {
       clusters = idx.getClusters(bbox, zoom)
     } catch (e) {
-      clusters = []
+      clusters = null
+    }
+    if (!Array.isArray(clusters)) {
+      // supercluster 偶发异常（zoom 越界 / bbox 异常）时，绝不能把这一层当成
+      // 「没有点」——循环末尾会按 nextKeys 把该层旧 marker 全部销毁，看起来
+      // 就是整层点位凭空消失。保留旧点位并安排一次重试。
+      failedKinds.push(kind)
+      scheduleRenderRetry()
+      continue
     }
     for (const c of clusters) {
       const [lng, lat] = c.geometry.coordinates
@@ -1037,8 +1111,9 @@ function renderFromIndex() {
     }
   }
 
-  counts.bank = bankShown
-  counts.community = communityShown
+  // 查询失败的图层沿用上一次的计数，避免顶部显示 0 而画面上还有点
+  if (!failedKinds.includes('bank')) counts.bank = bankShown
+  if (!failedKinds.includes('community')) counts.community = communityShown
 
   // Marker 池：同一 key 的实例跨视野复用，只销毁本次不再出现的点。
   // 拖动/缩放时点位集合高度重叠，旧实现每次都 clearMarkers + 全部 new，
@@ -1048,6 +1123,15 @@ function renderFromIndex() {
   // 消除「几百个可见点每次拖动都白写一遍属性」的开销。
   const nextKeys = new Set()
   const nextMarkers = []
+  // 索引查询失败的图层：把该层现有点位原样留在画面上，等重试成功再替换
+  if (failedKinds.length) {
+    for (const [key, marker] of markerPool) {
+      if (failedKinds.some((k) => key.startsWith(`${k}:`))) {
+        nextKeys.add(key)
+        nextMarkers.push(marker)
+      }
+    }
+  }
   for (const p of points) {
     const key = markerKey(p)
     nextKeys.add(key)
@@ -1098,6 +1182,8 @@ function renderFromIndex() {
   }
   markers = nextMarkers
 
+  // 本次渲染成功才清零重试计数，下次异常重新从 0 开始计
+  if (!failedKinds.length) renderRetryCount = 0
   applyHighlight()
 }
 
