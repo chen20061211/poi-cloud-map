@@ -14,7 +14,7 @@
 #   - 不重建 db 容器、不动 pgdata 数据卷，银行/小区数据不丢；
 #   - scp -r 是合并覆盖同名文件，不会删除服务器上的其它文件。
 # 注意：这是「方案 C」备用路径，常规同步请用 git pull（docs/服务器同步指南.md §0.7）。
-#       当前源码基线为 auth:demo / 110 passed，而 docs/evidence/ 的 16 张 11-06 截图
+#       当前源码基线为 auth:demo / 116 passed，而 docs/evidence/ 的 16 张 11-06 截图
 #       仍是 auth:off / 53 passed 的历史基线，提交初赛材料前须按
 #       docs/evidence/README.md 第六节重拍。
 set -euo pipefail

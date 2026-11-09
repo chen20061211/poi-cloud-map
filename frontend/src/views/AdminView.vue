@@ -442,7 +442,7 @@ function saveAdminToken() {
 }
 
 function sourceText(s) {
-  return { amap: '高德抓取', user_correction: '用户纠错', estimated: '测算补全', manual: '手工录入' }[s] || s
+  return { amap: '高德抓取', user_correction: '用户纠错', estimated: '公开数据校准', manual: '手工录入' }[s] || s
 }
 
 function categoryText(c) {

@@ -24,7 +24,7 @@
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **周边联动**：地图信息卡里的「查看周边小区 / 周边银行」列出按距离升序的结果，**点任意一条名称即弹出该点位的完整信息卡**（均价区间、可信度、物业费、配套、营业时间等），当前项高亮；换点即换卡、同时只保留一张，点地图空白处 / `Esc` / 关闭按钮即收起。周边接口会一次补齐弹窗字段（`_enrich_nearby`），图层未开启时点名称同样能看到完整卡片，并在地图上临时标出点位位置
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
-- **合规**：不爬房产网站。高德不返回的房产字段由「公开价格区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕；`?force=true` 可按最新板块基准重估存量估算行）：基准为深圳 10 区县 / 50 居住板块的公开价格带（数据期 **2024**，官方月度楼市信息 + 公开报道人工整理，`app/data/shenzhen_plates.py`；**住建部门月报不发布板块级均价**，来源分层、复核状态与「无公开基准不估价」规则见 `docs/房价数据口径与来源登记.md` 与 `app/data/price_baseline.py`），小区按坐标就近匹配板块，估价区间从区县级 ±3.5 万收窄到 ±1 万左右；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，`price_low/price_high` 经验波动带与 `confidence` 启发式评分随接口透出并如实标注为**非统计量**；**未登记公开基准的城市 / 区县一律不估价**（`avg_price` 留 NULL），绝不套用深圳价位
+- **合规**：不爬房产网站。高德不返回的房产字段由「公开价格区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕；`?force=true` 可按最新板块基准重估存量估算行）：基准为深圳 10 区县 / 50 居住板块的公开价格带（锚点期 **2026-10** 校准、系数 0.8952 / 相对结构期 **2024**，双期公开月报锚点 + 公开报道人工整理，`app/data/shenzhen_plates.py`；**住建部门月报不发布板块级均价**，来源分层、复核状态与「无公开基准不估价」规则见 `docs/房价数据口径与来源登记.md` 与 `app/data/price_baseline.py`），小区按坐标就近匹配板块，估价区间从区县级 ±3.5 万收窄到 ±1 万左右；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，`price_low/price_high` 经验波动带与 `confidence` 启发式评分随接口透出并如实标注为**非统计量**；**未登记公开基准的城市 / 区县一律不估价**（`avg_price` 留 NULL），绝不套用深圳价位；价格旁「来源」徽章点开可看双期锚点、8 条来源清单与口径边界（`GET /api/poi/price-baseline`，公开只读、前端零硬编码）
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
 - **地图流畅度**：图层按需载入后以内存缓存 + 响应 `ETag` 长期驻留，切图层零网络请求、切回页面 `If-None-Match` 协商（304 保留缓存、200 只重建变化图层），刷新只显示顶部非阻塞小 chip、不再全屏遮罩；拖动与缩放仅查询本地 `supercluster` 索引，Marker 池跨视野复用并差量更新属性；品蓝图钉（银行）/ 青色图钉（小区）纯图标，无数字聚合圈，点击聚合簇弹出该区域点位信息卡（放大改为卡内可选操作）；右下角可拖动缩放滑块 + 左下角比例尺；`AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
 - **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（map_cache 版本指纹）；`GET /poi/map` 另返回响应内容 + 查询维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
@@ -81,7 +81,7 @@
 │   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
 │   │   │   ├── map_cache.py      # /poi/map 全量结果内存缓存（版本指纹失效）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
-│   │   └── api/poi_routes.py     # 17 个路径 / 19 个操作（Pydantic 契约）
+│   │   └── api/poi_routes.py     # 18 个路径 / 20 个操作（Pydantic 契约）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
 │   ├── tests/test_poi.py         # 后端自动化测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
@@ -186,7 +186,7 @@ npm test && npm run build
 
 ---
 
-## 五、API 概览（17 个路径 / 19 个操作）
+## 五、API 概览（18 个路径 / 20 个操作）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -201,6 +201,7 @@ npm test && npm run build
 | GET | `/api/poi/bank/{id}/nearby-communities` | 银行服务范围小区 |
 | GET | `/api/poi/stats/bank-density` | 各区银行密度 |
 | GET | `/api/poi/stats/price-distribution` | 小区均价分布 |
+| GET | `/api/poi/price-baseline` | 房价公开来源与校准口径（双期锚点 / 8 条来源 / 口径边界；公开只读，供价格旁「来源」徽章与评委复核） |
 | GET | `/api/poi/data-versions` | 数据版本记录（变更留痕） |
 | GET | `/api/poi/stats/hot-regions` | 查询热点区域 |
 | POST | `/api/poi/estate/estimate` | 房产字段合规预估（幂等，写版本留痕；`?force=true` 按最新板块基准重估存量估算行） |

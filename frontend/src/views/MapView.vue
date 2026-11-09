@@ -169,7 +169,8 @@
           <div class="price-main">
             <span class="price-num mono">{{ (popup.data.avg_price / 10000).toFixed(1) }}</span>
             <span class="price-unit">万/㎡</span>
-            <span v-if="popup.data.source === 'estimated'" class="est" title="测算值，非官方成交价">测算</span>
+            <!-- 价格旁直接署名公开来源；点开可看双期锚点、来源清单与口径边界 -->
+            <PriceSourceBadge v-if="popup.data.source === 'estimated'" compact />
           </div>
           <div v-if="popup.data.price_low && popup.data.price_high" class="price-band" :title="bandTitle">
             <div class="band-track"><div class="band-seg" :style="bandStyle"></div></div>
@@ -310,6 +311,7 @@ import Supercluster from 'supercluster'
 import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../utils/nearbyCard.js'
+import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import {
   fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
   fetchPoiSearch,
@@ -544,6 +546,8 @@ function onDocClick(e) {
   if (Date.now() - popupOpenedAt < 120) return
   const t = e.target
   if (t?.closest?.('.info-popup')) return
+  // 价格来源卡 Teleport 到 body，点它（含里面的外链）不能算「点地图空白」
+  if (t?.closest?.('.ps-pop')) return
   if (t?.closest?.('.nearby-panel')) {
     // 面板内的空白区域同样算「点空白处」；列表项 / 重试 / 关闭等控件不误关
     if (t?.closest?.('button, a, input, [role="button"]')) return
@@ -1939,18 +1943,8 @@ function closeBox() {
   padding: 2px 8px;
   border-radius: 4px;
 }
-/* 测算徽章：琥珀色系，提示「这是估算值」 */
-.info-popup .est {
-  font-size: 10.5px;
-  color: var(--warning);
-  border: 1px solid rgba(217, 119, 6, 0.35);
-  background: rgba(217, 119, 6, 0.08);
-  border-radius: 4px;
-  padding: 0 5px;
-  margin-left: 6px;
-  cursor: help;
-  white-space: nowrap;
-}
+/* 价格来源徽章样式在 components/PriceSourceBadge.vue；
+   .price-main 的 flex gap 负责间距，浮层 Teleport 到 body 不受本卡 overflow 影响 */
 
 /* ---- 价格 hero 区 ---- */
 .price-hero {

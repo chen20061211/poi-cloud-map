@@ -54,7 +54,7 @@ def main() -> int:
         page = browser.new_page(viewport=VIEWPORT, device_scale_factor=1)
         page.set_default_timeout(30000)
 
-        # ---- C 组：接口契约与线上健康（旧图可沿用，建议重拍以对齐 19 个操作）----
+        # ---- C 组：接口契约与线上健康（旧图可沿用，建议重拍以对齐 20 个操作）----
         page.goto(f"{BASE}/api/docs", wait_until="networkidle", timeout=60000)
         shot(page, "08.1_swagger.png", 2500)
         page.mouse.wheel(0, 900)
@@ -128,7 +128,7 @@ def main() -> int:
         browser.close()
 
     # 终端实测 10 / 11 / 12 必须在服务器网页终端执行，脚本无法代拍：
-    # 命令见 docs/evidence/README.md 第三节，期望 110 passed / HTTP 304 / 0 bytes。
+    # 命令见 docs/evidence/README.md 第三节，期望 116 passed / HTTP 304 / 0 bytes。
     print("\n浏览器截图完成：", OUT)
     print("待手动补拍：10_terminal_verify.png / 11_etag.png / 12_etag_304.png")
     return 0

@@ -32,7 +32,14 @@
 """
 
 from app.data.price_calibration import (
+    ANCHOR_BASE_PERIOD,
+    ANCHOR_BASE_SOURCE,
+    ANCHOR_BASE_URL,
+    ANCHOR_BASE_VALUE_WAN,
     ANCHOR_LATEST_PERIOD,
+    ANCHOR_LATEST_SOURCE,
+    ANCHOR_LATEST_URL,
+    ANCHOR_LATEST_VALUE_WAN,
     STRUCTURE_AS_OF,
     calibration_detail,
     calibration_factor,
@@ -154,6 +161,10 @@ SUPPORTED_DISTRICTS = frozenset({
 # 城市名兼容写法
 _CITY_ALIASES = frozenset({BASELINE_CITY, "深圳市"})
 
+# 面向 UI 的短来源署名：只写「双期锚点的公开出处」，不冒称板块级数据由该机构发布。
+# 换锚点机构时必须同步改这里与 SOURCES / price_calibration.py，保证徽章与登记一致。
+PUBLIC_SOURCE_ORG = "乐有家月报"
+
 
 def has_price_baseline(city: str | None, district: str | None) -> bool:
     """该城市 / 区县是否存在可溯源的公开价格基准。
@@ -194,4 +205,83 @@ def baseline_detail() -> dict:
         "source_count": len(SOURCES),
         "latest_public_anchors": LATEST_PUBLIC_ANCHORS,
         "calibration": calibration_detail(),
+    }
+
+
+def price_source_view() -> dict:
+    """面向前端「价格来源」标签的只读溯源视图（必须可 JSON 序列化）。
+
+    与 ``baseline_detail()`` 的区别：后者写给 ``data_versions.detail`` 供审计，
+    本视图供 UI 直接展示，字段更扁平、带可点击的公开链接与明确的口径边界。
+    **所有字段都从本模块的登记常量派生**，换锚点 / 换来源只改这里一处，
+    前端不需要硬编码任何机构名或数值。
+
+    合规红线：徽章只署名「双期锚点的公开出处」；住建部门月报不发布板块级
+    均价，视图里必须显式写出这条限制，不得让 UI 看起来像是官方逐板块数据。
+    """
+    factor = calibration_factor()
+    anchors = [
+        {
+            "period": ANCHOR_BASE_PERIOD,
+            "value": f"{ANCHOR_BASE_VALUE_WAN:.2f} 万元/㎡（全市二手住宅成交均价）",
+            "source": ANCHOR_BASE_SOURCE,
+            "url": ANCHOR_BASE_URL,
+            "external": ANCHOR_BASE_URL.startswith("https://"),
+            "role": "基准期锚点 · 参与校准",
+        },
+        {
+            "period": ANCHOR_LATEST_PERIOD,
+            "value": f"{ANCHOR_LATEST_VALUE_WAN:.2f} 万元/㎡（全市二手住宅成交均价）",
+            "source": ANCHOR_LATEST_SOURCE,
+            "url": ANCHOR_LATEST_URL,
+            "external": ANCHOR_LATEST_URL.startswith("https://"),
+            "role": "最新期锚点 · 参与校准",
+        },
+    ]
+    sources = [
+        {
+            "layer": s["layer"],
+            "name": s["name"],
+            "url": s["url"],
+            "external": str(s["url"]).startswith("https://"),
+            "provides": s["provides"],
+            "not_provides": s["not_provides"],
+        }
+        for s in SOURCES
+    ]
+    return {
+        "baseline_id": BASELINE_ID,
+        "city": BASELINE_CITY,
+        "as_of": BASELINE_AS_OF,
+        "structure_as_of": BASELINE_STRUCTURE_AS_OF,
+        "compiled_on": BASELINE_COMPILED_ON,
+        "review_status": BASELINE_REVIEW_STATUS,
+        "source_layer": BASELINE_SOURCE_LAYER,
+        "price_kind": BASELINE_PRICE_KIND,
+        "granularity": BASELINE_GRANULARITY,
+        "calibration_factor": factor,
+        # 徽章短文案：一眼能看到「数据来自哪里」，同时保留「校准」二字避免误读为直接抄录
+        "badge": f"来源 · {PUBLIC_SOURCE_ORG}校准",
+        "period_label": BASELINE_AS_OF,
+        "headline": (
+            f"以 {ANCHOR_BASE_PERIOD} 年全市成交均价 {ANCHOR_BASE_VALUE_WAN:.2f} 万/㎡ 与 "
+            f"{ANCHOR_LATEST_PERIOD} 全市成交均价 {ANCHOR_LATEST_VALUE_WAN:.2f} 万/㎡ "
+            f"两个公开锚点（比值 {factor}）整体校准 2024 年公开报道人工整理的板块相对结构；"
+            f"结果为 {BASELINE_PRICE_KIND}。"
+        ),
+        "anchors": anchors,
+        "sources": sources,
+        "caveats": [
+            "住建部门公开月报只发布网签量、价格指数与全市成交均价，不发布逐区县 / 逐板块均价区间；"
+            "板块级为公开报道人工整理的相对结构（L3），不是官方发布值。",
+            f"校准只调整全市整体价格水平（系数 {factor}），不生成任何区级 / 板块级 "
+            f"{BASELINE_AS_OF} 实测数字，也不代表各板块真实涨跌。",
+            "价格为「公开价格带 + 小区特征加权」的可解释参考值，非成交均价、非实时挂牌价；"
+            "可通过「纠错 / 补充」提交真实成交价，审核通过后替换。",
+        ],
+        "official_limitation": (
+            "住建部门月报不发布逐板块均价区间；板块级为公开报道人工整理相对结构，"
+            "经最新公开锚点整体校准"
+        ),
+        "doc_path": "docs/房价数据口径与来源登记.md",
     }

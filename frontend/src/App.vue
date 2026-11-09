@@ -98,11 +98,11 @@ const views = [
   { key: 'admin', name: '运营', desc: '抓取触发、纠错审核、查询热点驱动的数据更新' },
 ]
 
-// 数据源状态如实标注合规策略：房产字段不爬房产网站，由
-// 「板块级公开统计基准 + 特征加权」合规预估，用户纠错审核通过后替换为真实值
+// 数据源状态如实标注合规策略：房产字段不爬房产网站，以双期公开月报锚点
+// 校准 2024 公开报道整理的板块相对结构，用户纠错审核通过后替换为真实值
 const dataSources = computed(() => [
   { key: 'amap', name: '高德官方 API', color: '#2563eb', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#0d9488', state: '板块级合规测算', tone: 'muted' },
+  { key: 'estate', name: '房产字段', color: '#0d9488', state: '公开锚点校准', tone: 'muted' },
   { key: 'correction', name: '用户纠错', color: '#16a34a', state: '已接入', tone: 'ok' },
   {
     key: 'ai', name: 'AI 审核', color: '#7c3aed',

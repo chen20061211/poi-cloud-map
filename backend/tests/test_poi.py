@@ -1738,3 +1738,78 @@ class TestPriceBaselineGovernance:
         assert report["filled"] == 0
         assert report["skipped_no_baseline"] == 1
         db.execute.assert_not_called()
+
+
+# ============ 价格来源徽章：公开只读溯源视图 ============
+class TestPriceSourceView:
+    """UI 上的「来源」必须能追到登记常量，且不得冒称官方板块级数据。"""
+
+    def test_view_is_json_safe_and_carries_registration(self):
+        import json
+        from app.data import price_baseline as pb
+
+        v = pb.price_source_view()
+        json.dumps(v, ensure_ascii=False)  # 接口响应必须可直接序列化
+        for key in ("badge", "period_label", "headline", "anchors", "sources",
+                    "caveats", "baseline_id", "as_of", "structure_as_of",
+                    "calibration_factor", "price_kind", "doc_path"):
+            assert key in v, key
+        assert v["baseline_id"] == pb.BASELINE_ID
+        assert v["as_of"] == "2026-10" and v["structure_as_of"] == "2024"
+        assert v["period_label"] == pb.BASELINE_AS_OF
+
+    def test_badge_names_public_source_but_not_official_plate_data(self):
+        from app.data import price_baseline as pb
+
+        v = pb.price_source_view()
+        assert pb.PUBLIC_SOURCE_ORG in v["badge"]
+        assert "校准" in v["badge"], "必须保留「校准」，避免误读为直接抄录"
+        # 住建部门月报不发布板块级均价，徽章不能署名住建局
+        assert "住建" not in v["badge"]
+        assert "官方" not in v["badge"]
+        assert "测算" not in v["badge"], "本轮就是把含糊的「测算」换成可追溯来源"
+
+    def test_anchors_and_factor_match_calibration_module(self):
+        from app.data import price_baseline as pb
+        from app.data import price_calibration as pc
+
+        v = pb.price_source_view()
+        assert len(v["anchors"]) == 2
+        assert [a["period"] for a in v["anchors"]] == ["2024", "2026-10"]
+        assert v["calibration_factor"] == pc.CALIBRATION_FACTOR
+        assert f"{pc.ANCHOR_BASE_VALUE_WAN:.2f}" in v["anchors"][0]["value"]
+        assert f"{pc.ANCHOR_LATEST_VALUE_WAN:.2f}" in v["anchors"][1]["value"]
+        assert all(a["external"] and a["url"].startswith("https://") for a in v["anchors"])
+        assert str(pc.CALIBRATION_FACTOR) in v["headline"]
+
+    def test_sources_are_complete_and_local_path_is_not_external(self):
+        from app.data import price_baseline as pb
+
+        v = pb.price_source_view()
+        assert len(v["sources"]) == len(pb.SOURCES) == 8
+        assert {s["layer"] for s in v["sources"]} == {"L1", "L2", "L3"}
+        for s in v["sources"]:
+            assert s["name"] and s["provides"] and s["not_provides"]
+            assert s["external"] == str(s["url"]).startswith("https://")
+        # L3 是本项目源码文件，不能被前端当外链打开
+        l3 = next(s for s in v["sources"] if s["layer"] == "L3")
+        assert l3["external"] is False
+        assert l3["url"].endswith("shenzhen_plates.py")
+
+    def test_caveats_state_the_official_limitation_and_price_kind(self):
+        from app.data import price_baseline as pb
+
+        v = pb.price_source_view()
+        text = " ".join(v["caveats"]) + v["official_limitation"] + v["price_kind"]
+        assert "不发布" in text and ("逐板块" in text or "逐区县" in text)
+        assert "非官方发布值" in text
+        assert "非成交均价" in text
+        assert "不生成" in text
+        assert "纠错" in text
+        assert v["doc_path"].endswith("房价数据口径与来源登记.md")
+
+    def test_public_route_returns_same_view_without_db_or_token(self):
+        from app.api.poi_routes import get_price_baseline
+        from app.data import price_baseline as pb
+
+        assert get_price_baseline() == pb.price_source_view()

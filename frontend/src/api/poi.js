@@ -83,6 +83,19 @@ export function fetchHealth() {
   return http.get('/health').then((r) => r.data)
 }
 
+// 房价来源登记：公开只读、不查库，价格旁「来源」徽章与来源卡共用一次请求。
+// 模块级 promise 缓存避免地图 / 列表 / 统计页重复拉取；失败时清空以便重试。
+let priceBaselinePromise = null
+export function fetchPriceBaseline() {
+  if (!priceBaselinePromise) {
+    priceBaselinePromise = http.get('/poi/price-baseline').then((r) => r.data).catch((e) => {
+      priceBaselinePromise = null
+      throw e
+    })
+  }
+  return priceBaselinePromise
+}
+
 // ============ 抓取 ============
 export function triggerCrawl(params = {}) {
   return http.post('/poi/crawl', null, { params }).then((r) => r.data)

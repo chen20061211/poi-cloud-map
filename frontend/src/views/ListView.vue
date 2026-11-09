@@ -66,12 +66,8 @@
               {{ (item.avg_price / 10000).toFixed(1) }}<em>万/㎡</em>
               <!-- 经验波动带：来自板块级公开统计基准，非统计置信区间 -->
               <span v-if="item.price_low && item.price_high" class="c-band mono">{{ (item.price_low / 10000).toFixed(1) }}~{{ (item.price_high / 10000).toFixed(1) }}万</span>
-              <!-- 均价/年代/物业费为测算补全（高德不返回），打标避免被误当官方成交价 -->
-              <span
-                v-if="item.source === 'estimated'"
-                class="c-est"
-                title="按板块级公开统计基准与小区特征测算，非官方成交价；可通过「纠错 / 补充」更正"
-              >测算</span>
+              <!-- 价格来源可追溯：点击展开双期公开锚点、8 条来源清单与口径边界 -->
+              <PriceSourceBadge v-if="item.source === 'estimated'" compact />
             </span>
           </div>
           <p class="c-addr" v-if="item.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ item.address }}</p>
@@ -130,6 +126,7 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
 import { createRequestGate } from '../utils/requestGate.js'
+import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 
 // load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
 const listGate = createRequestGate()
@@ -402,17 +399,7 @@ async function submitFeedback() {
   padding-left: 8px;
   border-left: 1px solid var(--border);
 }
-/* 测算徽章：琥珀色系，与地图弹窗一致 */
-.c-est {
-  font-size: 10.5px;
-  font-weight: 400;
-  color: var(--warning);
-  border: 1px solid rgba(217, 119, 6, 0.35);
-  background: rgba(217, 119, 6, 0.08);
-  border-radius: 4px;
-  padding: 0 5px;
-  cursor: help;
-}
+/* 价格来源徽章样式在 components/PriceSourceBadge.vue（列表与地图共用） */
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }
 /* 行内小图标：替代系统 emoji，统一为线性 SVG */
 .ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; stroke: var(--t3); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
