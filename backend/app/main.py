@@ -59,6 +59,8 @@ def _ensure_columns():
     communities 的 price_low / price_high / confidence 为房产估价的经验
     波动带与启发式可信度（estate_service 写入），均为可空列，存量行保持
     NULL 直到下次运行预估（force 重估或补齐缺失）。
+    crawl_tasks.source / system_state 分别为「种子模式来源标记」与
+    「跨重启系统状态（配额冷却）」——后者由 create_all 建表。
     """
     if engine.dialect.name == "postgresql":
         ddl = "ALTER TABLE corrections ADD COLUMN IF NOT EXISTS ai_suggestion TEXT DEFAULT ''"
@@ -66,6 +68,8 @@ def _ensure_columns():
             f"ALTER TABLE communities ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
             for col in ("price_low", "price_high", "confidence")
         ]
+        crawl_source_ddl = ("ALTER TABLE crawl_tasks ADD COLUMN IF NOT EXISTS "
+                            "source VARCHAR(64) DEFAULT 'amap'")
     else:
         # SQLite 旧版本不支持 IF NOT EXISTS，重复执行报错可安全忽略
         ddl = "ALTER TABLE corrections ADD COLUMN ai_suggestion TEXT DEFAULT ''"
@@ -73,13 +77,19 @@ def _ensure_columns():
             f"ALTER TABLE communities ADD COLUMN {col} FLOAT"
             for col in ("price_low", "price_high", "confidence")
         ]
+        crawl_source_ddl = "ALTER TABLE crawl_tasks ADD COLUMN source VARCHAR(64) DEFAULT 'amap'"
     try:
         with engine.begin() as conn:
             conn.execute(text(ddl))
             for cddl in community_ddls:
                 conn.execute(text(cddl))
+            conn.execute(text(crawl_source_ddl))
     except Exception as e:  # noqa: BLE001
-        logger.debug("补列跳过（通常表示列已存在）: %s", e)
+        # 列缺失会让对应写入接口 500，属于需要人处理的异常，用 warning 而非
+        # debug 留痕；/api/health 的 schema_ok 字段同时显式暴露该状态。
+        logger.warning("启动补列未完成（列可能已存在，或迁移失败需人工处理）: %s", e)
+        return False
+    return True
 
 
 def _ensure_trgm_index():
@@ -140,17 +150,23 @@ def _ensure_postgis():
 
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
+_schema_ok = True
 for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index,
                    _ensure_postgis):
     try:
-        _migration()
+        _result = _migration()
+        if _migration is _ensure_columns and _result is False:
+            _schema_ok = False
     except Exception as e:  # noqa: BLE001
         # 迁移失败不阻断服务启动，但要留日志便于排查
         logger.warning("启动迁移失败 %s: %s", _migration.__name__, e)
+        if _migration is _ensure_columns:
+            _schema_ok = False
 
 # 启动自愈：① 清洗历史持久化数据里泄露的高德 Key；② 把上次进程遗留的
 # pending/running 抓取任务标 failed 并留一条 failed 版本，提示部分数据可能
-# 已入库。两者都包 try/except，失败只记日志，绝不阻断服务启动。
+# 已入库。③ 读回持久化的高德配额冷却（命中 10044 后重启不再失效）。
+# 三者都包 try/except，失败只记日志，绝不阻断服务启动。
 try:
     from app.core.redaction import scrub_stored_secrets
     scrub_stored_secrets()
@@ -161,6 +177,11 @@ try:
     recover_interrupted_crawl_tasks()
 except Exception as e:  # noqa: BLE001
     logger.warning("启动中断任务恢复失败（不阻断启动）: %s", e)
+try:
+    from app.services.crawler import restore_quota_block
+    restore_quota_block()
+except Exception as e:  # noqa: BLE001
+    logger.warning("启动恢复配额冷却失败（不阻断启动）: %s", e)
 
 
 async def _scheduled_crawl_loop():
@@ -273,6 +294,8 @@ def _health_response() -> JSONResponse:
         auth_state = "demo"
     else:
         auth_state = "locked"
+    # 配额冷却剩余（秒）：命中高德 10044 后 >0，演示「失败可观测、自动恢复」
+    from app.services.crawler import _quota_block_remaining
     payload = {
         "status": "ok" if db_ok else "degraded",
         "app": settings.APP_NAME,
@@ -280,6 +303,13 @@ def _health_response() -> JSONResponse:
         "db": "ok" if db_ok else "error",
         "ai": "llm" if settings.LLM_API_KEY else "rules",
         "auth": auth_state,
+        # 启动幂等迁移是否完成（corrections.ai_suggestion 等补列）；False 时
+        # 对应写入接口可能 500，属于需要人工处理的部署异常，探活直接可见
+        "schema_ok": _schema_ok,
+        "crawl": {
+            "mode": "seed" if settings.SEED_CRAWL_MODE else "amap",
+            "quota_block_remaining": round(_quota_block_remaining()),
+        },
     }
     return JSONResponse(content=payload, status_code=200 if db_ok else 503)
 

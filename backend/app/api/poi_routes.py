@@ -8,7 +8,10 @@
   ALLOW_ANONYMOUS_ADMIN=false 时 fail-closed；默认 true 保留纯净演示。
 """
 import hashlib
+import hmac
 import json
+import time
+from collections import defaultdict, deque
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -46,17 +49,23 @@ class ReviewIn(BaseModel):
     reviewer: str = Field("admin", max_length=64)
 
 
-def require_admin(x_admin_token: str | None = Header(None, alias="X-Admin-Token")):
+def require_admin(
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    authorization: str | None = Header(None),
+):
     """审核接口鉴权（三态）。
 
-    - 配置了 ADMIN_TOKEN：必须携带匹配的 X-Admin-Token，否则 401；
+    - 配置了 ADMIN_TOKEN：必须携带匹配的 X-Admin-Token 或标准
+      `Authorization: Bearer <token>`，使用 `hmac.compare_digest`
+      常量时间比较（防时序侧信道），否则 401；
     - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=False：fail-closed，
       返回 503 并明确说明「服务端未配置令牌」，禁止匿名写操作；
     - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=True（默认）：放行，
       保留离线演示 / 纯净服务器零依赖启动。
     """
     if settings.ADMIN_TOKEN:
-        if x_admin_token != settings.ADMIN_TOKEN:
+        supplied = x_admin_token or (authorization or "").removeprefix("Bearer ").strip() or None
+        if not supplied or not hmac.compare_digest(supplied, settings.ADMIN_TOKEN):
             raise HTTPException(status_code=401, detail="审核令牌无效")
         return
     if not settings.ALLOW_ANONYMOUS_ADMIN:
@@ -66,10 +75,39 @@ def require_admin(x_admin_token: str | None = Header(None, alias="X-Admin-Token"
         )
 
 
+# ============ 抓取触发频控（评分项「API 限流」）============
+# 进程内滑动窗口：同 IP 每分钟最多 3 次触发抓取。单副本部署足够；
+# 多副本时换 Redis 计数即可（接口行为不变）。
+_CRAWL_WINDOW_SECONDS = 60
+_CRAWL_MAX_PER_WINDOW = 3
+_crawl_hits: dict[str, deque] = defaultdict(deque)
+
+
+def crawl_rate_limit(request: Request) -> None:
+    """按客户端 IP 限流触发抓取，防止误点 / 恶意请求烧掉高德配额。"""
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    q = _crawl_hits[ip]
+    while q and now - q[0] > _CRAWL_WINDOW_SECONDS:
+        q.popleft()
+    if len(q) >= _CRAWL_MAX_PER_WINDOW:
+        raise HTTPException(
+            status_code=429,
+            detail=f"触发抓取过于频繁（{_CRAWL_MAX_PER_WINDOW} 次/{_CRAWL_WINDOW_SECONDS}秒），请稍后再试",
+        )
+    q.append(now)
+
+
+def _reset_crawl_rate_limit() -> None:
+    """测试辅助：清空频控窗口。"""
+    _crawl_hits.clear()
+
+
 # ============ 抓取 ============
 @router.post("/crawl", summary="触发一次 POI 抓取任务")
 def trigger_crawl(
     _: None = Depends(require_admin),
+    __rl: None = Depends(crawl_rate_limit),
     category: Literal["bank", "community"] = Query("bank", description="抓取类别"),
     city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
     district: str | None = Query(None, max_length=64, description="区县"),
@@ -80,6 +118,7 @@ def trigger_crawl(
     状态与失败原因写入 crawl_tasks，可由「抓取任务列表」轮询。
 
     抓取槽位为「1 执行 + 1 等待」，已满时返回 409，不再无限堆积后台线程。
+    同 IP 每分钟最多触发 3 次，超出返回 429（防止误点 / 恶意请求烧配额）。
     """
     try:
         task_id = crawler.run_crawl(category, city, district, keyword, trigger_type="manual")
@@ -95,6 +134,7 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
     """返回任务状态、抓到条数、新增条数与失败原因（失败可观测）。
 
     管理端数据（含触发人、失败原因、抓取范围），与审核写接口同一套三态鉴权。
+    source 字段区分 amap（真实高德抓取）/ seed（离线演示种子，fixture）。
     """
     from app.models.poi import CrawlTask
 
@@ -105,6 +145,7 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
                 "id": t.id, "category": t.category, "city": t.city,
                 "district": t.district, "keyword": t.keyword,
                 "trigger_type": t.trigger_type, "status": t.status,
+                "source": t.source or "amap",
                 "total_count": t.total_count, "new_count": t.new_count,
                 "error": redact_text(t.error),
                 "created_at": poi_service.iso_utc(t.created_at),

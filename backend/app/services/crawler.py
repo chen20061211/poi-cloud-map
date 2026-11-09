@@ -15,10 +15,12 @@
   坐标体系一致，可直接标注，无需转换。
 """
 import asyncio
+import json
 import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 from sqlalchemy.exc import IntegrityError
@@ -27,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
-from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion
+from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion, SystemState
 
 logger = logging.getLogger("poi-crawler")
 
@@ -70,6 +72,9 @@ def _safe_error(exc: Exception) -> str:
 # 避免定时任务每 6 小时堆一批无效请求与 failed 任务记录。
 QUOTA_ERROR_MARKERS = ("10044", "USER_DAILY_QUERY_OVER_LIMIT", "DAILY_QUERY_OVER_LIMIT")
 _quota_block_until = 0.0
+# 配额冷却持久化键：system_state 表里存「冷却截止时间戳」，
+# 重启后由 restore_quota_block() 读回，冷却不再因重启失效。
+QUOTA_BLOCK_KEY = "quota_block_until"
 
 
 def _is_quota_error(text: str | None) -> bool:
@@ -77,14 +82,73 @@ def _is_quota_error(text: str | None) -> bool:
     return bool(text) and any(m in str(text) for m in QUOTA_ERROR_MARKERS)
 
 
+def _persist_quota_block(until_ts: float) -> None:
+    """把冷却截止时间写入 system_state（upsert），失败只记日志不影响抓取主流程。"""
+    db = None
+    try:
+        db = SessionLocal()
+        row = db.get(SystemState, QUOTA_BLOCK_KEY)
+        if row is None:
+            db.add(SystemState(key=QUOTA_BLOCK_KEY, value=str(until_ts)))
+        else:
+            row.value = str(until_ts)
+        db.commit()
+    except Exception as e:  # noqa: BLE001
+        try:
+            if db is not None:
+                db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning("配额冷却持久化失败（不影响本进程冷却）: %s", _safe_error(e))
+    finally:
+        try:
+            if db is not None:
+                db.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def restore_quota_block() -> bool:
+    """启动时读回持久化的冷却截止时间；仍在冷却期则恢复全局状态。
+
+    返回是否恢复了有效冷却。任何异常都吞掉并返回 False，绝不阻断启动。
+    """
+    global _quota_block_until
+    try:
+        db = SessionLocal()
+        try:
+            row = db.get(SystemState, QUOTA_BLOCK_KEY)
+            if row is None or not row.value:
+                return False
+            until_ts = float(row.value)
+        finally:
+            db.close()
+        if until_ts > time.time():
+            _quota_block_until = until_ts
+            logger.warning(
+                "已恢复跨重启的配额冷却：抓取暂停至 %s",
+                datetime.fromtimestamp(until_ts, timezone(timedelta(hours=8))).isoformat(),
+            )
+            return True
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning("恢复配额冷却失败（忽略，按未冷却处理）: %s", _safe_error(e))
+        return False
+
+
 def _mark_quota_exhausted() -> None:
-    """暂停抓取到北京时间次日 00:05（配额重置后留 5 分钟余量）。"""
+    """暂停抓取到北京时间次日 00:05（配额重置后留 5 分钟余量）。
+
+    同时持久化到 system_state：容器重启后 restore_quota_block() 会读回，
+    避免定时器在冷却期内再次撞已耗尽的配额。
+    """
     global _quota_block_until
     now = datetime.now(timezone(timedelta(hours=8)))
     reset_at = (now + timedelta(days=1)).replace(
         hour=0, minute=5, second=0, microsecond=0)
     _quota_block_until = reset_at.timestamp()
-    logger.warning("高德日配额耗尽，抓取暂停至 %s", reset_at.isoformat())
+    _persist_quota_block(_quota_block_until)
+    logger.warning("高德日配额耗尽，抓取暂停至 %s（已持久化，重启不失效）", reset_at.isoformat())
 
 
 def _quota_block_remaining() -> float:
@@ -173,13 +237,62 @@ def _search_scope(city: str, district: str | None) -> tuple[str, bool]:
     return city, False
 
 
+# ============ 离线种子模式（SEED_CRAWL_MODE）============
+# 种子文件形状与高德 place/text 响应同构（status/count/pois），仅内容为
+# 本队构造的演示数据。只在 HTTP 边界分支，归一化 / 去重 / upsert /
+# 任务表 / 版本表全部真跑。用途：配额耗尽日也能确定性演示
+# 「新增反馈 → 审核 → 区域重抓 → 入库可见」这一跳（见 verify_all.sh）。
+SEED_FILE = Path(__file__).resolve().parents[2] / "db" / "seed" / "amap_seed.json"
+
+
+def _load_seed_pool(poi_types: str | None) -> list[dict]:
+    """读种子文件并按类别取池：poi_types=120302 → community，否则 bank。
+
+    文件缺失或格式错误时返回空池（抓到 0 条、任务记失败原因），绝不抛出
+    让后台线程崩溃，也不静默伪装成「成功但 0 条」。
+    """
+    try:
+        data = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except Exception as e:  # noqa: BLE001
+        logger.warning("种子文件读取失败: %s", _safe_error(e))
+        return []
+    key = "community" if poi_types == COMMUNITY_POI_TYPE else "bank"
+    pool = data.get(key)
+    return pool if isinstance(pool, list) else []
+
+
+def _seed_search(keyword: str, poi_types: str | None, page: int) -> dict:
+    """种子模式版「高德一页结果」（纯函数，便于单测）。
+
+    - keyword 命中（名称或地址包含）→ 只返回命中的条目（定向重抓语义）；
+    - keyword 无命中 → 返回全部种子条目：保证「反馈触发的重抓」在种子
+      模式下必定入库新点位，闭环演示可确定性复现；
+    - 分页与高德一致（AMAP_PAGE_SIZE / 最多 100 页）。
+    """
+    pool = _load_seed_pool(poi_types)
+    if keyword:
+        matched = [
+            p for p in pool
+            if keyword in _clean_text(p.get("name", "")) or keyword in _clean_text(p.get("address", ""))
+        ]
+        pool = matched or pool
+    start = (page - 1) * AMAP_PAGE_SIZE
+    return {"status": "1", "count": str(len(pool)), "pois": pool[start:start + AMAP_PAGE_SIZE]}
+
+
 async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: int,
                       poi_types: str | None = None) -> dict:
     """调用高德文本搜索接口，返回一页结果。
 
     `city` 可传城市名或 adcode；`poi_types` 用于按高德分类编码检索
     （keywords 与 types 至少填一个，这里按需省略空 keyword）。
+    SEED_CRAWL_MODE=true 时改读本地种子文件（离线演示数据源，fixture），
+    不发起任何真实高德请求，也不消耗配额。
     """
+    if settings.SEED_CRAWL_MODE:
+        return _seed_search(keyword, poi_types, page)
     params = {
         "key": settings.AMAP_KEY,
         "city": city,
@@ -196,6 +309,11 @@ async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: 
     resp = await client.get(AMAP_SEARCH_URL, params=params)
     resp.raise_for_status()
     return resp.json()
+
+
+def _current_source() -> str:
+    """本次抓取的数据来源标记：种子模式下显式标 seed，绝不伪装成 amap。"""
+    return "seed" if settings.SEED_CRAWL_MODE else "amap"
 
 
 def _normalize_bank(poi: dict) -> dict:
@@ -219,7 +337,7 @@ def _normalize_bank(poi: dict) -> dict:
         "business_hours": _parse_business_hours(poi),
         "phone": _clean_text(poi.get("tel", "")),
         "tags": tags,
-        "source": "amap",
+        "source": _current_source(),
     }
 
 
@@ -240,7 +358,7 @@ def _normalize_community(poi: dict) -> dict:
         "avg_price": None,
         "property_fee": None,
         "facilities": [],
-        "source": "amap",
+        "source": _current_source(),
     }
 
 
@@ -438,6 +556,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 task = CrawlTask(
                     category=category, city=city, district=district or "",
                     keyword=keyword or "", trigger_type=trigger_type, status="failed",
+                    source=_current_source(),
                     error=(f"高德日配额已耗尽（10044），已跳过本轮抓取；"
                            f"约 {remaining / 3600:.1f} 小时后自动恢复，或更换 Key 后重启服务"),
                     finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -456,6 +575,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 keyword=keyword or "",
                 trigger_type=trigger_type,
                 status="running",
+                source=_current_source(),
             )
             db.add(task)
             db.commit()
@@ -507,11 +627,12 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
 
                 # 记录数据版本
                 version = DataVersion(
-                    source="amap", category=category, city=city,
+                    source=_current_source(), category=category, city=city,
                     keyword=",".join(labels), record_count=new,
                     status="failed" if failed else "done",
                     detail={"total": total, "errors": errors[:3],
                             "quota_exhausted": quota_hit,
+                            "seed_mode": settings.SEED_CRAWL_MODE,
                             "districts": [d for d, _, _ in plan if d]},
                 )
                 _db.add(version)

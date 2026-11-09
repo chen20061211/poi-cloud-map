@@ -116,6 +116,9 @@ class CrawlTask(Base):
     new_count = Column(Integer, default=0)
     error = Column(Text, default="")
     version_id = Column(Integer, default=0)
+    # 数据来源：amap=真实高德抓取 / seed=离线演示种子（fixture，与高德响应同构）。
+    # 种子模式下任务在列表里显式带 seed 标记，绝不伪装成线上真实抓取。
+    source = Column(String(64), default="amap")
     created_at = Column(DateTime, default=_utcnow)
     finished_at = Column(DateTime, nullable=True)
 
@@ -155,3 +158,17 @@ class QueryLog(Base):
     filters = Column(JSONB, default=dict)  # 筛选条件
     result_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=_utcnow, index=True)
+
+
+class SystemState(Base):
+    """跨重启的系统状态键值表（如高德配额冷却截止时间）。
+
+    此前配额冷却只存进程内存 `_quota_block_until`，容器一重启就忘记，
+    定时器 6 小时后又去撞已耗尽的配额、继续堆 failed 任务。落库后
+    启动时读回，冷却跨重启仍然生效。key 为主键，value 存字符串。
+    """
+    __tablename__ = "system_state"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(Text, default="")
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)

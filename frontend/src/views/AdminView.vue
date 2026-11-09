@@ -54,6 +54,8 @@
         <div v-for="t in tasks" :key="t.id" class="task-row" role="listitem">
           <span class="t-cat">{{ t.category === 'bank' ? '银行' : '小区' }}</span>
           <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
+          <!-- seed 徽章：离线种子抓取（fixture）显式标注，不伪装成真实高德抓取 -->
+          <span v-if="t.source === 'seed'" class="t-seed" title="离线种子抓取（演示数据 fixture，非高德真实返回）">seed</span>
           <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
           <span class="t-time">{{ fmtTime(t.created_at) }}</span>
           <!-- 失败原因可观测：小字展示，完整内容放 title -->
@@ -547,6 +549,7 @@ function fmtTime(iso) {
 .t-status.running { background: var(--brand-50); color: var(--brand); }
 .t-status.failed { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
 .t-status.pending { background: var(--accent-50); color: var(--warning); }
+.t-seed { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-family: var(--mono); background: rgba(124, 58, 237, 0.12); color: #7c3aed; }
 .t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-error { flex-basis: 100%; font-size: 11.5px; color: var(--danger); word-break: break-word; }

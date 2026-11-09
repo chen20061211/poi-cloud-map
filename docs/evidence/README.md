@@ -31,7 +31,7 @@
 | 核心功能是组合查询而非孤立功能点 | `02` `03` `03b` `04` | 小区详情 → 周边银行 → 反向周边小区 → 别名搜索，一条链走通 |
 | 数据真实性与规模 | `05.1` `05.2` `12` | banks 1787 / communities 2115，各区求和与合计一致（福田 509 家占 28%） |
 | 技术可行性与性能 | `07` `11` `12` `10.4` | 热力图、ETag 维度隔离、`HTTP 304 / 0 bytes`、PostGIS 3.7 |
-| 部署可复现、契约完整 | `08.1` `08.2` `09` `10.1` | 18 个路径 / 20 个操作，三容器 `Up`，后端 116 + 前端 30 项测试全过 |
+| 部署可复现、契约完整 | `08.1` `08.2` `09` `10.1` | 18 个路径 / 20 个操作，三容器 `Up`，后端 138 + 前端 30 项测试全过 |
 
 ## 三、逐张索引
 
@@ -86,7 +86,7 @@ D 组是同一条命令连续跑下来的四个画面，按序看即完整输出
 ```bash
 cd ~/message-hub
 docker compose ps                                              # 10.1：db / backend Up (healthy)，frontend Up
-docker compose exec backend python -m pytest tests/ -q         # 10.1：116 passed
+docker compose exec backend python -m pytest tests/ -q         # 当前基线 138 passed（10.1 图为 11-09 快照）
 docker run --rm -v "$PWD/frontend":/app -w /app node:20-alpine npm test   # 10.2–10.4：# tests 30 / # pass 30
 docker compose exec db psql -U postgres -d messagehub -c "select postgis_version();"  # 10.4：3.7 USE_GEOS=1 ...
 

@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     # 定时自动抓取开关：个人开发者每月「基础搜索服务」减免额度有限
     # （15 元/月 ≈ 5000 次调用），额度紧张时关掉它，只保留手动触发。
     SCHEDULE_CRAWL_ENABLED: bool = True
+    # 离线种子抓取模式：true 时抓取引擎在 HTTP 边界改为读取本地种子文件
+    # （backend/db/seed/amap_seed.json，形状与高德响应同构），归一化 / 去重 /
+    # upsert / 任务表 / 版本表全部真跑。用于配额耗尽日确定性演示
+    # 「反馈 → 审核 → 区域重抓 → 入库可见」这一跳。种子数据在任务与
+    # 版本记录里显式标 source=seed，绝不伪装成线上真实抓取。
+    SEED_CRAWL_MODE: bool = False
 
     # ---- 安全配置 ----
     SECRET_KEY: str = "change-me-in-production"

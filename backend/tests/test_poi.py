@@ -10,6 +10,8 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 # 确保能导入 app 模块
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -1038,12 +1040,12 @@ class TestQuotaBackoff:
     def test_quota_block_default_is_zero(self):
         assert crawler_mod._quota_block_remaining() >= 0
 
-    def test_quota_marker_sets_next_day_reset(self):
-        from unittest.mock import patch
-
-        with patch.object(crawler_mod, "_quota_block_until", 0.0):
-            crawler_mod._mark_quota_exhausted()
-            assert crawler_mod._quota_block_remaining() > 0
+    def test_quota_marker_sets_next_day_reset(self, monkeypatch):
+        # 持久化落库在独立测试里验证；这里替换为 no-op，避免连真实数据库
+        monkeypatch.setattr(crawler_mod, "_persist_quota_block", lambda ts: None)
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+        crawler_mod._mark_quota_exhausted()
+        assert crawler_mod._quota_block_remaining() > 0
 
 
 class TestInputHardening:
@@ -1813,3 +1815,259 @@ class TestPriceSourceView:
         from app.data import price_baseline as pb
 
         assert get_price_baseline() == pb.price_source_view()
+
+
+# ============ 11-10 冲刺轮：鉴权加固 / 抓取频控 / 配额持久化 / 种子模式 ============
+class TestAdminAuthHardening:
+    """P0-2：require_admin 常量时间比较 + Authorization: Bearer 协议。"""
+
+    def test_bearer_header_accepted(self, monkeypatch):
+        from fastapi import HTTPException
+        from app.api import poi_routes as routes
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "ADMIN_TOKEN", "s3cr3t")
+        # 标准 Authorization: Bearer 头
+        assert routes.require_admin(None, "Bearer s3cr3t") is None
+        # 旧 X-Admin-Token 头仍然兼容
+        assert routes.require_admin("s3cr3t", None) is None
+        # 两个头都没带 => 401（不是 500）
+        with pytest.raises(HTTPException) as ei:
+            routes.require_admin(None, None)
+        assert ei.value.status_code == 401
+
+    def test_bearer_wrong_token_rejected(self, monkeypatch):
+        from fastapi import HTTPException
+        from app.api import poi_routes as routes
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "ADMIN_TOKEN", "s3cr3t")
+        for bad in ("Bearer wrong", "Bearer", ""):
+            with pytest.raises(HTTPException) as ei:
+                routes.require_admin(None, bad)
+            assert ei.value.status_code == 401
+        # X-Admin-Token 与 Authorization 同时带时，以 X-Admin-Token 为准
+        with pytest.raises(HTTPException):
+            routes.require_admin("wrong", "Bearer s3cr3t")
+
+    def test_compare_uses_constant_time_hmac(self):
+        """源码级回归：必须用 hmac.compare_digest，禁止回到 != 比较。"""
+        import app.api.poi_routes as routes
+        import inspect
+        src = inspect.getsource(routes.require_admin)
+        assert "hmac.compare_digest" in src
+        assert "!= settings.ADMIN_TOKEN" not in src
+
+
+class TestCrawlRateLimit:
+    """P0-3：触发抓取的 IP 频控（3 次/分钟，超出 429）。"""
+
+    def _req(self, ip):
+        return SimpleNamespace(client=SimpleNamespace(host=ip))
+
+    def test_allows_three_then_429(self):
+        from app.api import poi_routes as routes
+
+        routes._reset_crawl_rate_limit()
+        for _ in range(3):
+            routes.crawl_rate_limit(self._req("10.0.0.1"))  # 前 3 次放行
+        with pytest.raises(Exception) as ei:
+            routes.crawl_rate_limit(self._req("10.0.0.1"))  # 第 4 次 429
+        assert getattr(ei.value, "status_code", None) == 429
+        # 其它 IP 不受连累
+        routes.crawl_rate_limit(self._req("10.0.0.2"))
+        routes._reset_crawl_rate_limit()
+
+    def test_window_slides_after_expiry(self, monkeypatch):
+        import time as _time
+        from app.api import poi_routes as routes
+
+        routes._reset_crawl_rate_limit()
+        fake_now = [1000.0]
+        monkeypatch.setattr(routes.time, "monotonic", lambda: fake_now[0])
+        for _ in range(3):
+            routes.crawl_rate_limit(self._req("10.0.0.3"))
+        # 时间前进 61 秒（超过 60 秒窗口），同一 IP 应重新放行
+        fake_now[0] += 61
+        routes.crawl_rate_limit(self._req("10.0.0.3"))
+        routes._reset_crawl_rate_limit()
+
+    def test_trigger_crawl_route_has_rate_limit_dependency(self):
+        """路由级回归：POST /poi/crawl 必须挂 crawl_rate_limit。"""
+        from app.api import poi_routes as routes
+
+        for r in routes.router.routes:
+            if getattr(r, "path", None) == "/poi/crawl" and "POST" in getattr(r, "methods", set()):
+                names = {getattr(d.call, "__name__", "") for d in r.dependant.dependencies}
+                assert "crawl_rate_limit" in names, f"/poi/crawl 未挂频控，实际依赖：{names}"
+                return
+        raise AssertionError("找不到 POST /poi/crawl 路由")
+
+
+def _shared_sqlite_factory():
+    """共享同一内存库的 Session 工厂（StaticPool），模拟跨会话持久化。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.core.database import Base
+    import app.models.poi  # noqa: F401
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:", future=True,
+        poolclass=StaticPool, connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, future=True)
+
+
+class TestQuotaPersistence:
+    """P0-4：配额冷却落到 system_state 表，重启（新会话）后可读回。"""
+
+    def test_persist_and_restore_across_sessions(self, monkeypatch):
+        factory = _shared_sqlite_factory()
+        monkeypatch.setattr(crawler_mod, "SessionLocal", factory)
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+
+        # 命中 10044：写内存 + 落库
+        crawler_mod._mark_quota_exhausted()
+        until = crawler_mod._quota_block_until
+        assert until > 0
+
+        # 模拟重启：进程内状态清零，仅靠落库的值恢复
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+        assert crawler_mod.restore_quota_block() is True
+        assert crawler_mod._quota_block_until == until
+        assert crawler_mod._quota_block_remaining() > 0
+
+    def test_expired_block_not_restored(self, monkeypatch):
+        import time as _time
+        factory = _shared_sqlite_factory()
+        monkeypatch.setattr(crawler_mod, "SessionLocal", factory)
+
+        db = factory()
+        from app.models.poi import SystemState
+        db.add(SystemState(key=crawler_mod.QUOTA_BLOCK_KEY, value=str(_time.time() - 10)))
+        db.commit()
+        db.close()
+
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+        # 已过期的冷却不恢复
+        assert crawler_mod.restore_quota_block() is False
+        assert crawler_mod._quota_block_remaining() == 0.0
+
+    def test_missing_state_returns_false(self, monkeypatch):
+        factory = _shared_sqlite_factory()
+        monkeypatch.setattr(crawler_mod, "SessionLocal", factory)
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+        assert crawler_mod.restore_quota_block() is False
+
+    def test_db_error_does_not_break_marking(self, monkeypatch):
+        """落库失败（如表还没建好）时，内存冷却仍然生效，只损失跨重启能力。"""
+        def broken_factory():
+            raise RuntimeError("db unavailable")
+
+        monkeypatch.setattr(crawler_mod, "SessionLocal", broken_factory)
+        monkeypatch.setattr(crawler_mod, "_quota_block_until", 0.0)
+        crawler_mod._mark_quota_exhausted()
+        assert crawler_mod._quota_block_remaining() > 0
+
+
+class TestSeedCrawlMode:
+    """离线种子模式：fixture 与高德响应同构，来源显式标 seed。"""
+
+    def test_seed_search_keyword_match_filters(self):
+        data = crawler_mod._seed_search("招商银行", None, 1)
+        assert data["status"] == "1"
+        assert data["pois"], "招商银行关键词应命中种子数据"
+        assert all("招商银行" in p["name"] for p in data["pois"])
+
+    def test_seed_search_unknown_keyword_returns_all(self):
+        """反馈触发的定向重抓（关键词=用户地址）无命中时返回全部：闭环必成功。"""
+        data = crawler_mod._seed_search("深圳市福田区某条不存在的路99号", None, 1)
+        assert data["status"] == "1"
+        assert len(data["pois"]) > 0
+
+    def test_seed_search_pagination(self):
+        page1 = crawler_mod._seed_search("", None, 1)
+        total = int(page1["count"])
+        # 种子池小于单页上限：第 1 页装下全部、第 2 页为空（与高德翻页语义一致）
+        assert 0 < len(page1["pois"]) <= crawler_mod.AMAP_PAGE_SIZE
+        assert len(page1["pois"]) == total
+        assert crawler_mod._seed_search("", None, 2)["pois"] == []
+
+    def test_seed_pool_selects_by_poi_type(self):
+        banks = crawler_mod._seed_search("", None, 1)["pois"]
+        communities = crawler_mod._seed_search("", crawler_mod.COMMUNITY_POI_TYPE, 1)["pois"]
+        assert banks and all(p["id"].startswith("B") for p in banks)
+        assert communities and all(p["id"].startswith("C") for p in communities)
+
+    def test_seed_file_has_unique_ids_and_required_fields(self):
+        import json as _json
+        data = _json.loads(crawler_mod.SEED_FILE.read_text(encoding="utf-8"))
+        ids = [p["id"] for p in data["bank"]] + [p["id"] for p in data["community"]]
+        assert len(ids) == len(set(ids)), "种子 poi_id 必须唯一（去重键）"
+        for p in data["bank"] + data["community"]:
+            assert p.get("name") and p.get("location") and p.get("adname")
+            lng, lat = p["location"].split(",")
+            assert 113.0 < float(lng) < 115.0, "经度应在深圳范围"
+            assert 22.0 < float(lat) < 23.0, "纬度应在深圳范围"
+
+    def test_current_source_switches_with_mode(self, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", False)
+        assert crawler_mod._current_source() == "amap"
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        assert crawler_mod._current_source() == "seed"
+
+    def test_normalize_bank_marks_seed_source(self, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        poi = {"id": "B0SEED0002", "name": "中国工商银行(深圳福华支行)",
+               "address": "深圳市福田区福华路101号", "location": "114.058,22.539",
+               "pname": "广东省", "cityname": "深圳市", "adname": "福田区",
+               "type": "金融保险服务;银行;中国工商银行", "tel": "0755-82820001"}
+        item = _normalize_bank(poi)
+        assert item["source"] == "seed"
+
+    def test_search_poi_seed_branch_skips_http(self, monkeypatch):
+        """SEED_CRAWL_MODE=true 时 _search_poi 在 HTTP 边界直接返回种子结果。
+
+        传 client=None：种子分支若误走真实请求路径会立刻 AttributeError，
+        以此证明不发任何真实高德请求、不消耗配额。
+        """
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        result = asyncio.run(crawler_mod._search_poi(None, "银行", "440304", 1))
+        assert result["status"] == "1"
+        assert result["pois"] and result["pois"][0]["id"].startswith("B0SEED")
+
+    def test_task_list_serializes_source_field(self):
+        """管理端任务列表必须透出 source（seed 徽章的数据来源）。"""
+        import app.api.poi_routes as routes
+        import inspect
+        src = inspect.getsource(routes.list_crawl_tasks)
+        assert '"source"' in src
+
+
+class TestHealthExtensions:
+    """/api/health 扩展：schema_ok + crawl.mode + 配额冷却剩余。"""
+
+    def test_health_source_declares_extension_fields(self):
+        main_path = os.path.join(os.path.dirname(__file__), "..", "app", "main.py")
+        with open(main_path, encoding="utf-8") as f:
+            src = f.read()
+        assert "schema_ok" in src
+        assert "quota_block_remaining" in src
+        assert "SEED_CRAWL_MODE" in src
+        # 迁移失败必须显式暴露，不允许静默吞掉
+        assert "logger.warning" in src.split("def _ensure_columns")[1].split("def _ensure_trgm_index")[0]
+
+    def test_crawl_task_model_has_source_column(self):
+        from app.models.poi import CrawlTask
+        assert hasattr(CrawlTask, "source")
+
+    def test_system_state_model_shape(self):
+        from app.models.poi import SystemState
+        assert SystemState.__tablename__ == "system_state"
+        assert hasattr(SystemState, "key") and hasattr(SystemState, "value")
