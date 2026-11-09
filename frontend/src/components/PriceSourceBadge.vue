@@ -24,6 +24,7 @@
       <div
         v-if="open"
         class="ps-pop"
+        data-overlay
         :style="popStyle"
         role="dialog"
         aria-label="房价数据来源与口径"
