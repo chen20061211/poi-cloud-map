@@ -6,22 +6,31 @@
 ±3.5 万收窄到 ±1 万左右。
 
 数据来源与合规边界（口径以 app/data/price_baseline.py 的登记为准）：
-- 数值为「2024 年官方月度楼市信息 + 公开市场报道」人工整理的近似
-  **价格带**，数据期 2024，登记状态 pending_refresh（待按最新公开数据复核）；
-  完整来源清单与校核规则见 docs/房价数据口径与来源登记.md；
+- **本表 PLATES 是 2024 年结构基准**：数值为「2024 年官方月度楼市信息 +
+  公开市场报道」人工整理的近似价格带，记录的是板块之间的**相对结构**，
+  原文一字不改地保留，便于复算与回退；
+- **实际对外输出的区间已校准到最新公开数据期 2026-10**：由
+  `app/data/price_calibration.py` 用同口径双期锚点
+  （2024 全年 6.30 万/㎡ → 2026-10 5.64 万/㎡）算出系数 ≈ 0.8952，
+  在构建 `_PLATES_BY_DISTRICT` 时整体缩放上下界。校准只调整全市整体
+  价格水平，**不生成任何区级 / 板块级 2026 实测值**；
 - 住建部门月报只发布网签量 / 价格指数 / 全市成交均价，**不发布板块级
   均价区间**：本表的板块粒度来自公开报道，不得对外称「住建局月报数据」；
+  校准结果同样不是官方发布值、非成交均价、非实时挂牌价；
 - 不爬取任何房产网站（赛题红线），不凭空生成公开来源中不存在的数值；
 - 无公开基准的城市 / 区县一律不估价（price_baseline.has_price_baseline），
   绝不拿深圳价位冒充其它城市；
 - 板块质心 (lng, lat) 为板块居住区的大致几何中心，用于就近匹配，
-  不代表任何具体楼盘位置；
-- 区间为该板块二手住宅的常见价格带，非成交均价、非实时挂牌价。
-  板块划分随城市发展会过期，更新本表即可，无需改估价逻辑（表驱动）；
-  但**必须同步更新 price_baseline.py 的 BASELINE_ID / BASELINE_AS_OF /
-  BASELINE_REVIEW_STATUS**，否则 data_versions 留痕会失真。
+  不代表任何具体楼盘位置；板块划分随城市发展会过期，更新本表即可，
+  无需改估价逻辑（表驱动）；
+- **换锚点必须同步改** `price_calibration.py` 的两个常量与
+  `price_baseline.py` 的 `BASELINE_ID / BASELINE_AS_OF /
+  BASELINE_REVIEW_STATUS / SOURCES`，否则 data_versions 留痕会失真。
+  完整流程见 docs/房价数据口径与来源登记.md。
 """
 import math
+
+from app.data.price_calibration import calibrate
 
 # 板块记录：(板块名, 区县, 质心经度, 质心纬度, 价格下限万/㎡, 价格上限万/㎡)
 # 区县名与高德返回的 district 字段一致（带「区」后缀）。
@@ -88,9 +97,12 @@ PLATES = [
     ("大鹏葵涌",     "大鹏新区", 114.440, 22.600, 2.5, 4.5),
 ]
 
-# 按「区县 + 板块名」组织成查询结构，构建一次重复使用
+# 按「区县 + 板块名」组织成查询结构，构建一次重复使用。
+# PLATES 保留 2024 结构基准原值，这里一次性把价格带校准到最新公开锚点期，
+# 相对结构不变、绝对水平对齐到 2026-10（详见 price_calibration.py）。
 _PLATES_BY_DISTRICT: dict[str, list[tuple[str, float, float, float, float]]] = {}
 for _name, _district, _lng, _lat, _lo, _hi in PLATES:
+    _lo, _hi = calibrate(_lo, _hi)
     _PLATES_BY_DISTRICT.setdefault(_district, []).append((_name, _lng, _lat, _lo, _hi))
 
 # 小区到板块质心的最大匹配距离（度，经纬混合近似）。深圳板块间距数公里，

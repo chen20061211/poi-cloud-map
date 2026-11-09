@@ -5,8 +5,11 @@
   且赛题红线禁止爬取房产网站；
 - 采用「板块级公开区间 + 小区特征加权」的合规预估方案：
   基准来自 `app/data/shenzhen_plates.py`（50 个深圳居住板块，
-  由 2024 年官方月度楼市信息与公开市场报道人工整理，数据期 2024），
-  来源分层、数据期与复核状态登记在 `app/data/price_baseline.py`；
+  2024 年官方月度楼市信息与公开市场报道人工整理的**相对结构**），
+  由 `app/data/price_calibration.py` 按同口径双期公开锚点
+  （2024 全年 6.30 万/㎡ → 2026-10 5.64 万/㎡，系数 ≈ 0.8952）
+  整体校准到**最新公开数据期 2026-10**；来源分层、双期锚点、校准
+  公式与复核状态登记在 `app/data/price_baseline.py`；
   小区按坐标就近匹配板块质心，价格区间从区县级 ±3.5 万收窄到板块级
   ±1 万左右；坐标超出板块覆盖或区县无板块数据时回退区县级公开区间。
   住建部门月报只发布网签量 / 价格指数 / 全市成交均价，**不发布板块级
@@ -40,6 +43,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.data import price_baseline
+from app.data.price_calibration import calibrate
 from app.data.shenzhen_plates import normalize_district, nearest_plate
 from app.models.poi import Community, Correction, DataVersion
 
@@ -47,11 +51,15 @@ logger = logging.getLogger(__name__)
 
 # ============================================================
 # 深圳市各区二手住宅常见价格带（非成交均价、非实时挂牌价）
-# 数据期 2024；来源分层、官方渠道局限与复核状态见 app/data/price_baseline.py。
-# 住建部门月报不发布区级均价区间，此处为公开报道人工整理近似值。
+# DISTRICT_RANGES_2024 是 2024 年公开报道人工整理的**结构基准原值**，
+# 与 shenzhen_plates.PLATES 一样原文保留，便于复算 / 回退；
+# 实际使用的 DISTRICT_PRICE_RANGES 由 price_calibration.calibrate()
+# 按最新公开锚点期 2026-10 整体校准，只变整体水平、不变相对结构。
+# 来源分层、双期锚点、校准公式与复核状态见 price_baseline.py /
+# price_calibration.py；住建部门月报不发布区级均价区间。
 # 单位：万元/㎡ → 转成元/㎡ 存入数据库
 # ============================================================
-DISTRICT_PRICE_RANGES = {
+DISTRICT_RANGES_2024 = {
     "南山区":   (8.0, 15.0),
     "福田区":   (7.0, 12.0),
     "罗湖区":   (5.0, 10.0),
@@ -62,6 +70,11 @@ DISTRICT_PRICE_RANGES = {
     "坪山区":   (2.5, 5.0),
     "光明区":   (3.0, 5.0),
     "大鹏新区": (2.5, 6.0),
+}
+
+# 实际使用的区级区间：按最新公开锚点期 2026-10 整体校准（相对结构不变）
+DISTRICT_PRICE_RANGES = {
+    d: calibrate(*r) for d, r in DISTRICT_RANGES_2024.items()
 }
 
 # 建成年代合理区间（该区县新盘/老盘分布）
@@ -83,8 +96,9 @@ DISTRICT_YEAR_RANGES = {
 LUXURY_KEYWORDS = ["花园", "豪园", "公馆", "府邸", "中心", "壹号", "府", "湾", "山"]
 OLD_KEYWORDS = ["职工宿舍", "家属院", "老", "旧"]
 
-# 默认：深圳中位区间（区县名缺失或不在表中时使用）
-DEFAULT_PRICE_RANGE = (4.0, 8.0)   # 万元/㎡
+# 默认：深圳全市兜底区间（区县名缺失或不在表中时使用），同样按锚点校准。
+# 2024 结构原值 (4.0, 8.0) 万元/㎡；未知区县另有 has_price_baseline 闸门。
+DEFAULT_PRICE_RANGE = calibrate(4.0, 8.0)   # 万元/㎡
 DEFAULT_YEAR_RANGE = (1995, 2020)
 SEED = 42
 
@@ -452,6 +466,8 @@ def run_estimation(db: Session, force: bool = False) -> dict:
             "note": "价格区间为基于公开区间的经验波动带，非统计置信区间；"
                     "confidence 为启发式评分；插值基准仅取用户核实的真实价格；"
                     "住建部门月报不发布板块级均价，板块区间为公开报道人工整理；"
+                    "区间已按 2026-10 最新公开锚点校准（2024 相对结构不变），"
+                    "校准系数与双期锚点见 baseline.calibration；"
                     "无登记公开基准的城市 / 区县跳过估价，不套用深圳价",
         },
     )

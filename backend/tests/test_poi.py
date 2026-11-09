@@ -106,11 +106,18 @@ class TestNormalize:
 # ============ 房产字段合规预估（estate_service） ============
 class TestEstateEstimate:
     def test_price_range_by_district(self):
-        """均价区间按区县取，区县名带不带"区"字都兼容，未知区县回落默认。"""
-        assert est._price_range("南山区") == (80000, 150000)
-        assert est._price_range("南山") == (80000, 150000)
-        assert est._price_range(None) == (40000, 80000)
-        assert est._price_range("不存在的区") == (40000, 80000)
+        """均价区间按区县取，区县名带不带"区"字都兼容，未知区县回落默认。
+
+        区间已按 2026-10 最新公开锚点校准，断言跟随校准函数而非写死数字。
+        """
+        from app.data.price_calibration import calibrate
+
+        lo, hi = calibrate(8.0, 15.0)
+        dlo, dhi = calibrate(4.0, 8.0)
+        assert est._price_range("南山区") == (lo * 10000, hi * 10000)
+        assert est._price_range("南山") == (lo * 10000, hi * 10000)
+        assert est._price_range(None) == (dlo * 10000, dhi * 10000)
+        assert est._price_range("不存在的区") == (dlo * 10000, dhi * 10000)
 
     def test_year_range_by_district(self):
         assert est._year_range("福田区") == (1995, 2022)
@@ -681,12 +688,17 @@ class TestEstimationVerifiedReference:
 # ============ 板块级基准价（shenzhen_plates + estimate 集成） ============
 class TestPlatePriceModel:
     def test_nearest_plate_hit_by_coordinates(self):
-        """科技园质心附近的小区命中「科技园」板块，返回元/㎡ 区间。"""
+        """科技园质心附近的小区命中「科技园」板块，区间已按最新锚点校准。"""
+        from app.data.price_calibration import calibrate
+
         plate = plates.nearest_plate("南山区", 113.948, 22.540)
         assert plate is not None
         name, lo, hi = plate
         assert name == "科技园"
-        assert lo == 90000 and hi == 140000
+        # PLATES 保留 2024 结构原值 (9.0, 14.0)，对外输出经 calibrate() 校准；
+        # 断言跟随校准函数，换锚点时无需改测试。
+        lo_wan, hi_wan = calibrate(9.0, 14.0)
+        assert lo == lo_wan * 10000 and hi == hi_wan * 10000
 
     def test_nearest_plate_district_name_compatible(self):
         """区县名带不带「区」字都能匹配（与高德 district 字段两种写法兼容）。"""
@@ -711,12 +723,14 @@ class TestPlatePriceModel:
         assert "板块基准" in with_plate["source"]
         assert "科技园" in with_plate["source"]
         assert "板块基准" not in plain["source"]
-        # 板块级区间(9-14万)窄于区县级(8-15万)：波动带同步收窄
+        # 板块级区间(校准后仍窄于区县级)：波动带同步收窄
         assert (with_plate["price_high"] - with_plate["price_low"]) <= (
             plain["price_high"] - plain["price_low"])
         assert with_plate["confidence"] > plain["confidence"]
-        # 板块命中价仍落在板块区间内
-        assert 90000 <= with_plate["price"] <= 140000 * 1.25 + 1  # 含高端关键词加成冗余
+        # 板块命中价仍落在校准后的板块区间内（含高端关键词加成冗余）
+        from app.data.price_calibration import calibration_factor
+        f = calibration_factor()
+        assert 90000 * f <= with_plate["price"] <= 140000 * f * 1.25 + 1
 
     def test_estimate_one_returns_band_and_score_fields(self):
         """无论是否命中板块，返回值都带 price_low / price_high / confidence 字段。"""
@@ -1506,6 +1520,72 @@ class TestNearbyCardDetail:
         db.query.assert_not_called()
 
 
+# ============ 最新公开锚点校准（2024 相对结构 → 2026-10 整体水平） ============
+class TestPriceCalibration:
+    """双期同口径锚点比值：只刷新整体水平、保留相对结构、不编造实测值。"""
+
+    def test_factor_is_double_anchor_ratio(self):
+        from app.data import price_calibration as pc
+
+        assert pc.calibration_factor() == round(5.64 / 6.30, 4)
+        assert 0.89 < pc.CALIBRATION_FACTOR < 0.90
+        assert pc.ANCHOR_BASE_PERIOD == "2024"
+        assert pc.ANCHOR_LATEST_PERIOD == "2026-10"
+        assert pc.STRUCTURE_AS_OF == "2024"
+
+    def test_calibrate_scales_down_but_keeps_order(self):
+        from app.data import price_calibration as pc
+
+        lo, hi = pc.calibrate(8.0, 15.0)
+        assert 0 < lo < hi < 15.0
+        assert lo == round(8.0 * pc.CALIBRATION_FACTOR, 1)
+        assert hi == round(15.0 * pc.CALIBRATION_FACTOR, 1)
+
+    def test_narrow_band_does_not_collapse(self):
+        from app.data import price_calibration as pc
+
+        lo, hi = pc.calibrate(3.0, 3.0)
+        assert hi > lo
+
+    def test_all_price_tables_use_calibration_consistently(self):
+        from app.data import price_calibration as pc
+
+        # 2024 结构原值原文保留，便于复算 / 回退
+        assert est.DISTRICT_RANGES_2024["南山区"] == (8.0, 15.0)
+        tech = [p for p in plates.PLATES if p[0] == "科技园"][0]
+        assert tech[4:] == (9.0, 14.0)
+        # 实际使用值全部经同一系数校准
+        assert est.DISTRICT_PRICE_RANGES["南山区"] == pc.calibrate(8.0, 15.0)
+        assert est.DEFAULT_PRICE_RANGE == pc.calibrate(4.0, 8.0)
+        assert len(est.DISTRICT_PRICE_RANGES) == 10
+        assert all(lo < hi for lo, hi in est.DISTRICT_PRICE_RANGES.values())
+        for name, district, _lng, _lat, lo, hi in plates.PLATES:
+            got = next(p for p in plates._PLATES_BY_DISTRICT[district] if p[0] == name)
+            assert got[3] < lo and got[4] < hi  # 2024 → 2026-10 整体下调
+
+    def test_calibration_detail_is_json_safe_and_traceable(self):
+        import json
+        from app.data import price_calibration as pc
+
+        d = pc.calibration_detail()
+        assert d["method"].startswith("同口径双期锚点")
+        assert d["base_anchor"]["value_wan_per_sqm"] == 6.30
+        assert d["latest_anchor"]["value_wan_per_sqm"] == 5.64
+        assert "不生成" in d["structure_note"]
+        assert "不发布" in d["official_limitation"]
+        assert len(d["cross_checks"]) >= 3
+        assert any("不用于校准" in c["note"] for c in d["cross_checks"])
+        json.dumps(d, ensure_ascii=False)  # data_versions.detail 是 JSONB
+
+    def test_estimate_source_labels_both_periods(self):
+        """估算值来源必须同时标出最新锚点期与结构期，不能只说「最新数据」。"""
+        est.random.seed(42)
+        r = est.estimate_one("南山区", "阳光花园", None)
+        assert "2026-10" in r["source"]
+        assert "2024" in r["source"]
+        assert "置信区间" not in r["source"]
+
+
 # ============ 房价基准来源登记与「无公开基准不估价」闸门 ============
 class TestPriceBaselineGovernance:
     """口径：房价一律以住建部门公开月报 / 权威公开报道为准；无基准不估价。"""
@@ -1513,8 +1593,9 @@ class TestPriceBaselineGovernance:
     def test_registered_city_and_districts_are_priced(self):
         from app.data import price_baseline as pb
 
-        assert pb.BASELINE_AS_OF == "2024"
-        assert pb.BASELINE_REVIEW_STATUS == "pending_refresh"
+        assert pb.BASELINE_AS_OF == "2026-10"          # 最新公开锚点数据期
+        assert pb.BASELINE_STRUCTURE_AS_OF == "2024"   # 相对结构仍来自 2024
+        assert pb.BASELINE_REVIEW_STATUS == "refreshed"
         assert len(pb.SUPPORTED_DISTRICTS) == 10
         assert pb.has_price_baseline("深圳", "南山区") is True
         assert pb.has_price_baseline("深圳市", "南山") is True
@@ -1532,6 +1613,7 @@ class TestPriceBaselineGovernance:
     def test_baseline_metadata_is_traceable_and_json_safe(self):
         import json
         from app.data import price_baseline as pb
+        from app.data.price_calibration import calibration_factor
 
         label = pb.baseline_label()
         assert pb.BASELINE_AS_OF in label and pb.BASELINE_ID in label
@@ -1539,11 +1621,19 @@ class TestPriceBaselineGovernance:
 
         detail = pb.baseline_detail()
         assert detail["baseline_id"] == pb.BASELINE_ID
-        assert detail["source_layer"].startswith("L3")
+        assert detail["source_layer"].startswith("L2") and "L3" in detail["source_layer"]
         assert "不发布" in detail["official_limitation"]
-        assert detail["source_count"] == len(pb.SOURCES) == 4
-        assert len(detail["latest_public_anchors"]) == 2
+        assert detail["source_count"] == len(pb.SOURCES) == 8
+        assert len(detail["latest_public_anchors"]) == 3
         assert all(a["url"].startswith("https://") for a in detail["latest_public_anchors"])
+        assert detail["as_of"] == "2026-10" and detail["structure_as_of"] == "2024"
+        assert detail["review_status"] == "refreshed"
+        # 校准块必须能追溯到双期锚点，且与价格表实际使用的系数一致
+        cal = detail["calibration"]
+        assert cal["calibration_factor"] == calibration_factor()
+        assert cal["base_anchor"]["period"] == "2024"
+        assert cal["latest_anchor"]["period"] == "2026-10"
+        assert "不生成" in cal["structure_note"]
         json.dumps(detail, ensure_ascii=False)  # data_versions.detail 是 JSONB
 
     def test_estimate_source_carries_baseline_label(self):
@@ -1601,10 +1691,12 @@ class TestPriceBaselineGovernance:
         from app.services import map_cache
         monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
 
+        from app.data import price_baseline as pb
+
         report = est.run_estimation(self._fake_estimation_db([self._row()]))
         assert report["filled"] == 1
         assert report["skipped_no_baseline"] == 0
-        assert report["baseline_id"] == "shenzhen-plates-2024-v1"
+        assert report["baseline_id"] == pb.BASELINE_ID == "shenzhen-plates-2026-10-v2"
 
     def test_unregistered_city_row_is_skipped_not_priced(self, monkeypatch):
         from app.services import map_cache
