@@ -33,7 +33,7 @@
       <ul v-if="search.open && (search.results.length || search.error)" class="search-drop" role="listbox" aria-label="搜索结果">
         <li v-if="search.error" class="search-empty">{{ search.error }}</li>
         <li
-          v-for="r in search.results"
+          v-for="r in dropView.items"
           :key="r.type + ':' + r.id"
           class="search-item"
           role="option"
@@ -45,6 +45,9 @@
           <span class="s-name">{{ r.name }}</span>
           <span class="s-addr">{{ r.address || r.district }}</span>
           <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
+        </li>
+        <li v-if="dropView.hiddenCount" class="search-more" role="presentation">
+          {{ searchDropHint(dropView.hiddenCount) }}
         </li>
       </ul>
     </div>
@@ -312,6 +315,7 @@ import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import { boundsToBbox } from '../utils/mapBounds.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../utils/nearbyCard.js'
+import { visibleSearchItems, searchDropHint } from '../utils/searchDrop.js'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import {
   fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
@@ -361,6 +365,9 @@ let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 I
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
+// 下拉候选固定展示前 6 条、不做面板内滚动：滚动合成层会让下方高德 canvas
+// 出现一块「地图空白」（详见 utils/searchDrop.js 注释）。
+const dropView = computed(() => visibleSearchItems(search.results))
 const locating = ref(false)
 const myPos = ref(null) // 最近一次定位结果，用于搜索按距离排序
 let geolocation = null // 高德定位实例，首次点击时创建
@@ -1843,8 +1850,21 @@ function closeBox() {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
-  max-height: 260px;
-  overflow-y: auto;
+  /* 关键：不要加回 max-height + overflow-y:auto。
+     滚动合成层会被 Chromium 当成「不透明遮挡物」，导致本面板正下方
+     一整块高德地图 canvas 被跳过绘制（道路 / 地名消失、只剩 DOM 图钉），
+     即窄屏下「一搜索地图就空了一块」。2026-11-09 实测去掉滚动层即恢复。
+     候选条数由 utils/searchDrop.js 固定为前 6 条，面板永远不需要滚动。 */
+  overflow: visible;
+}
+.search-more {
+  padding: 8px 10px 5px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--border);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--t3);
+  cursor: default;
 }
 .search-item {
   display: flex;
