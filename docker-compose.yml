@@ -43,9 +43,11 @@ services:
       # （backend/db/seed/amap_seed.json，与高德响应同构的演示数据），
       # 不发起真实高德请求。用于配额耗尽日确定性演示「反馈→审核→重抓→入库」
       SEED_CRAWL_MODE: ${SEED_CRAWL_MODE:-false}
-      # 匿名演示开关（布尔，默认 true）：仅适合本地 / 离线演示；公网部署须置 false
-      # 并配置高强度 ADMIN_TOKEN，届时管理写接口 fail-closed
-      ALLOW_ANONYMOUS_ADMIN: ${ALLOW_ANONYMOUS_ADMIN:-true}
+      # 匿名演示开关（布尔，默认 false）：仅适合本地 / 离线演示；公网部署须置 false
+      # 并配置高强度 ADMIN_TOKEN，届时管理写接口 fail-closed。
+      # 默认已收紧为 false：deploy.sh 会自动生成 ADMIN_TOKEN 并打印。
+      # 本地纯演示确实需要匿名写时，显式传 ALLOW_ANONYMOUS_ADMIN=true。
+      ALLOW_ANONYMOUS_ADMIN: ${ALLOW_ANONYMOUS_ADMIN:-false}
       # 可选：审核令牌、CORS 白名单、AI 服务（留空即降级为规则引擎）
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}

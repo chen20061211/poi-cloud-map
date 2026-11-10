@@ -15,6 +15,7 @@ from datetime import timezone
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_value
 from app.models.poi import Bank, Community, DataVersion, QueryLog
@@ -113,6 +114,19 @@ def _escape_like(value: str) -> str:
 def _like_contains(column, value: str):
     """构造带 escape 的模糊匹配条件。"""
     return column.ilike(f"%{_escape_like(value)}%", escape="\\")
+
+
+def _visible(q, model):
+    """公共查询默认隐藏离线种子数据（source=seed）。
+
+    种子模式（SEED_CRAWL_MODE=true）用于在配额耗尽时确定性演示
+    「反馈 → 审核 → 重抓 → 入库」，此时种子点位允许出现在地图 / 列表 / 统计里；
+    一旦关掉种子模式，它们必须立刻从公共查询消失，避免演示数据混进真实数据。
+    NULL 视为历史真实数据（早期入库的行没有写 source）。
+    """
+    if settings.SEED_CRAWL_MODE:
+        return q
+    return q.filter(or_(model.source.is_(None), model.source != "seed"))
 
 
 def _write_query_log(db: Session, payload: dict) -> None:
@@ -276,7 +290,7 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
                page: int = 1, page_size: int = 20, sort_by: str = "id",
                order: str = "asc") -> dict:
     """银行列表查询。"""
-    q = db.query(Bank).filter(Bank.is_active.is_(True))
+    q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
     if city:
         q = q.filter(Bank.city.in_(_city_names(city)))
     if district:
@@ -306,7 +320,7 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
                      keyword: str | None = None, page: int = 1, page_size: int = 20,
                      sort_by: str = "id", order: str = "asc") -> dict:
     """小区列表查询，支持价格范围、建成年代筛选。"""
-    q = db.query(Community).filter(Community.is_active.is_(True))
+    q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
     if district:
@@ -369,13 +383,14 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
     cache_key = None
     if is_full:
         from app.services import map_cache
-        cache_key = (_latest_version_id(db), city or "", tuple(sorted(layers)))
+        cache_key = (_latest_version_id(db), city or "", tuple(sorted(layers)),
+                     bool(settings.SEED_CRAWL_MODE))
         cached = map_cache.get_map_cache(cache_key)
         if cached is not None:
             return cached
 
     if "bank" in layers:
-        q = db.query(Bank).filter(Bank.is_active.is_(True))
+        q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
         if city:
             q = q.filter(Bank.city.in_(_city_names(city)))
         if district:
@@ -395,7 +410,7 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
         result["banks"] = [_map_bank(b) for b in rows]
 
     if "community" in layers:
-        q = db.query(Community).filter(Community.is_active.is_(True))
+        q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
         if city:
             q = q.filter(Community.city.in_(_city_names(city)))
         if district:
@@ -482,20 +497,20 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
     cap = BOUNDS_PER_LAYER_LIMIT
     result = {"banks": [], "communities": [], "count": 0, "truncated": False}
     if "bank" in layers:
-        q = db.query(Bank).filter(
+        q = _visible(db.query(Bank).filter(
             Bank.is_active.is_(True),
             Bank.lng >= min_lng, Bank.lng <= max_lng,
             Bank.lat >= min_lat, Bank.lat <= max_lat,
-        ).order_by(Bank.id).limit(cap + 1).all()
+        ), Bank).order_by(Bank.id).limit(cap + 1).all()
         result["banks"] = [_map_bank(b) for b in q[:cap]]
         if len(q) > cap:
             result["truncated"] = True
     if "community" in layers:
-        q = db.query(Community).filter(
+        q = _visible(db.query(Community).filter(
             Community.is_active.is_(True),
             Community.lng >= min_lng, Community.lng <= max_lng,
             Community.lat >= min_lat, Community.lat <= max_lat,
-        ).order_by(Community.id).limit(cap + 1).all()
+        ), Community).order_by(Community.id).limit(cap + 1).all()
         result["communities"] = [_map_community(c) for c in q[:cap]]
         if len(q) > cap:
             result["truncated"] = True
@@ -518,11 +533,12 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
         return {"community": None, "banks": [], "count": 0}
 
     if POSTGIS_READY:
+        seed_cond = "" if settings.SEED_CRAWL_MODE else "(source IS NULL OR source <> 'seed') AND "
         rows = db.execute(text(
             "SELECT id, name, lng, lat, bank_type, address, phone, service_type, "
             "       ST_Distance(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography) AS dist "
             "FROM banks "
-            "WHERE is_active IS TRUE AND "
+            "WHERE is_active IS TRUE AND " + seed_cond +
             "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
             "ORDER BY dist LIMIT :cap"
         ), {"lng": community.lng, "lat": community.lat, "radius": radius_m,
@@ -534,7 +550,7 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
             "distance": round(r.dist),
         } for r in rows]
     else:
-        banks = db.query(Bank).filter(Bank.is_active.is_(True)).all()
+        banks = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank).all()
         near = []
         for b in banks:
             d = _haversine(community.lng, community.lat, b.lng, b.lat)
@@ -566,11 +582,12 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
         return {"bank": None, "communities": [], "count": 0}
 
     if POSTGIS_READY:
+        seed_cond = "" if settings.SEED_CRAWL_MODE else "(source IS NULL OR source <> 'seed') AND "
         rows = db.execute(text(
             "SELECT id, name, lng, lat, avg_price, built_year, address, "
             "       ST_Distance(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography) AS dist "
             "FROM communities "
-            "WHERE is_active IS TRUE AND "
+            "WHERE is_active IS TRUE AND " + seed_cond +
             "      ST_DWithin(location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius) "
             "ORDER BY dist LIMIT :cap"
         ), {"lng": bank.lng, "lat": bank.lat, "radius": radius_m,
@@ -581,7 +598,7 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
             "address": r.address, "distance": round(r.dist),
         } for r in rows]
     else:
-        communities = db.query(Community).filter(Community.is_active.is_(True)).all()
+        communities = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community).all()
         near = []
         for c in communities:
             d = _haversine(bank.lng, bank.lat, c.lng, c.lat)
@@ -604,7 +621,7 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
 
 def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
     """统计：各区县银行网点密度（数量）。"""
-    q = db.query(Bank.district, func.count(Bank.id)).filter(Bank.is_active.is_(True))
+    q = _visible(db.query(Bank.district, func.count(Bank.id)).filter(Bank.is_active.is_(True)), Bank)
     if city:
         q = q.filter(Bank.city.in_(_city_names(city)))
     rows = q.group_by(Bank.district).all()
@@ -613,9 +630,9 @@ def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
 
 def price_distribution(db: Session, city: str | None = None) -> list[dict]:
     """统计：小区价格分布（按区间分组）。"""
-    q = db.query(Community.avg_price).filter(
+    q = _visible(db.query(Community.avg_price).filter(
         Community.is_active.is_(True), Community.avg_price.isnot(None)
-    )
+    ), Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
     prices = [p for (p,) in q.all() if p is not None]

@@ -108,20 +108,31 @@ curl -s -D - -o /dev/null -w "\nsize_download=%{size_download} bytes\n" -H "If-N
 1. URL 不能写裸中文（`city=深圳` 会被 nginx 1.25 拒绝并返回 `400 Invalid HTTP request receive`），须写成百分编码 `%E6%B7%B1%E5%9C%B3`。
 2. `docker-compose.yml` 中只有 db 与 backend 配置了 healthcheck，frontend 是无 healthcheck 的 nginx 静态服务，因此 `docker compose ps` 里 frontend 只显示 `Up`。
 
-## 五、两个已知边界（如实说明，不含糊）
+## 五、一条命令复现整条链（代码侧工具，可独立复核）
+
+22 张截图证明「每一跳都在」，仓库里的 `scripts/verify_all.sh` 把「跳与跳连着」也做成可复现：
+
+- 覆盖：容器健康 → 后端测试 → 前端测试 → `/api/health` → 匿名读 → 匿名提交纠错（pending）→ 无令牌审核 401 / 令牌审核 applied → 新值在列表可见 → **恢复原值** → ETag 304 →（种子模式）抓取频控 429。
+- 运行：`bash scripts/verify_all.sh`；输出写入 `docs/evidence/verify_<时间戳>.log`。
+- 无副作用：只临时改一条网点电话，结束前自动提交并审核一条「恢复」纠错。
+
+**离线种子模式**（`SEED_CRAWL_MODE=true`）：配额耗尽日演示「新增反馈 → 审核 → 区域重抓 → 入库可见」。抓取在 HTTP 边界改读 `backend/db/seed/amap_seed.json`（与高德响应同构的 fixture），归一化 / 去重 / upsert / 任务表 / 版本表全部真跑，任务与版本显式标 `source=seed`。演示后 `docker compose exec backend python scripts/purge_seed.py --yes` 清理（种子模式关闭后公共查询也会自动隐藏种子行）。
+
+## 六、两个已知边界（如实说明，不含糊）
 
 1. **部分抓取任务显示 `failed`（`06.1`）**：6 条计划任务错误统一为 `USER_DAILY_QUERY_OVER_LIMIT (infocode=10044)`，即高德 Web 服务 Key 当日调用配额耗尽，属外部服务限流，不是系统缺陷。已入库的 1787 家银行 / 2115 个小区不受影响，查询、统计、纠错、审核闭环均可正常演示。代码已加退避：命中 10044 后中止本轮剩余关键词、冷却到北京时间次日 00:05，冷却期内新任务直接快速失败并写明「外部配额耗尽」，不再堆积失败任务。
 2. **写接口分级鉴权（`09` 显示 `auth:"token"`）**：读接口（地图 / 列表 / 搜索 / 统计 / 价格溯源）与「提交纠错进 pending 队列」匿名开放，评委可直接体验闭环的「发现问题 → 提交」两跳；**审核回写、触发抓取、房产重估、队列与版本读取需评审令牌**（随提交材料公开的演示令牌，前端「运营」面板令牌框输入即可，令牌仅存 `sessionStorage`、随请求头 `X-Admin-Token` 携带）。脏数据必须过审核才能落库，匿名提交无法直接改主表。
 
-## 六、与其他材料的对应
+## 七、与其他材料的对应
 
 - `docs/POI云图_初赛设计文档.pdf` **第 9 页**嵌入 `01c_zoom_limited.png` 与 `05.2_stats.png` 两张关键图，并附实测数据表；完整 22 张以本目录为准。
 - 每张图「证明什么」与设计文档第 2 / 3 / 4 / 5 / 6 / 7 / 8 页的对应关系见上表最后一列。
 - 截图对应代码为本仓库 `main` 分支 `main` 分支；截图中的数值（1787 / 2115 等）为 2026-11-09 线上实测基线，随定时增量抓取变化。
 
-## 七、维护说明（替换或补拍截图时）
+## 八、维护说明（替换或补拍截图时）
 
 1. 新图按本目录同名覆盖（新增图沿用 `序号_用途.png` 命名，如 `14_xxx.png`），PNG 原图、不压缩。
 2. 若 `01c_zoom_limited.png` 或 `05.2_stats.png` 被替换，须重跑 `python docs/make_submission.py`，让设计文档第 9 页内嵌图同步。
 3. 同步更新本文件第二节「证据链对照」与第三节「逐张索引」中的条目、以及 `初赛提交_2026-11-20/03_初步验证证据/` 下的副本。
 4. 本目录与交付包副本必须一致；不一致时以本目录为准。
+5. **建议补拍（当前版本 health 已扩展，09 为 11-10 时点）**：`09_health.png` 重拍以包含 `schema_ok` 与 `crawl.mode / quota_block_remaining`；如用种子模式补拍「反馈 → 重抓 → 入库可见」，任务行会带 `seed` 徽章，需在索引中注明「离线种子演示数据（fixture）」。框选查询（`bounds` + 前端框选面板）目前无独立截图，可补一张 `14_box_select.png` 并在索引第三节登记。

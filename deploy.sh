@@ -88,6 +88,25 @@ for K in ALLOW_ANONYMOUS_ADMIN ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL
   fi
 done
 
+# ---- 3.1 评审令牌与写接口默认收紧（fail-closed）----
+# 未显式传 ADMIN_TOKEN 且 .env 里也没有时自动生成一个：即使忘记配置，
+# 写接口（审核 / 抓取 / 房产重估）也不会匿名裸奔。
+# 本地纯演示确实需要匿名写时，显式传 ALLOW_ANONYMOUS_ADMIN=true。
+if ! grep -qE '^ADMIN_TOKEN=.+' .env 2>/dev/null; then
+  if command -v openssl >/dev/null 2>&1; then
+    GEN_TOKEN="$(openssl rand -hex 16)"
+  else
+    GEN_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  fi
+  set_kv .env ADMIN_TOKEN "$GEN_TOKEN"
+  echo "🔑 已生成评审令牌 ADMIN_TOKEN=$GEN_TOKEN（写入根目录 .env，不入仓库）"
+  echo "   演示 / 决赛现场在「数据运营」面板的令牌框填入即可审核与抓取"
+fi
+if [ -z "${ALLOW_ANONYMOUS_ADMIN:-}" ]; then
+  set_kv .env ALLOW_ANONYMOUS_ADMIN false
+  echo "🔒 写接口默认 fail-closed：匿名只能读、只能提交纠错进 pending 队列"
+fi
+
 # ---- 4. 校验实际生效的配置（读真正会被使用的文件）----
 ROOT_KEY=$(grep -E '^AMAP_KEY=' .env | head -1 | cut -d'=' -f2- || true)
 FE_KEY=$(grep -E '^VITE_AMAP_KEY=' frontend/.env | head -1 | cut -d'=' -f2- || true)

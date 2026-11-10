@@ -127,7 +127,7 @@ VITE_AMAP_SECURITY_CODE=<安全密钥> \
 ```
 
 脚本会：检查 Docker → 尝试 `git pull` → 生成三处 `.env` → 校验 Key → 构建启动 → 健康检查 → 打印访问地址。
-可选增强用环境变量传入即可（不传不影响运行）：`ALLOW_ANONYMOUS_ADMIN`、`ADMIN_TOKEN`、`LLM_API_KEY`、`LLM_BASE_URL`、`CORS_ORIGINS`、`HTTP_PORT`。默认 `ALLOW_ANONYMOUS_ADMIN=true` 仅适合本地演示；公网部署须置 `false` 并配置高强度 `ADMIN_TOKEN`。
+可选增强用环境变量传入即可（不传不影响运行）：`ALLOW_ANONYMOUS_ADMIN`、`ADMIN_TOKEN`、`LLM_API_KEY`、`LLM_BASE_URL`、`CORS_ORIGINS`、`HTTP_PORT`。默认 `ALLOW_ANONYMOUS_ADMIN=false`（写接口 fail-closed）：`deploy.sh` 未收到 `ADMIN_TOKEN` 时自动生成并打印，评委/演示者填入即可；仅本地纯演示可显式传 `ALLOW_ANONYMOUS_ADMIN=true`。
 
 手动等价步骤：
 
@@ -177,6 +177,25 @@ npm test && npm run build
 
 后端为 pytest 自动化测试，数量以最终回归结果为准（见 `docs/项目文档.md` §4.1）；前端使用 Node 内置测试运行器（`node:test`），无需额外测试框架，`npm run build` 校验生产构建。
 
+### 5.1 一条线端到端验证（评委可复现）
+
+```bash
+bash scripts/verify_all.sh        # 容器 → 单测 → health → 匿名读 → 提交纠错
+                                  # → 无令牌审核 401 / 令牌审核回写 → 新值可见
+                                  # → 恢复原值 → ETag 304 →（种子模式）频控 429
+```
+
+输出写入 `docs/evidence/verify_<时间戳>.log`；脚本结束前会把临时修改的电话恢复原值，不留副作用。
+
+离线演示（配额耗尽日）与清理：
+
+```bash
+SEED_CRAWL_MODE=true docker compose up -d      # 抓取改读 backend/db/seed/amap_seed.json（fixture，任务标 source=seed）
+docker compose exec backend python scripts/purge_seed.py          # 统计种子行
+docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写 data_versions 留痕）
+```
+
+
 ### 6. 环境清理
 
 ```bash
@@ -220,9 +239,9 @@ npm test && npm run build
 |------|------|
 | 纠错越权 | `EDITABLE_FIELDS` 白名单，禁止改写 `id` / `poi_id` / `version_id` / 内部属性；数值字段二次校验范围 |
 | 接口入参 | Pydantic 模型 + `Literal` / `ge` / `le` / `max_length`；排序字段白名单；错误返回标准 4xx |
-| 审核鉴权 | 管理写接口默认允许匿名演示（`ALLOW_ANONYMOUS_ADMIN=true`）；公网部署应设 `ALLOW_ANONYMOUS_ADMIN=false` 并配置高强度 `ADMIN_TOKEN`，此时写接口 fail-closed，未携带或不匹配 `X-Admin-Token` 一律拒绝 |
+| 审核鉴权 | 管理写接口默认 fail-closed（`ALLOW_ANONYMOUS_ADMIN=false`）：未携带或不匹配 `X-Admin-Token` 一律拒绝；`deploy.sh` 自动生成令牌并打印，评委填入「数据运营」面板即可审核 / 抓取。仅本地纯演示可显式打开匿名写 |
 | 令牌使用 | 前端「数据运营」可输入仅本次会话生效的令牌，随请求头 `X-Admin-Token` 携带；令牌不写入长期存储 |
-| 匿名演示边界 | 默认匿名写只适合本地 / 离线演示；公网须关闭匿名、配置 `ADMIN_TOKEN` 并收敛 `CORS_ORIGINS` |
+| 匿名演示边界 | 默认匿名只读 + 只能提交纠错进 `pending`；审核 / 抓取 / 重估必须令牌，避免匿名改主表 |
 | 有界抓取队列 | 写接口采用有界抓取队列，已有任务在跑时返回 `409`，避免并发叠加触发高德限流 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
 | 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（50 个板块的公开价格带，按 2026-10 最新公开锚点整体校准（系数 0.8952）/ 相对结构期 2024 / 来源分层登记 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点，无公开基准的城市不估价 |

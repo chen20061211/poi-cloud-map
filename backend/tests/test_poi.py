@@ -2071,3 +2071,98 @@ class TestHealthExtensions:
         from app.models.poi import SystemState
         assert SystemState.__tablename__ == "system_state"
         assert hasattr(SystemState, "key") and hasattr(SystemState, "value")
+
+
+# ============ 11-10 第三轮：离线种子数据隔离与清理 ============
+class TestSeedIsolation:
+    """种子模式关掉后，source=seed 的行必须从公共查询消失，且可被安全清理。
+
+    这条防线防止「演示数据永久混进真实数据」：种子模式打开时允许种子点位出现在
+    地图 / 列表 / 统计（演示需要），关闭后立即隐藏；purge 脚本负责真正删除。
+    """
+
+    @staticmethod
+    def _db_with_seed_and_real():
+        from app.models.poi import Bank
+        db = _sqlite_session()
+        db.add(Bank(poi_id="B0REAL0001", name="招商银行真实支行", city="深圳市",
+                    district="福田区", lng=114.05, lat=22.54, source="amap",
+                    is_active=True))
+        db.add(Bank(poi_id="B0SEED0001", name="POI云图演示支行(种子数据)", city="深圳市",
+                    district="福田区", lng=114.06, lat=22.55, source="seed",
+                    is_active=True))
+        db.commit()
+        return db
+
+    def test_list_hides_seed_when_mode_off(self, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", False)
+        db = self._db_with_seed_and_real()
+
+        res = poi_svc.list_banks(db)
+        assert res["total"] == 1
+        assert [i["source"] for i in res["items"]] == ["amap"]
+
+        # 打开种子模式（演示态）后，种子点位允许出现在列表里
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        res2 = poi_svc.list_banks(db)
+        assert res2["total"] == 2
+
+    def test_map_points_hides_seed_when_mode_off(self, monkeypatch):
+        from app.core.config import settings
+        from app.services import map_cache
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", False)
+        db = self._db_with_seed_and_real()
+
+        map_cache.invalidate_map_cache()
+        off = poi_svc.map_points(db, city="深圳市", layers=["bank"])
+        assert len(off["banks"]) == 1
+        assert off["banks"][0]["name"] == "招商银行真实支行"
+
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        map_cache.invalidate_map_cache()
+        on = poi_svc.map_points(db, city="深圳市", layers=["bank"])
+        assert len(on["banks"]) == 2
+
+    def test_search_hides_seed_when_mode_off(self, monkeypatch):
+        from app.core.config import settings
+        from app.services import search_service
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", False)
+        db = self._db_with_seed_and_real()
+
+        off = search_service.search_pois(db, "支行")
+        assert [i["name"] for i in off["items"]] == ["招商银行真实支行"]
+
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", True)
+        on = search_service.search_pois(db, "支行")
+        assert len(on["items"]) == 2
+
+    def test_stats_exclude_seed_when_mode_off(self, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "SEED_CRAWL_MODE", False)
+        db = self._db_with_seed_and_real()
+
+        rows = poi_svc.bank_density_stats(db)
+        assert sum(r["count"] for r in rows) == 1
+
+    def test_purge_removes_only_seed_rows(self):
+        from app.models.poi import Bank, DataVersion
+        from app.services import seed_service
+
+        db = self._db_with_seed_and_real()
+        assert seed_service.count_seed_rows(db)["banks"] == 1
+
+        result = seed_service.purge_seed_rows(db)
+        assert result["banks"] == 1
+        assert db.query(Bank).filter(Bank.source == "seed").count() == 0
+        # 真实数据必须原样保留
+        assert db.query(Bank).filter(Bank.poi_id == "B0REAL0001").count() == 1
+        # 清理动作要留痕，便于追溯
+        assert db.query(DataVersion).filter(DataVersion.source == "seed_purge").count() == 1
+
+    def test_purge_is_idempotent(self):
+        from app.services import seed_service
+        db = self._db_with_seed_and_real()
+        seed_service.purge_seed_rows(db)
+        again = seed_service.purge_seed_rows(db)
+        assert again == {"banks": 0, "communities": 0, "corrections": 0}
