@@ -185,13 +185,18 @@ except Exception as e:  # noqa: BLE001
 
 
 async def _scheduled_crawl_loop():
-    """定时自动抓取：按查询热点动态调整抓取优先级（查询驱动的运营闭环）。
+    """定时自动抓取：**stale 区县优先，其次查询热点**（查询驱动的运营闭环）。
 
-    策略：每 6 小时跑一次增量抓取；若某区域查询热度高，则优先抓取该区域。
+    策略：每 6 小时跑一次增量抓取。先用 quality_service 按「距上次成功
+    抓取天数（权重 0.7）+ 近 7 天查询热度（权重 0.3）」给区县排序，
+    定向重抓前 3 名；每个区县的判定理由会写进日志，可证明查询行为
+    真的改变了下一轮抓取区域。全部区县都新鲜且无人查询时回退全城增量；
+    新鲜度服务异常时降级为纯查询热点排序，闭环不因统计失败而中断。
     启动留 10 分钟宽限期，避免部署后与手动抓取抢全局串行锁。
     """
     from app.services import crawler
     from app.services import feedback_service
+    from app.services import quality_service
     from app.core.database import SessionLocal
 
     await asyncio.sleep(10 * 60)
@@ -199,19 +204,29 @@ async def _scheduled_crawl_loop():
         try:
             db = SessionLocal()
             try:
-                hot = feedback_service.hot_query_regions(db, limit=3)
+                try:
+                    priority = quality_service.crawl_priority_regions(
+                        db, limit=3, city=settings.AMAP_CITY)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("新鲜度优先级计算失败，回退查询热点排序: %s", e)
+                    priority = [
+                        {"district": r["district"], "priority": 0.0,
+                         "reason": "查询热点（新鲜度服务不可用，降级）"}
+                        for r in feedback_service.hot_query_regions(db, limit=3)
+                    ]
             finally:
                 db.close()
 
-            if hot:
-                for region in hot:
-                    logger.info("定时抓取（热门区域 %s）", region["district"])
+            if priority:
+                for region in priority:
+                    logger.info("定时抓取（%s；priority=%s；%s）",
+                                region["district"], region["priority"], region["reason"])
                     crawler.run_crawl("bank", city=settings.AMAP_CITY,
                                       district=region["district"], trigger_type="scheduled")
                     crawler.run_crawl("community", city=settings.AMAP_CITY,
                                       district=region["district"], trigger_type="scheduled")
             else:
-                logger.info("定时抓取（常规增量）")
+                logger.info("定时抓取（各区县均新鲜且无查询热点，走常规全城增量）")
                 crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
                 crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
         except crawler.CrawlBusy as e:  # noqa: BLE001

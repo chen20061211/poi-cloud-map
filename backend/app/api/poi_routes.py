@@ -1,11 +1,16 @@
-"""赛题四：银行 / 小区 POI 采集与查询 REST 接口（18 个接口操作）。
+"""赛题四：银行 / 小区 POI 采集与查询 REST 接口。
+
+决赛分支在初赛接口基础上新增两个公开只读的数据质量接口
+（``/stats/freshness``、``/stats/closed-loop``）；初赛 PDF / DOCX 与
+证据截图是提交时快照，接口总数口径不回填到初赛材料，统一在决赛文档重排时
+以 Swagger 实测值为准。
 
 接口契约约定（对应评分项「接口定义规范」）：
 - 入参统一用 Query 或 Pydantic 模型显式声明，并做类型 / 边界 / 白名单校验；
 - 错误返回标准 HTTP 状态码（400 / 401 / 404 / 409），不返回 200 + {"error": ...}；
 - 每个接口带 summary 与 docstring，Swagger（/api/docs）即核心接口定义文档；
 - 写操作支持三态鉴权：配置 ADMIN_TOKEN 后校验令牌；未配置且
-  ALLOW_ANONYMOUS_ADMIN=false 时 fail-closed；默认 true 保留纯净演示。
+  ALLOW_ANONYMOUS_ADMIN=false（现行默认）时 fail-closed，仅本地演示可显式打开。
 """
 import hashlib
 import hmac
@@ -24,7 +29,7 @@ from app.core.database import get_db
 from app.core.redaction import redact_text
 from app.data import price_baseline
 from app.services import (crawler, estate_service, feedback_service,
-                          poi_service, search_service)
+                          poi_service, quality_service, search_service)
 
 router = APIRouter(prefix="/poi", tags=["poi"])
 
@@ -464,6 +469,29 @@ def data_versions(
 @router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
 def hot_regions(db: Session = Depends(get_db)):
     return {"items": feedback_service.hot_query_regions(db)}
+
+
+@router.get("/stats/freshness", summary="数据质量与新鲜度（按区县四维指标 + 14 天趋势）")
+def data_freshness(city: str | None = Query(None, max_length=64),
+                   db: Session = Depends(get_db)):
+    """公开只读的数据质量度量：新鲜度 / 覆盖率 / 字段完整率 / 估算占比。
+
+    只返回聚合值，不含用户提交的纠错文本或任何个人信息。所有指标由
+    ``quality_service`` 从 ``banks`` / ``communities`` / ``crawl_tasks`` /
+    ``query_logs`` / ``data_versions`` 实时算出，口径随响应一起返回，
+    便于评委直接核对；离线种子（source=seed）不计入新鲜度。
+    """
+    return quality_service.freshness_snapshot(db, city)
+
+
+@router.get("/stats/closed-loop", summary="业务闭环量化指标（采纳率 / 审核时长 / 真实值占比）")
+def closed_loop_stats(db: Session = Depends(get_db)):
+    """把「有留痕」变成「有数字」：纠错采纳率、平均审核时长、真实值占比。
+
+    同时给出由定时调度器带 district 触发的抓取次数，用来证明查询热点
+    确实改变了下一轮抓取区域，而不只是画了一张热点图。
+    """
+    return quality_service.closed_loop_metrics(db)
 
 
 # ============ 用户反馈 / 纠错（业务闭环）============

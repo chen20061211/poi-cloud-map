@@ -1,0 +1,3 @@
+﻿participant_id,submitted_at,target_type,poi_name,field,old_value,new_value,is_real_observation,status,reviewed_at,note
+EXAMPLE01,2026-11-21 10:00,bank,示例银行(本行不计入统计),phone,0755-00000000,0755-11111111,否,pending,,示例行：以 EXAMPLE 开头会被统计脚本自动忽略
+EXAMPLE02,2026-11-21 10:05,community,示例小区(本行不计入统计),built_year,2000,2008,是,approved,2026-11-21 10:20,示例行：审核通过并填了审核时间，用于计算处理时长

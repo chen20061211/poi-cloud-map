@@ -122,7 +122,94 @@
           </template>
           <p v-else class="empty">还没有查询记录，热点区域会随着使用逐步产生</p>
         </div>
-        <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域将优先更新数据（查询驱动的运营闭环）</p>
+        <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域与过期时长共同决定下一轮抓取顺序（stale 优先，其次热点）</p>
+      </div>
+
+      <!-- 数据质量与新鲜度：四维指标 + 14 天真实事件趋势 + 区县明细 -->
+      <div class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
+        <h4>数据质量与新鲜度</h4>
+        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算数据质量指标…</div>
+        <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
+          <span>{{ qualityError }}</span>
+          <button class="btn btn-ghost" @click="loadQuality">重试</button>
+        </div>
+        <template v-else-if="summary">
+          <div class="metric-row">
+            <div class="metric" title="近 7 天内被成功抓取覆盖过的 POI 记录占比">
+              <span>新鲜度分</span><b>{{ pctRatio(summary.freshness_score) }}</b>
+            </div>
+            <div class="metric" title="关键字段已填充数 / 记录数×字段数，不代表准确率">
+              <span>完整率</span><b>{{ pctRatio(summary.completeness) }}</b>
+            </div>
+            <div class="metric" title="有 POI 记录的期望区县数 / 期望区县数">
+              <span>覆盖率</span><b>{{ pctRatio(summary.coverage_ratio) }}</b>
+            </div>
+            <div class="metric" title="有均价的小区中来源非 user_verified 的占比">
+              <span>估算占比</span><b>{{ pctRatio(summary.estimated_price_ratio) }}</b>
+            </div>
+          </div>
+          <div class="trend-box">
+            <div class="trend-head">
+              <span>近 14 天更新趋势</span>
+              <span class="trend-legend"><i class="dot crawl"></i>成功抓取<i class="dot fix"></i>纠错采纳</span>
+            </div>
+            <svg viewBox="0 0 300 70" class="trend-chart" role="img" aria-label="近 14 天成功抓取与纠错采纳次数折线图">
+              <line x1="4" y1="66" x2="296" y2="66" class="trend-axis" />
+              <path :d="trendPath.crawls" class="trend-line crawl" />
+              <path :d="trendPath.fixes" class="trend-line fix" />
+              <circle v-for="(p, i) in trendDots" :key="i" :cx="p.x" :cy="p.y" r="2.4" class="trend-dot" />
+            </svg>
+            <div class="trend-axis-label"><span class="mono">{{ trendStart }}</span><span class="mono">{{ trendEnd }}</span></div>
+          </div>
+          <div class="quality-table-wrap">
+            <table class="quality-table">
+              <thead><tr><th>区县</th><th>记录</th><th>完整率</th><th>最后成功抓取</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr v-for="d in qualityDistricts" :key="d.district">
+                  <td>{{ d.district }}</td>
+                  <td class="mono">{{ d.record_count }}</td>
+                  <td class="mono">{{ pctRatio(d.completeness) }}</td>
+                  <td class="mono">{{ fmtTime(d.last_success_at) }}</td>
+                  <td><span class="fresh-tag" :class="d.stale ? 'stale' : 'ok'">{{ freshLabel(d) }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="!qualityDistricts.length" class="empty">暂无 POI 数据，触发抓取后即可查看</p>
+          </div>
+          <p class="hint">新鲜度分按区县记录数加权，只统计真实数据源；趋势按 data_versions 真实事件逐日分桶，不做插值。下一轮优先：{{ priorityText }}</p>
+        </template>
+        <p v-else class="empty">数据质量指标暂不可用（需新版后端）</p>
+      </div>
+
+      <!-- 业务闭环三数：有留痕 → 有指标 -->
+      <div class="stat-card quality-card" role="region" aria-label="业务闭环量化指标">
+        <h4>业务闭环量化指标</h4>
+        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算闭环指标…</div>
+        <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
+          <span>{{ qualityError }}</span>
+          <button class="btn btn-ghost" @click="loadQuality">重试</button>
+        </div>
+        <template v-else-if="loop">
+          <div class="metric-row loop-row">
+            <div class="metric" title="审核通过数 / 全部提交数（含 pending）">
+              <span>纠错采纳率</span><b>{{ pctRatio(loop.corrections.adoption_rate) }}</b>
+            </div>
+            <div class="metric" title="reviewed_at − created_at，仅统计时间完整的已审核记录">
+              <span>平均审核时长</span><b>{{ loop.corrections.avg_review_minutes == null ? '—' : loop.corrections.avg_review_minutes + ' 分' }}</b>
+            </div>
+            <div class="metric" title="user_verified 小区 / 有均价的小区">
+              <span>真实值占比</span><b>{{ pctRatio(loop.data.verified_price_ratio) }}</b>
+            </div>
+          </div>
+          <div class="loop-detail">
+            <div><span>纠错提交 / 审核完成</span><b class="mono">{{ loop.corrections.total }} / {{ loop.corrections.approved + loop.corrections.rejected }}</b></div>
+            <div><span>查询日志 / 热点区县</span><b class="mono">{{ loop.feedback_loop.query_log_count }} / {{ loop.feedback_loop.hot_district_count }}</b></div>
+            <div><span>查询驱动的定向抓取</span><b class="mono">{{ loop.feedback_loop.scheduled_district_crawl_count }} 次</b></div>
+            <div><span>数据版本留痕</span><b class="mono">{{ loop.provenance.data_version_count }} 条</b></div>
+          </div>
+          <p class="hint">采纳率 = 通过 / 全部提交；真实值占比指用户核实均价的小区比例，<strong>字段准确率另由真实用户抽样证明</strong>，本页不冒充。定向抓取次数证明查询热点确实改变了下一轮采集区域。</p>
+        </template>
+        <p v-else class="empty">闭环指标暂不可用（需新版后端）</p>
       </div>
     </div>
   </div>
@@ -130,7 +217,15 @@
 
 <script setup>
 import { computed, ref, onMounted } from 'vue'
-import { fetchBankDensity, fetchPriceDistribution, fetchHotRegions } from '../api/poi.js'
+import {
+  fetchBankDensity, fetchPriceDistribution, fetchHotRegions,
+  fetchFreshness, fetchClosedLoop,
+} from '../api/poi.js'
+import {
+  pctRatio, fmtTime, freshLabel, topDistricts,
+  trendPaths, trendDots as computeTrendDots,
+  priorityText as priorityLabel,
+} from '../utils/qualityFormat.js'
 
 const bankDensity = ref([])
 const priceDist = ref([])
@@ -138,7 +233,17 @@ const hotRegions = ref([])
 const loading = ref(false)
 const error = ref('')
 
-onMounted(loadAll)
+// 新指标单独请求、单独三态：旧版后端没有这两个接口时，上面三张图照常可用，
+// 不会让整个统计页一起报错（与后端「统计服务不可用时降级」同一思路）。
+const freshness = ref(null)
+const loop = ref(null)
+const qualityLoading = ref(false)
+const qualityError = ref('')
+
+onMounted(() => {
+  loadAll()
+  loadQuality()
+})
 
 async function loadAll() {
   loading.value = true
@@ -161,6 +266,33 @@ async function loadAll() {
     loading.value = false
   }
 }
+
+async function loadQuality() {
+  qualityLoading.value = true
+  qualityError.value = ''
+  try {
+    const [f, c] = await Promise.all([fetchFreshness('深圳'), fetchClosedLoop()])
+    freshness.value = f
+    loop.value = c
+  } catch (e) {
+    qualityError.value = '数据质量指标加载失败：' + (e?.message || '网络异常，请稍后重试')
+    freshness.value = null
+    loop.value = null
+  } finally {
+    qualityLoading.value = false
+  }
+}
+
+// ============ 数据质量 / 闭环指标（新增） ============
+// 格式化与折线坐标放在无 Vue 依赖的 qualityFormat.js，便于 node:test 直接回归。
+const summary = computed(() => freshness.value?.summary || null)
+const trend = computed(() => freshness.value?.trend || [])
+const qualityDistricts = computed(() => topDistricts(freshness.value))
+const priorityText = computed(() => priorityLabel(summary.value))
+const trendStart = computed(() => (trend.value[0]?.date || '').slice(5))
+const trendEnd = computed(() => (trend.value[trend.value.length - 1]?.date || '').slice(5))
+const trendPath = computed(() => trendPaths(trend.value))
+const trendDots = computed(() => computeTrendDots(trend.value))
 
 function barWidth(count, arr) {
   const max = Math.max(...arr.map((d) => d.count), 1)
@@ -429,6 +561,67 @@ const donutSegs = computed(() => {
 .sk-bar.val { width: 36px; height: 12px; flex-shrink: 0; }
 @keyframes sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
+/* ============ 数据质量 / 闭环指标卡片 ============ */
+.quality-note {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 12.5px; color: var(--t3); padding: 12px 2px;
+}
+.quality-error { color: var(--danger); }
+.metric-row {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px; margin-bottom: 16px;
+}
+.loop-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.metric {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 6px; text-align: center; min-width: 0;
+}
+.metric span { display: block; font-size: 11px; color: var(--t3); margin-bottom: 4px; white-space: nowrap; }
+.metric b {
+  display: block; font-family: var(--mono); font-variant-numeric: tabular-nums;
+  font-size: 17px; color: var(--t1); white-space: nowrap;
+}
+.trend-box { margin-bottom: 14px; }
+.trend-head, .trend-axis-label {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11.5px; color: var(--t3);
+}
+.trend-legend { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.trend-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.trend-legend .dot.crawl { background: var(--brand); }
+.trend-legend .dot.fix { background: var(--series-hot); margin-left: 8px; }
+.trend-chart { width: 100%; height: 70px; display: block; }
+.trend-axis { stroke: var(--border); stroke-width: 1; }
+.trend-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend-line.crawl { stroke: var(--brand); }
+.trend-line.fix { stroke: var(--series-hot); }
+.trend-dot { fill: var(--brand); }
+.trend-axis-label { font-size: 10.5px; }
+.quality-table-wrap { overflow-x: auto; }
+.quality-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.quality-table th {
+  text-align: left; font-weight: 500; color: var(--t3);
+  padding: 6px; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.quality-table td {
+  padding: 7px 6px; border-bottom: 1px solid var(--border);
+  color: var(--t2); white-space: nowrap;
+}
+.quality-table tbody tr:last-child td { border-bottom: none; }
+.quality-table tbody tr:hover { background: var(--surface-muted); }
+.fresh-tag { font-size: 11px; padding: 2px 7px; border-radius: 9px; white-space: nowrap; }
+.fresh-tag.ok { color: var(--success); background: rgba(22, 163, 74, 0.1); }
+.fresh-tag.stale { color: var(--series-hot); background: rgba(245, 158, 11, 0.14); }
+.loop-detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.loop-detail > div {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface-muted); font-size: 12px; color: var(--t3);
+}
+.loop-detail b { color: var(--t1); white-space: nowrap; }
+
 @media (max-width: 768px) {
   /* 窄屏改单列，避免 minmax(320px) 造成横向溢出 */
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
@@ -438,5 +631,8 @@ const donutSegs = computed(() => {
   .hot-chart .axis { margin-left: 88px; }
   .rank-badge + .bar-label { width: 48px; }
   .stat-card { padding: 14px; }
+  .metric-row, .loop-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric b { font-size: 16px; }
+  .loop-detail { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

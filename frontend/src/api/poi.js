@@ -169,6 +169,17 @@ export function fetchHotRegions() {
   return http.get('/poi/stats/hot-regions').then((r) => r.data)
 }
 
+// 数据质量四维指标 + 14 天更新趋势。公开只读、不含个人信息；
+// 与下面三个统计接口分开请求，旧版后端没有这两个路径时不影响原有图表。
+export function fetchFreshness(city) {
+  return http.get('/poi/stats/freshness', { params: { city } }).then((r) => r.data)
+}
+
+// 闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据
+export function fetchClosedLoop() {
+  return http.get('/poi/stats/closed-loop').then((r) => r.data)
+}
+
 // 数据版本留痕：抓取 / 用户纠错对主表的变更记录
 export function fetchDataVersions(limit = 20) {
   return http.get('/poi/data-versions', { params: { limit } }).then((r) => r.data)
