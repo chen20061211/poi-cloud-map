@@ -35,7 +35,9 @@ class Settings(BaseSettings):
     SEED_CRAWL_MODE: bool = False
 
     # ---- 安全配置 ----
-    SECRET_KEY: str = "change-me-in-production"
+    # 当前系统不使用 JWT / 签名会话，该值不参与任何加解密，仅为兼容保留；
+    # 部署时由 deploy.sh 生成随机值写入 .env，避免弱默认密钥出现在生产配置里。
+    SECRET_KEY: str = ""
     # 审核接口鉴权：为空表示不启用（便于演示与纯净部署）；
     # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
     ADMIN_TOKEN: str = ""
@@ -48,10 +50,16 @@ class Settings(BaseSettings):
 
     # ---- 可选 AI 服务（辅助纠错审核）----
     # 不配置 LLM_API_KEY 时自动降级为本地规则引擎，系统功能不受影响。
+    # 以下为 DeepSeek 官方现行值（2026-11 核实）：OpenAI 兼容 base_url 不带 /v1，
+    # deepseek-chat 已退役，可用 deepseek-flash / deepseek-v4-pro。
     LLM_API_KEY: str = ""
-    LLM_BASE_URL: str = "https://api.deepseek.com/v1"
-    LLM_MODEL: str = "deepseek-chat"
-    LLM_TIMEOUT: float = 6.0
+    LLM_BASE_URL: str = "https://api.deepseek.com"
+    LLM_MODEL: str = "deepseek-flash"
+    LLM_TIMEOUT: float = 15.0
+    LLM_MAX_TOKENS: int = 400
+    # V4 系列默认开启 thinking（思考链单独走 reasoning_content），若不关闭，
+    # 小 token 预算下 content 为空会触发降级；换用其他兼容服务时可设为 False。
+    LLM_DISABLE_THINKING: bool = True
 
 
 settings = Settings()

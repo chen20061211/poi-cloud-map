@@ -379,6 +379,93 @@ def test_ai_assess_uses_llm_when_available(monkeypatch):
     assert "[大模型]" in ai_service.format_suggestion(r)
 
 
+
+# ============ 大模型 payload 兼容性（DeepSeek-V4 thinking 回归）============
+class _FakeLLMResponse:
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return {"choices": [{"message": {"content": "建议通过：号码格式合法。"}}]}
+
+
+class _FakeLLMClient:
+    captured: dict = {}
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def post(self, url, headers=None, json=None):
+        _FakeLLMClient.captured = {"url": url, "headers": headers, "json": json}
+        return _FakeLLMResponse()
+
+
+def test_llm_payload_disables_thinking_and_uses_current_api(monkeypatch):
+    """V4 默认 thinking 会吃光 token 使 content 为空；payload 必须显式关闭。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "fake-key")
+    monkeypatch.setattr(settings, "LLM_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setattr(settings, "LLM_MODEL", "deepseek-flash")
+    monkeypatch.setattr(settings, "LLM_MAX_TOKENS", 400)
+    monkeypatch.setattr(settings, "LLM_DISABLE_THINKING", True)
+    monkeypatch.setattr(ai_service.httpx, "Client", _FakeLLMClient)
+
+    result = ai_service._llm_assess("bank", "phone", "0755-1111", "0755-2222", "")
+
+    assert result["source"] == "llm"
+    sent = _FakeLLMClient.captured
+    assert sent["url"] == "https://api.deepseek.com/chat/completions"
+    assert "/v1/" not in sent["url"]
+    assert sent["json"]["thinking"] == {"type": "disabled"}
+    assert sent["json"]["max_tokens"] == 400
+    assert sent["json"]["model"] == "deepseek-flash"
+    assert sent["headers"]["Authorization"] == "Bearer fake-key"
+
+
+def test_llm_payload_omits_thinking_when_disabled_by_config(monkeypatch):
+    """换用不支持 thinking 字段的兼容服务时，可由配置去掉该字段。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "fake-key")
+    monkeypatch.setattr(settings, "LLM_DISABLE_THINKING", False)
+    monkeypatch.setattr(ai_service.httpx, "Client", _FakeLLMClient)
+
+    ai_service._llm_assess("bank", "phone", "a", "b", "")
+    assert "thinking" not in _FakeLLMClient.captured["json"]
+
+
+def test_llm_empty_content_returns_none_for_degrade(monkeypatch):
+    """模型返回空 content 时返回 None，由 assess_correction 降级为规则引擎。"""
+    from app.core.config import settings
+    from app.services import ai_service
+
+    class _Empty(_FakeLLMClient):
+        def post(self, url, headers=None, json=None):
+            _FakeLLMClient.captured = {"url": url, "headers": headers, "json": json}
+
+            class R:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": ""}}]}
+
+            return R()
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_service.httpx, "Client", _Empty)
+    assert ai_service._llm_assess("bank", "phone", "a", "b", "") is None
+
+
 # ============ 排序白名单 / 新列 ============
 def test_sort_column_whitelist_falls_back_to_pk():
     """非法排序字段应回退主键，不能把 getattr 拿到的非列属性送进 ORDER BY。"""

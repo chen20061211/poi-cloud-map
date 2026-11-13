@@ -139,9 +139,14 @@ def _llm_assess(target_type: str, field: str, old_value: str,
             )},
         ],
         "temperature": 0.1,
-        "max_tokens": 120,
+        "max_tokens": settings.LLM_MAX_TOKENS,
         "stream": False,
     }
+    # DeepSeek-V4 系列默认开启 thinking，思考链先占用 token 预算，会让正式回答
+    # 的 content 变成空字符串，进而被误判为「调用失败」并降级。显式关闭；
+    # 换用不支持该字段的 OpenAI 兼容服务时设 LLM_DISABLE_THINKING=false 即可。
+    if settings.LLM_DISABLE_THINKING:
+        payload["thinking"] = {"type": "disabled"}
     with httpx.Client(timeout=settings.LLM_TIMEOUT) as client:
         resp = client.post(
             f"{base}/chat/completions",

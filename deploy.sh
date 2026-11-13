@@ -79,7 +79,8 @@ if [ -n "${AMAP_CITY:-}" ]; then
 fi
 
 # 可选增强：匿名开关 / 审核令牌 / CORS / AI 服务 / 端口，仅在显式传入时写入根目录 .env
-for K in ALLOW_ANONYMOUS_ADMIN ADMIN_TOKEN CORS_ORIGINS LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT \
+for K in ALLOW_ANONYMOUS_ADMIN ADMIN_TOKEN SECRET_KEY CORS_ORIGINS \
+         LLM_API_KEY LLM_BASE_URL LLM_MODEL LLM_TIMEOUT LLM_MAX_TOKENS LLM_DISABLE_THINKING \
          POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB HTTP_PORT; do
   eval "V=\${$K:-}"
   if [ -n "$V" ]; then
@@ -101,6 +102,13 @@ if ! grep -qE '^ADMIN_TOKEN=.+' .env 2>/dev/null; then
   set_kv .env ADMIN_TOKEN "$GEN_TOKEN"
   echo "🔑 已生成评审令牌 ADMIN_TOKEN=$GEN_TOKEN（写入根目录 .env，不入仓库）"
   echo "   演示 / 决赛现场在「数据运营」面板的令牌框填入即可审核与抓取"
+fi
+# 会话密钥：当前代码未用于加解密，但避免弱默认值 change-me 出现在生产配置里。
+# 与 ADMIN_TOKEN 同样只在缺失时生成，已有值不覆盖，保证重启后稳定。
+if ! grep -qE '^SECRET_KEY=.+' .env 2>/dev/null; then
+  GEN_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || openssl rand -hex 24)"
+  set_kv .env SECRET_KEY "$GEN_SECRET"
+  echo "🔐 已生成 SECRET_KEY（写入根目录 .env，不入仓库）"
 fi
 if [ -z "${ALLOW_ANONYMOUS_ADMIN:-}" ]; then
   set_kv .env ALLOW_ANONYMOUS_ADMIN false
