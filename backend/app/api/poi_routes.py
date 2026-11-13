@@ -65,8 +65,10 @@ def require_admin(
       常量时间比较（防时序侧信道），否则 401；
     - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=False：fail-closed，
       返回 503 并明确说明「服务端未配置令牌」，禁止匿名写操作；
-    - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=True（默认）：放行，
-      保留离线演示 / 纯净服务器零依赖启动。
+    - 未配置 ADMIN_TOKEN 且 ALLOW_ANONYMOUS_ADMIN=True：放行，
+      仅用于不经过 Compose 的本地裸跑 / 离线演示。
+      部署态由 .env.example、docker-compose.yml 与 deploy.sh 统一置 False，
+      因此「默认 fail-closed」指部署态，与本分支不矛盾。
     """
     if settings.ADMIN_TOKEN:
         supplied = x_admin_token or (authorization or "").removeprefix("Bearer ").strip() or None

@@ -42,8 +42,10 @@ class Settings(BaseSettings):
     # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
     ADMIN_TOKEN: str = ""
     # 未配置 ADMIN_TOKEN 时是否放行匿名审核：
-    # True（默认）= 离线演示模式，保留纯净服务器零依赖启动；
-    # False = fail-closed，未配置令牌就拒绝写操作，避免线上裸奔。
+    # Python 裸跑（不经过 Compose / .env）默认 True，仅为本地直跑演示保留零依赖启动；
+    # 实际部署一律为 False：.env.example、docker-compose.yml 的 :-false 兜底、
+    # deploy.sh 的自动生成都把默认收紧为 fail-closed，未配置令牌就拒绝写操作。
+    # 换句话说「默认 fail-closed」指部署态；改这里不会改变已部署环境的行为。
     ALLOW_ANONYMOUS_ADMIN: bool = True
     # 允许的前端来源，逗号分隔；"*" 表示不限制（此时自动关闭 credentials）
     CORS_ORIGINS: str = "*"
