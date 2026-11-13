@@ -31,6 +31,28 @@ CN_FONT = "微软雅黑"
 
 
 # ---------------------------------------------------------------- 解析
+# 正式提交件（PDF/DOCX）中的相对路径按交付包目录标注；仓库 md 源稿仍用 docs/。
+SUBMISSION_PATH_MAP = {
+    "docs/evidence/README.md": "03_初步验证证据/00_证据索引.md",
+    "docs/evidence/": "03_初步验证证据/",
+    "docs/可行性分析.md": "02_可行性分析/",
+    "docs/项目文档.md": "仓库 docs/项目文档.md",
+}
+
+
+def submission_paths(text: str) -> str:
+    out = []
+    for line in text.splitlines(keepends=True):
+        # 图片行里的 docs/evidence/xxx.png 是真实文件路径，必须原样保留
+        if line.lstrip().startswith("!["):
+            out.append(line)
+            continue
+        for src, dst in SUBMISSION_PATH_MAP.items():
+            line = line.replace(src, dst)
+        out.append(line)
+    return "".join(out)
+
+
 def parse_md(text: str) -> list[dict]:
     """把精简版 Markdown 解析成与渲染无关的块序列。"""
     lines = text.splitlines()
@@ -562,7 +584,7 @@ def main() -> int:
     if not MD.exists():
         print(f"源文件不存在：{MD}", file=sys.stderr)
         return 1
-    blocks = parse_md(MD.read_text(encoding="utf-8"))
+    blocks = parse_md(submission_paths(MD.read_text(encoding="utf-8")))
     kinds = {}
     for b in blocks:
         kinds[b["type"]] = kinds.get(b["type"], 0) + 1

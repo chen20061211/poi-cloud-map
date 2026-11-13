@@ -42,7 +42,7 @@ def main() -> int:
     mk.DOC_TITLE = "POI 云图 · 可行性分析"
     mk.DOC_FOOTER = "POI 云图 · 可行性分析（2026-11-09）"
 
-    blocks = mk.parse_md(SRC.read_text(encoding="utf-8"))
+    blocks = mk.parse_md(mk.submission_paths(SRC.read_text(encoding="utf-8")))
     kinds: dict[str, int] = {}
     for b in blocks:
         kinds[b["type"]] = kinds.get(b["type"], 0) + 1

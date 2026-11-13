@@ -1,7 +1,8 @@
 """初赛「初步验证证据」自动截图脚本（2026-11-09 新 UI 版）。
 
-用 Playwright 打开线上 / 本地演示环境，按 `docs/evidence/README.md` 第六节「重拍清单」
-生成与现有 22 张证据**同名**的 PNG，覆盖后重跑 `make_submission.py` 即可让 PDF 内嵌图同步。
+用 Playwright 打开线上 / 本地演示环境，按 `docs/evidence/README.md` 第三节「逐张索引」
+生成首轮 22 张页面截图（**同名覆盖**）；第 23 张 `17_verify_log.png` 是服务器终端原屏，
+需用 `scripts/verify_all.sh` 手动拍。覆盖后重跑 `make_submission.py` 让 PDF 内嵌图同步。
 
 前置：
     pip install playwright
@@ -14,7 +15,7 @@
     EVIDENCE_EXTRA=1 python scripts/capture_evidence.py                 # 额外拍 03b 反向链路
 
 只做 GET / 页面点击，不触发抓取、审核、纠错、重估等写操作。
-手动截图（无 Playwright 时）请照 docs/evidence/README.md 第六节表格逐张拍。
+手动截图（无 Playwright 时）请照 docs/evidence/README.md 第三节逐张索引拍。
 """
 from __future__ import annotations
 
@@ -109,7 +110,7 @@ def main() -> int:
                             page.wait_for_timeout(1000)
                         shot(page, "03b_nearby_communities.png", 1200)
         else:
-            print("  ! 未找到 .amap-marker，02 / 03 请照 README 第六节手动拍")
+            print("  ! 未找到 .amap-marker，02 / 03 请照 README 第三节逐张索引手动拍")
 
         # ---- 零配额搜索 ----
         page.locator(".search-inp").fill("招行")
