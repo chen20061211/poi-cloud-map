@@ -48,3 +48,11 @@ offline/
 /docs/决赛/真实用户测试/基准运行日志.csv
 /docs/决赛/真实用户测试/基准概要.json
 /docs/决赛/真实用户测试/样例_一页纸.md
+
+# 覆盖率与 CI 运行产物（每次跑都变，不入仓库）
+backend/.coverage
+backend/coverage.xml
+coverage.xml
+test-results/
+playwright-report/
+blob-report/
