@@ -65,6 +65,15 @@ Step 'frontend: npm run build' {
   Pop-Location
 }
 
+Step 'frontend: playwright e2e' {
+  Push-Location -LiteralPath "$repo\frontend"
+  # 9 条浏览器级用例：搜索/一句话查、样式表、错误文案（429/502/断连）、
+  # 图层渲染→图钉→信息卡→周边、聚合簇翻页放大、框选、热力图。
+  # 全部 /api 由 route mock，不需要后端与高德 Key；假 AMap 顶替真实 JS API。
+  npx playwright test --reporter=line
+  Pop-Location
+}
+
 Step 'frontend: npm audit (high+)' {
   Push-Location -LiteralPath "$repo\frontend"
   # 显式指向官方 registry：国内镜像（npmmirror）没有实现 /-/npm/v1/security/* 接口，

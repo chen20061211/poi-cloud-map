@@ -73,13 +73,18 @@ test('耗时展示：<1s 用毫秒，>1s 用秒，非法值给空串', () => {
 
 test('回归护栏：地图页必须真的接了一句话查，理解结果要渲染出来', () => {
   // 没有这段，前端就退化成「后端有这个接口但没人用」——AI 那 5 分拿不到。
+  // 视图（模板 + 装配）与逻辑（views/map/useMapView.js）分开后，两处都要查。
   const vue = readFileSync(new URL('../src/views/MapView.vue', import.meta.url), 'utf8')
-  assert.match(vue, /fetchAsk/)
+  const logic = readFileSync(new URL('../src/views/map/useMapView.js', import.meta.url), 'utf8')
+  assert.match(logic, /fetchAsk/)
   assert.match(vue, /ask-interp/)
-  assert.match(vue, /askStatusText/)
+  assert.match(logic, /askStatusText/)
   assert.match(vue, /一句话查/)
   // 一句话查只在 Enter / 点按钮时提交，不能每敲一个字打一次大模型
-  const watcher = vue.slice(vue.indexOf('watch(() => search.keyword'), vue.indexOf('async function doSearch'))
+  const watcher = logic.slice(
+    logic.indexOf('watch(() => search.keyword'),
+    logic.indexOf('async function doSearch'),
+  )
   assert.match(watcher, /if \(ask\.enabled\) return/)
   assert.doesNotMatch(watcher, /setTimeout\(\(\) => doAsk/)
 })
