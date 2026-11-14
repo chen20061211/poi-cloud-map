@@ -1,0 +1,144 @@
+"""启动期幂等迁移：从 ``main.py`` 抽出来，便于单测直接拿临时引擎跑。
+
+调用方只负责「按顺序跑一遍、失败不阻断启动」，这里保证每一步自身是幂等的：
+- 补列前先查列是否存在，存在就跳过——**不再靠捕获 "duplicate column" 报错**
+  （旧实现把「列已存在」当成失败，导致 SQLite 上每次启动都打 WARNING 且
+  ``/api/health`` 的 ``schema_ok`` 恒为 false）；
+- 字段扩容只对仍是 character varying 的列执行；
+- 扩展类迁移（pg_trgm / PostGIS）失败即降级，不抛异常给调用方。
+"""
+import logging
+
+from sqlalchemy import inspect, text
+
+logger = logging.getLogger("main.schema")
+
+#: 后加的列：表 -> [(列名, 类型与默认值)]
+#: 类型写法在 PostgreSQL 与 SQLite 上都成立，因此不必按方言分支。
+COLUMN_PATCHES = {
+    "corrections": [("ai_suggestion", "TEXT DEFAULT ''")],
+    "communities": [
+        ("price_low", "FLOAT"),
+        ("price_high", "FLOAT"),
+        ("confidence", "FLOAT"),
+    ],
+    "crawl_tasks": [("source", "VARCHAR(64) DEFAULT 'amap'")],
+}
+
+
+def migrate_text_columns(bind):
+    """兼容旧库：把早期建模的 varchar(n) 自由文本列放宽为 TEXT。
+
+    高德 place/text 返回的 opentime2（营业时间）、type（服务类型）、address 等
+    长度不可控，早期 varchar(128) 会让批量 INSERT 抛 StringDataRightTruncation，
+    进而导致整个抓取任务被判 failed。create_all 只建表、不改已有列，
+    所以这里做一次幂等迁移：仅对仍是 character varying 的列执行 ALTER，
+    已迁移过的库直接跳过（不重复重写表）。SQLite 不支持该语法，按方言跳过。
+    """
+    if bind.dialect.name != "postgresql":
+        return
+    targets = {
+        "banks": ["name", "address", "bank_type", "service_type", "business_hours", "phone"],
+        "communities": ["name", "address"],
+        "data_versions": ["keyword"],
+        "crawl_tasks": ["keyword"],
+        "corrections": ["poi_name"],
+        "query_logs": ["keyword"],
+    }
+    with bind.begin() as conn:
+        for table, columns in targets.items():
+            rows = conn.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name=:t "
+                "AND data_type='character varying'"
+            ), {"t": table}).fetchall()
+            varchar_cols = {r[0] for r in rows}
+            for col in columns:
+                if col in varchar_cols:
+                    conn.execute(text(f'ALTER TABLE "{table}" ALTER COLUMN "{col}" TYPE TEXT'))
+                    logger.info("字段扩容: %s.%s -> TEXT", table, col)
+
+
+def ensure_columns(bind):
+    """补齐后加的列；返回 True 表示目标列全部就位（缺一列即 False）。
+
+    幂等靠「先查存在性」而不是「先执行再吃报错」：``inspect`` 拿到的列清单是
+    当前库的事实，列已存在时直接跳过，因此重复启动不会产生任何报错日志，
+    ``schema_ok`` 也只在真的缺列时才为 False。
+    """
+    try:
+        with bind.begin() as conn:
+            for table, patches in COLUMN_PATCHES.items():
+                existing = {c["name"] for c in inspect(conn).get_columns(table)}
+                for column, ddl_type in patches:
+                    if column in existing:
+                        continue
+                    conn.execute(text(
+                        f'ALTER TABLE "{table}" ADD COLUMN "{column}" {ddl_type}'
+                    ))
+                    logger.info("补列: %s.%s", table, column)
+    except Exception as exc:  # noqa: BLE001
+        # 列缺失会让对应写入接口 500，属于需要人处理的异常，用 warning 而非
+        # debug 留痕；/api/health 的 schema_ok 字段同时显式暴露该状态。
+        logger.warning("启动补列未完成（需人工处理）: %s", exc)
+        return False
+    return True
+
+
+def ensure_trgm_index(bind, search_service=None):
+    """启用 pg_trgm 并给名称/地址建 GIN 索引（PostgreSQL 专用、幂等）。
+
+    搜索栏的中文召回用 ILIKE + pg_trgm 相似度兜错别字；扩展不可用时
+    关闭 TRGM_READY，搜索自动退化为纯 ILIKE，不会让接口报错。
+    """
+    if bind.dialect.name != "postgresql":
+        return
+    if search_service is None:
+        from app.services import search_service as _search_service
+        search_service = _search_service
+    try:
+        with bind.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            for table in ("banks", "communities"):
+                for column in ("name", "address"):
+                    conn.execute(text(
+                        f'CREATE INDEX IF NOT EXISTS "ix_{table}_{column}_trgm" '
+                        f'ON "{table}" USING gin ("{column}" gin_trgm_ops)'
+                    ))
+        search_service.TRGM_READY = True
+        logger.info("pg_trgm 搜索索引就绪")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pg_trgm 不可用，搜索退化为 ILIKE：%s", exc)
+
+
+def ensure_postgis(bind):
+    """启用 PostGIS 并给 banks/communities 建空间列与 GiST 索引（幂等、可降级）。
+
+    用于「附近查询」：ST_DWithin + geography(Point,4326) + GiST 空间索引，
+    替代应用层逐条 Haversine 全表扫描，几十万点也能毫秒级返回且球面距离精确。
+    - CREATE EXTENSION IF NOT EXISTS postgis：扩展不存在时创建；
+    - 给两张表各加一个 geography 生成列（从已有 lng/lat 派生，无需回填数据），
+      再建 GiST 索引。生成列不占额外存储，但让空间查询能走索引。
+    - 任何一步失败（如 postgis 扩展不可用的精简镜像）都只是降级：poi_service
+      里检测到空间列不可用时会自动回退到 Python Haversine，接口永远可用。
+    """
+    if bind.dialect.name != "postgresql":
+        return
+    try:
+        with bind.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            for table in ("banks", "communities"):
+                conn.execute(text(
+                    f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS location '
+                    f'geography(Point,4326) GENERATED ALWAYS AS '
+                    f'(ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography) STORED'
+                ))
+                conn.execute(text(
+                    f'CREATE INDEX IF NOT EXISTS "ix_{table}_location_gist" '
+                    f'ON "{table}" USING gist (location)'
+                ))
+        import app.services.poi_service as poi_service
+        poi_service.POSTGIS_READY = True
+        logger.info("PostGIS 空间索引就绪")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("PostGIS 不可用，附近查询回退 Haversine：%s", exc)

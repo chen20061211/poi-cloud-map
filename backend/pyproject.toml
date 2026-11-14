@@ -1,0 +1,18 @@
+# 后端静态检查配置（ruff）。
+# 只开「能抓真 bug」的规则，不做全量风格重构：
+#   E9  —— 语法与运行时错误（如未定义名字、except 顺序）
+#   F   —— Pyflakes：未使用的导入 / 变量、重复定义、f-string 无占位符
+# 不用 isort / black 类规则：全仓重排会让 108 条提交历史里的 diff 失去可读性，
+# 而且格式化偏好不是评分项。要扩规则时先跑一遍确认 diff 可接受再改这里。
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# 脚本类工具允许用 print 输出进度；测试允许断言式导入
+"scripts/*.py" = ["T201"]

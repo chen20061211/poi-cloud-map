@@ -34,7 +34,7 @@ from datetime import datetime
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.core.config import settings
 from app.services import poi_service, search_service

@@ -339,6 +339,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
+import { describeError } from '../utils/apiError.js'
 import { loadAMap } from '../utils/amap.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import { boundsToBbox } from '../utils/mapBounds.js'
@@ -701,7 +702,7 @@ async function doSearch() {
     }
   } catch (e) {
     if (searchGate.isCurrent(seq)) {
-      search.error = '检索失败：' + (e?.message || '网络异常，请稍后重试')
+      search.error = '检索失败：' + describeError(e)
     }
   } finally {
     if (searchGate.isCurrent(seq)) {
@@ -742,7 +743,7 @@ async function doAsk() {
     if (!search.results.length) search.error = askResultHint(res)
   } catch (e) {
     if (searchGate.isCurrent(seq)) {
-      search.error = '一句话查失败：' + (e?.message || '网络异常，请稍后重试')
+      search.error = '一句话查失败：' + describeError(e)
     }
   } finally {
     if (searchGate.isCurrent(seq)) {
@@ -996,7 +997,7 @@ async function initMap() {
       syncView()
     }
   } catch (e) {
-    pageError.value = '地图加载失败：' + (e?.message || '请检查网络或高德 Key 配置')
+    pageError.value = '地图加载失败：' + describeError(e, '请检查网络或高德 Key 配置')
     loading.value = false
     return
   }
@@ -1078,7 +1079,7 @@ async function loadPoints() {
     await fetchLayers(pending, seq)
   } catch (e) {
     if (!pointsGate.isCurrent(seq)) return
-    pageError.value = '点位加载失败：' + (e?.message || '网络异常，请稍后重试')
+    pageError.value = '点位加载失败：' + describeError(e)
   } finally {
     if (pointsGate.isCurrent(seq)) updating.value = false
   }
@@ -1708,7 +1709,7 @@ async function showNearby(type, data) {
   } catch (e) {
     if (!nearbyGate.isCurrent(seq)) return
     // 不再静默清空，给出可读错误 + 重试入口
-    nearby.error = '周边数据加载失败：' + (e?.message || '网络异常，请稍后重试')
+    nearby.error = '周边数据加载失败：' + describeError(e)
   } finally {
     if (nearbyGate.isCurrent(seq)) nearby.loading = false
   }
@@ -1821,7 +1822,7 @@ async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
     highlightBoxed()
   } catch (e) {
     if (!boxGate.isCurrent(seq)) return
-    box.error = '框选查询失败：' + (e?.message || '网络异常，请稍后重试')
+    box.error = '框选查询失败：' + describeError(e)
   } finally {
     if (boxGate.isCurrent(seq)) box.loading = false
   }

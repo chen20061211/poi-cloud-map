@@ -1966,18 +1966,51 @@ class TestCrawlRateLimit:
         routes._reset_crawl_rate_limit()
 
     def test_window_slides_after_expiry(self, monkeypatch):
-        import time as _time
         from app.api import poi_routes as routes
+        import app.core.ratelimit as ratelimit
 
         routes._reset_crawl_rate_limit()
         fake_now = [1000.0]
-        monkeypatch.setattr(routes.time, "monotonic", lambda: fake_now[0])
+        # 时钟在限流器内部（core.ratelimit.time.monotonic），不在路由模块上
+        monkeypatch.setattr(ratelimit.time, "monotonic", lambda: fake_now[0])
         for _ in range(3):
             routes.crawl_rate_limit(self._req("10.0.0.3"))
         # 时间前进 61 秒（超过 60 秒窗口），同一 IP 应重新放行
         fake_now[0] += 61
         routes.crawl_rate_limit(self._req("10.0.0.3"))
         routes._reset_crawl_rate_limit()
+
+    def test_429_carries_retry_after_header(self):
+        """被限流时要有 Retry-After，前端才能提示「几秒后再试」。"""
+        from app.api import poi_routes as routes
+
+        routes._reset_crawl_rate_limit()
+        for _ in range(3):
+            routes.crawl_rate_limit(self._req("10.0.0.4"))
+        with pytest.raises(Exception) as ei:
+            routes.crawl_rate_limit(self._req("10.0.0.4"))
+        headers = getattr(ei.value, "headers", None) or {}
+        assert "Retry-After" in headers
+        assert int(headers["Retry-After"]) >= 1
+        routes._reset_crawl_rate_limit()
+
+    def test_ask_route_has_rate_limit_dependency(self):
+        """路由级回归：POST /poi/ask 必须挂 ask_rate_limit（防刷大模型额度）。"""
+        from app.api import poi_routes as routes
+
+        for r in routes.router.routes:
+            if getattr(r, "path", None) == "/poi/ask" and "POST" in getattr(r, "methods", set()):
+                names = {getattr(d.call, "__name__", "") for d in r.dependant.dependencies}
+                assert "ask_rate_limit" in names, f"/poi/ask 未挂频控，实际依赖：{names}"
+                return
+        raise AssertionError("找不到 POST /poi/ask 路由")
+
+    def test_ask_limit_is_looser_than_crawl(self):
+        """一句话查 30 次/分钟：比抓取宽松（人工点击够用），但必须存在。"""
+        from app.api import poi_routes as routes
+
+        assert routes._ASK_LIMITER.limit == 30
+        assert routes._ASK_LIMITER.limit > routes._CRAWL_LIMITER.limit
 
     def test_trigger_crawl_route_has_rate_limit_dependency(self):
         """路由级回归：POST /poi/crawl 必须挂 crawl_rate_limit。"""
@@ -2147,8 +2180,16 @@ class TestHealthExtensions:
         assert "schema_ok" in src
         assert "quota_block_remaining" in src
         assert "SEED_CRAWL_MODE" in src
-        # 迁移失败必须显式暴露，不允许静默吞掉
-        assert "logger.warning" in src.split("def _ensure_columns")[1].split("def _ensure_trgm_index")[0]
+        # 迁移实现已抽到 app/core/schema.py：main 只负责「跑一遍 + 反映结果」，
+        # 因此这里同时校验「main 确实调用了 ensure_columns」与「schema 里有告警」，
+        # 保证迁移失败仍然显式暴露、不被静默吞掉。
+        assert "ensure_columns" in src
+        schema_path = os.path.join(os.path.dirname(__file__), "..", "app", "core", "schema.py")
+        with open(schema_path, encoding="utf-8") as f:
+            schema_src = f.read()
+        ensure_src = schema_src.split("def ensure_columns")[1].split("def ensure_trgm_index")[0]
+        assert "logger.warning" in ensure_src
+        assert "return False" in ensure_src
 
     def test_crawl_task_model_has_source_column(self):
         from app.models.poi import CrawlTask

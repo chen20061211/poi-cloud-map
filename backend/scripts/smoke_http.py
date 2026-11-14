@@ -12,13 +12,29 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import tempfile
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 sys.path.insert(0, BACKEND)
+
+# 冒烟输出要能一眼看出「哪条断言失败」：httpx 默认每个请求打一行 INFO，
+# 会把 30 条断言冲得看不清，这里只保留 WARNING 以上。
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# Starlette 测试客户端对 httpx 的弃用提示（上游尚未切到 httpx2），
+# 属于第三方噪音、与本项目代码无关；精确匹配消息后忽略，其它告警照常暴露。
+# 注意：StarletteDeprecationWarning 是自定义类，不一定继承 DeprecationWarning，
+# 因此这里按 Warning 大类匹配消息，靠正则保证只拦这一条。
+warnings.filterwarnings(
+    "ignore",
+    message=r".*with `?starlette\.testclient`? is deprecated; install `?httpx2`?.*",
+    category=Warning,
+)
 
 # 必须在导入 app.* 之前设置：app.core.config 在导入时就把 .env 与进程环境变量
 # 读进 Settings，晚一步设置就会连到真实的 PostgreSQL 上。
@@ -81,6 +97,9 @@ def main() -> int:
     check("HEAD /api/health 200", client.head("/api/health").status_code == 200)
     check("GET /health 200", client.get("/health").status_code == 200)
     check("health 带 schema_ok", "schema_ok" in body, str(sorted(body)[:6]))
+    # schema_ok 为 false 意味着补列迁移没完成，对应写入接口会 500；这条曾经在
+    # SQLite 上恒为 false（旧实现把「列已存在」当成失败），所以必须断言为真值。
+    check("health schema_ok=true", body.get("schema_ok") is True, repr(body.get("schema_ok")))
 
     print("[2] 列表查询（已补 response_model）")
     r = client.get("/api/poi/banks")

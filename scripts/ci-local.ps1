@@ -23,6 +23,18 @@ function Step($name, $block) {
   }
 }
 
+Step 'backend: ruff (E9 + F)' {
+  Push-Location -LiteralPath "$repo\backend"
+  # 配置见 backend/pyproject.toml：只开语法/未定义/未使用类规则，不做全量风格重排。
+  # 成败用 $? 判定而不是 $LASTEXITCODE：在 powershell.exe 5.1 的脚本块里，
+  # `& $py -m ruff` 之后 $LASTEXITCODE 可能读到空值，空值与 0 比较会被判成失败，
+  # 造成「明明 All checks passed 却把 CI 判红」。$? 只反映上一条命令是否成功。
+  & $py -m ruff check app tests scripts
+  $ok = $?
+  Pop-Location
+  if ($ok) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }
+}
+
 Step 'backend: pytest + coverage' {
   Push-Location -LiteralPath "$repo\backend"
   & $py -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml

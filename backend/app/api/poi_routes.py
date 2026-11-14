@@ -15,8 +15,6 @@
 import hashlib
 import hmac
 import json
-import time
-from collections import defaultdict, deque
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -28,6 +26,7 @@ from app.api.schemas import (BankPageOut, BoundsOut, CommunityPageOut, MapPoints
                              SearchOut)
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.ratelimit import SlidingWindowLimiter, client_key
 from app.core.redaction import redact_text
 from app.data import price_baseline
 from app.services import (ask_service, crawler, estate_service, feedback_service,
@@ -126,32 +125,48 @@ def require_admin(
         )
 
 
-# ============ 抓取触发频控（评分项「API 限流」）============
-# 进程内滑动窗口：同 IP 每分钟最多 3 次触发抓取。单副本部署足够；
-# 多副本时换 Redis 计数即可（接口行为不变）。
-_CRAWL_WINDOW_SECONDS = 60
-_CRAWL_MAX_PER_WINDOW = 3
-_crawl_hits: dict[str, deque] = defaultdict(deque)
+# ============ 限流（评分项「API 限流 / 边界情况」）============
+# 进程内滑动窗口，按客户端 IP 计数：
+#   - 触发抓取 3 次/分钟：防误点与恶意请求烧高德配额（每次抓取数十页请求）；
+#   - 一句话查 30 次/分钟：防刷爆大模型额度（单次可能触发一次 LLM 调用）。
+# 都统一走 app/core/ratelimit.py 的 SlidingWindowLimiter，返回 429 时带
+# Retry-After，告诉调用方多久能重试，而不是只给一个错误码。
+_CRAWL_LIMITER = SlidingWindowLimiter(limit=3, window_seconds=60)
+_ASK_LIMITER = SlidingWindowLimiter(limit=30, window_seconds=60)
 
 
 def crawl_rate_limit(request: Request) -> None:
     """按客户端 IP 限流触发抓取，防止误点 / 恶意请求烧掉高德配额。"""
-    ip = request.client.host if request.client else "unknown"
-    now = time.monotonic()
-    q = _crawl_hits[ip]
-    while q and now - q[0] > _CRAWL_WINDOW_SECONDS:
-        q.popleft()
-    if len(q) >= _CRAWL_MAX_PER_WINDOW:
+    retry_after = _CRAWL_LIMITER.hit(client_key(request))
+    if retry_after is not None:
         raise HTTPException(
             status_code=429,
-            detail=f"触发抓取过于频繁（{_CRAWL_MAX_PER_WINDOW} 次/{_CRAWL_WINDOW_SECONDS}秒），请稍后再试",
+            detail=f"触发抓取过于频繁（{_CRAWL_LIMITER.limit} 次/"
+                   f"{int(_CRAWL_LIMITER.window_seconds)}秒），请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
         )
-    q.append(now)
+
+
+def ask_rate_limit(request: Request) -> None:
+    """按客户端 IP 限流「一句话查」，防止连续点击 / 脚本刷爆大模型额度。"""
+    retry_after = _ASK_LIMITER.hit(client_key(request))
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"一句话查过于频繁（{_ASK_LIMITER.limit} 次/"
+                   f"{int(_ASK_LIMITER.window_seconds)}秒），请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def _reset_crawl_rate_limit() -> None:
-    """测试辅助：清空频控窗口。"""
-    _crawl_hits.clear()
+    """测试辅助：清空抓取频控窗口。"""
+    _CRAWL_LIMITER.reset()
+
+
+def _reset_ask_rate_limit() -> None:
+    """测试辅助：清空一句话查频控窗口。"""
+    _ASK_LIMITER.reset()
 
 
 # ============ 抓取 ============
@@ -311,7 +326,8 @@ def search_pois(
 # ============ 一句话查（自然语言 → 结构化筛选）============
 @router.post("/ask", summary="一句话查：自然语言解析为结构化筛选并直接返回结果",
              response_model=AskOut)
-def ask_pois(body: AskIn, db: Session = Depends(get_db)):
+def ask_pois(body: AskIn, db: Session = Depends(get_db),
+             __rl: None = Depends(ask_rate_limit)):
     """把一句中文需求变成一次真实查询，并把「理解结果」原样回传。
 
     链路（详见 ``app/services/ask_service.py``）：

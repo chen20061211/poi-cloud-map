@@ -12,155 +12,30 @@ from sqlalchemy import text
 from app.api.poi_routes import router as poi_router
 from app.core.config import settings
 from app.core.database import Base, engine
-from app.services import search_service
+from app.core.schema import (
+    ensure_columns,
+    ensure_postgis,
+    ensure_trgm_index,
+    migrate_text_columns,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("main")
 
 
-def _migrate_text_columns():
-    """兼容旧库：把早期建模的 varchar(n) 自由文本列放宽为 TEXT。
-
-    高德 place/text 返回的 opentime2（营业时间）、type（服务类型）、address 等
-    长度不可控，早期 varchar(128) 会让批量 INSERT 抛 StringDataRightTruncation，
-    进而导致整个抓取任务被判 failed。create_all 只建表、不改已有列，
-    所以这里做一次幂等迁移：仅对仍是 character varying 的列执行 ALTER，
-    已迁移过的库直接跳过（不重复重写表）。SQLite 不支持该语法，按方言跳过。
-    """
-    if engine.dialect.name != "postgresql":
-        return
-    targets = {
-        "banks": ["name", "address", "bank_type", "service_type", "business_hours", "phone"],
-        "communities": ["name", "address"],
-        "data_versions": ["keyword"],
-        "crawl_tasks": ["keyword"],
-        "corrections": ["poi_name"],
-        "query_logs": ["keyword"],
-    }
-    with engine.begin() as conn:
-        for table, columns in targets.items():
-            rows = conn.execute(text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema='public' AND table_name=:t "
-                "AND data_type='character varying'"
-            ), {"t": table}).fetchall()
-            varchar_cols = {r[0] for r in rows}
-            for col in columns:
-                if col in varchar_cols:
-                    conn.execute(text(f'ALTER TABLE "{table}" ALTER COLUMN "{col}" TYPE TEXT'))
-                    logger.info("字段扩容: %s.%s -> TEXT", table, col)
-
-
-def _ensure_columns():
-    """给存量库补齐后加的列（create_all 不会给已存在的表加列）。
-
-    corrections.ai_suggestion 为 AI 辅助审核建议；缺失时前端按空值处理，
-    但后端写入会报错，因此启动阶段必须幂等补列。
-    communities 的 price_low / price_high / confidence 为房产估价的经验
-    波动带与启发式可信度（estate_service 写入），均为可空列，存量行保持
-    NULL 直到下次运行预估（force 重估或补齐缺失）。
-    crawl_tasks.source / system_state 分别为「种子模式来源标记」与
-    「跨重启系统状态（配额冷却）」——后者由 create_all 建表。
-    """
-    if engine.dialect.name == "postgresql":
-        ddl = "ALTER TABLE corrections ADD COLUMN IF NOT EXISTS ai_suggestion TEXT DEFAULT ''"
-        community_ddls = [
-            f"ALTER TABLE communities ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
-            for col in ("price_low", "price_high", "confidence")
-        ]
-        crawl_source_ddl = ("ALTER TABLE crawl_tasks ADD COLUMN IF NOT EXISTS "
-                            "source VARCHAR(64) DEFAULT 'amap'")
-    else:
-        # SQLite 旧版本不支持 IF NOT EXISTS，重复执行报错可安全忽略
-        ddl = "ALTER TABLE corrections ADD COLUMN ai_suggestion TEXT DEFAULT ''"
-        community_ddls = [
-            f"ALTER TABLE communities ADD COLUMN {col} FLOAT"
-            for col in ("price_low", "price_high", "confidence")
-        ]
-        crawl_source_ddl = "ALTER TABLE crawl_tasks ADD COLUMN source VARCHAR(64) DEFAULT 'amap'"
-    try:
-        with engine.begin() as conn:
-            conn.execute(text(ddl))
-            for cddl in community_ddls:
-                conn.execute(text(cddl))
-            conn.execute(text(crawl_source_ddl))
-    except Exception as e:  # noqa: BLE001
-        # 列缺失会让对应写入接口 500，属于需要人处理的异常，用 warning 而非
-        # debug 留痕；/api/health 的 schema_ok 字段同时显式暴露该状态。
-        logger.warning("启动补列未完成（列可能已存在，或迁移失败需人工处理）: %s", e)
-        return False
-    return True
-
-
-def _ensure_trgm_index():
-    """启用 pg_trgm 并给名称/地址建 GIN 索引（PostgreSQL 专用、幂等）。
-
-    搜索栏的中文召回用 ILIKE + pg_trgm 相似度兜错别字；扩展不可用时
-    关闭 TRGM_READY，搜索自动退化为纯 ILIKE，不会让接口报错。
-    """
-    if engine.dialect.name != "postgresql":
-        return
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
-            for table in ("banks", "communities"):
-                for column in ("name", "address"):
-                    conn.execute(text(
-                        f'CREATE INDEX IF NOT EXISTS "ix_{table}_{column}_trgm" '
-                        f'ON "{table}" USING gin ("{column}" gin_trgm_ops)'
-                    ))
-        search_service.TRGM_READY = True
-        logger.info("pg_trgm 搜索索引就绪")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("pg_trgm 不可用，搜索退化为 ILIKE：%s", exc)
-
-
-def _ensure_postgis():
-    """启用 PostGIS 并给 banks/communities 建空间列与 GiST 索引（幂等、可降级）。
-
-    用于「附近查询」：ST_DWithin + geography(Point,4326) + GiST 空间索引，
-    替代应用层逐条 Haversine 全表扫描，几十万点也能毫秒级返回且球面距离精确。
-    - CREATE EXTENSION IF NOT EXISTS postgis：扩展不存在时创建；
-    - 给两张表各加一个 geography 生成列（从已有 lng/lat 派生，无需回填数据），
-      再建 GiST 索引。生成列不占额外存储，但让空间查询能走索引。
-    - 任何一步失败（如 postgis 扩展不可用的精简镜像）都只是降级：poi_service
-      里检测到空间列不可用时会自动回退到 Python Haversine，接口永远可用。
-    """
-    if engine.dialect.name != "postgresql":
-        return
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
-            for table in ("banks", "communities"):
-                conn.execute(text(
-                    f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS location '
-                    f'geography(Point,4326) GENERATED ALWAYS AS '
-                    f'(ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography) STORED'
-                ))
-                conn.execute(text(
-                    f'CREATE INDEX IF NOT EXISTS "ix_{table}_location_gist" '
-                    f'ON "{table}" USING gist (location)'
-                ))
-        import app.services.poi_service as poi_service
-        poi_service.POSTGIS_READY = True
-        logger.info("PostGIS 空间索引就绪")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("PostGIS 不可用，附近查询回退 Haversine：%s", exc)
-
-
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
 _schema_ok = True
-for _migration in (_migrate_text_columns, _ensure_columns, _ensure_trgm_index,
-                   _ensure_postgis):
+for _migration in (migrate_text_columns, ensure_columns, ensure_trgm_index,
+                   ensure_postgis):
     try:
-        _result = _migration()
-        if _migration is _ensure_columns and _result is False:
+        _result = _migration(engine)
+        if _migration is ensure_columns and _result is False:
             _schema_ok = False
     except Exception as e:  # noqa: BLE001
         # 迁移失败不阻断服务启动，但要留日志便于排查
         logger.warning("启动迁移失败 %s: %s", _migration.__name__, e)
-        if _migration is _ensure_columns:
+        if _migration is ensure_columns:
             _schema_ok = False
 
 # 启动自愈：① 清洗历史持久化数据里泄露的高德 Key；② 把上次进程遗留的

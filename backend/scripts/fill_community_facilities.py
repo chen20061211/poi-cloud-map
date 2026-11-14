@@ -235,7 +235,7 @@ def main():
 
         print(f"\n✅ 完成：成功 {done} 个，失败/跳过 {failed} 个")
         if quota_hit:
-            print(f"  因配额中断，剩余小区次日重跑即可续上（已跳过已有数据的小区）")
+            print("  因配额中断，剩余小区次日重跑即可续上（已跳过已有数据的小区）")
         avg_cnt = (
             sum(len(c.facilities or []) for c in targets if c.facilities) / done
             if done else 0

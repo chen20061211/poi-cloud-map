@@ -125,6 +125,7 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
+import { describeError } from '../utils/apiError.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 
@@ -257,7 +258,7 @@ async function load() {
     total.value = res.total || 0
   } catch (e) {
     if (!listGate.isCurrent(listRequestSeq)) return
-    error.value = '列表加载失败：' + (e?.message || '网络异常，请稍后重试')
+    error.value = '列表加载失败：' + describeError(e)
     items.value = []
     total.value = 0
   } finally {
@@ -295,7 +296,7 @@ async function submitFeedback() {
     feedback.value.visible = false
     showToast('success', '纠错已提交，等待审核')
   } catch (e) {
-    showToast('error', '提交失败：' + (e?.message || '请稍后重试'))
+    showToast('error', '提交失败：' + describeError(e, '请稍后重试'))
   } finally {
     submitting.value = false
   }

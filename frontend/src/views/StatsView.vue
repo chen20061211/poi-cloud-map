@@ -226,6 +226,7 @@ import {
   trendPaths, trendDots as computeTrendDots,
   priorityText as priorityLabel,
 } from '../utils/qualityFormat.js'
+import { describeError } from '../utils/apiError.js'
 
 const bankDensity = ref([])
 const priceDist = ref([])
@@ -258,7 +259,7 @@ async function loadAll() {
     priceDist.value = d2.items || []
     hotRegions.value = d3.items || []
   } catch (e) {
-    error.value = '统计数据加载失败：' + (e?.message || '网络异常，请稍后重试')
+    error.value = '统计数据加载失败：' + describeError(e)
     bankDensity.value = []
     priceDist.value = []
     hotRegions.value = []
@@ -275,7 +276,7 @@ async function loadQuality() {
     freshness.value = f
     loop.value = c
   } catch (e) {
-    qualityError.value = '数据质量指标加载失败：' + (e?.message || '网络异常，请稍后重试')
+    qualityError.value = '数据质量指标加载失败：' + describeError(e)
     freshness.value = null
     loop.value = null
   } finally {

@@ -178,6 +178,7 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { describeError } from '../utils/apiError.js'
 import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection, submitCorrection, fetchDataVersions, setAdminToken, getAdminToken } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
@@ -244,7 +245,7 @@ function adminErrText(e, prefix) {
   const st = e?.response?.status
   if (st === 401) return `${prefix}：管理令牌无效，请在下方「管理令牌」输入正确的值`
   if (st === 503) return `${prefix}：服务端未配置审核令牌（ADMIN_TOKEN），管理接口已按 fail-closed 禁用`
-  return `${prefix}：${e?.message || '网络异常，请稍后重试'}`
+  return `${prefix}：${describeError(e)}`
 }
 
 async function loadTasks() {
@@ -286,7 +287,7 @@ async function doCrawl() {
     await loadTasks() // 立即拉一次，拿到最新任务
     startPolling() // 启动轻量轮询跟踪进度
   } catch (e) {
-    showToast('error', '抓取启动失败：' + (e?.message || '请稍后重试'))
+    showToast('error', '抓取启动失败：' + describeError(e, '请稍后重试'))
   } finally {
     crawling.value = false
   }
@@ -338,7 +339,7 @@ async function pollOnce() {
     pollTimer = setTimeout(pollOnce, POLL_INTERVAL)
   } catch (e) {
     if (pollStale(gen)) return
-    finishPolling('', false, '任务状态同步失败：' + (e?.message || '网络异常，请稍后重试'))
+    finishPolling('', false, '任务状态同步失败：' + describeError(e))
   }
 }
 
@@ -384,7 +385,7 @@ async function doSubmitNew() {
     newNote.value = ''
     await loadCorrections()
   } catch (e) {
-    showToast('error', '提交失败：' + (e?.response?.data?.detail || e?.message || '请稍后重试'))
+    showToast('error', '提交失败：' + describeError(e, '请稍后重试'))
   } finally {
     newSubmitting.value = false
   }
@@ -400,7 +401,7 @@ async function review(id, approve) {
     await loadVersions() // 审核会写 data_versions，同步刷新留痕
   } catch (e) {
     // 后端 401 / 校验失败会在 detail 里给出可读原因，优先展示
-    showToast('error', '审核操作失败：' + (e?.response?.data?.detail || e?.message || '请稍后重试'))
+    showToast('error', '审核操作失败：' + describeError(e, '请稍后重试'))
   } finally {
     reviewingId.value = null
   }

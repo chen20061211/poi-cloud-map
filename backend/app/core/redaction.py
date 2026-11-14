@@ -28,6 +28,9 @@ _PARAM_ALT = "|".join(re.escape(n) for n in sorted(_PARAM_NAMES, key=len, revers
 # \b 保证参数名是独立词（不会把 monkey= 当成 key=）；值取到 & 或空白/引号为止。
 _SENSITIVE_PARAM_RE = re.compile(r"(?i)\b(" + _PARAM_ALT + r")=([^&\s\"'<>;]+)")
 
+#: 敏感键名（用于 dict 形态：{"token": "xxx"} 里的密钥藏在值里，正则扫不到）
+_SENSITIVE_KEYS = {n.lower() for n in _PARAM_NAMES}
+
 
 def _mask_param(match: re.Match) -> str:
     """保留参数名，仅把值替换成占位符。"""
@@ -63,12 +66,26 @@ def redact_text(value) -> str:
 
 
 def redact_value(value):
-    """递归脱敏 dict / list / tuple 中的字符串，其它类型原样返回。"""
+    """递归脱敏 dict / list / tuple 中的字符串，其它类型原样返回。
+
+    除了「值里带 key=xxx」这种形态，还要挡住「键本身就叫 token/api_key」的写法：
+    ``{"token": "abc"}`` 里密钥藏在**值**里，光靠正则扫字符串是扫不到的，
+    所以对敏感键名单独按白名单掩码（键名相同但值不是标量时继续递归）。
+    """
     if isinstance(value, dict):
-        return {
-            (redact_text(k) if isinstance(k, str) else k): redact_value(v)
-            for k, v in value.items()
-        }
+        out = {}
+        for k, v in value.items():
+            key_text = redact_text(k) if isinstance(k, str) else k
+            if (
+                isinstance(k, str)
+                and k.strip().lower() in _SENSITIVE_KEYS
+                and isinstance(v, (str, int, float))
+                and str(v) not in ("", _REDACTED)
+            ):
+                out[key_text] = _REDACTED
+            else:
+                out[key_text] = redact_value(v)
+        return out
     if isinstance(value, list):
         return [redact_value(v) for v in value]
     if isinstance(value, tuple):
