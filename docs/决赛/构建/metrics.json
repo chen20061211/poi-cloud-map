@@ -7,5 +7,5 @@
   "frontend_tests": 55,
   "e2e_tests": 9,
   "ci_steps": 10,
-  "build_modules": 110
+  "build_modules": 103
 }

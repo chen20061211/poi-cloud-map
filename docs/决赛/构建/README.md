@@ -50,7 +50,7 @@ $d.Close($false); $word.Quit()
 
 ```json
 { "backend_tests": 234, "coverage_pct": 79, "http_smoke": 30,
-  "frontend_tests": 55, "e2e_tests": 9, "ci_steps": 10, "build_modules": 110 }
+  "frontend_tests": 55, "e2e_tests": 9, "ci_steps": 10, "build_modules": 103 }
 ```
 
 改数字的顺序是：先跑脚本拿到真实值 → 改 `metrics.json` → 改 `build_design_doc.py` 里引用到的表述

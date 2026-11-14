@@ -19,7 +19,7 @@ npm 依赖零漏洞。**
 | 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
 | 5 | 前端单测 | `npm test`（`node --test`） | **55 pass / 0 fail** |
-| 6 | 前端生产构建 | `npm run build` | **110 modules，dist 正常** |
+| 6 | 前端生产构建 | `npm run build` | **103 modules，dist 正常** |
 | 7 | 浏览器级 e2e | `npx playwright test` | **9 passed（约 12s）** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
 | 9 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本无语法错） |
@@ -122,6 +122,19 @@ npm 依赖零漏洞。**
 2. **OpenAPI 重复 operationId**：`GET /health` 与 `HEAD /health` 曾共用一个
    operationId（FastAPI 的 `api_route(methods=[...])` 只按「函数名_路径」生成），
    Swagger UI 会折叠出两个同锚点条目。已拆成两个路由，并加回归测试守着。
+
+## 依赖版本对齐（2026-11-14）
+
+只做「该升的」，核心工具链不为版本号好看而换：
+
+| 位置 | 变化 | 为什么 |
+|---|---|---|
+| 前端 | `vue 3.5.45`、`axios 1.21.1`、`pinia 4.1.0` | 属低风险升级（`pinia` 只用到 `createPinia` 一处）；升完 55 项单测 / 构建 / 9 条 e2e 全过 |
+| 前端刻意不升 | `vite 7.3.8`（官方已发 8.3.8） | vite 8 换了打包内核，属于决赛前不该动的核心工具链：收益只是开发体验，风险是产物差异，且要求构建机 node ≥20.19/22.12。刻意不升，写在这里免得被当成"没跟进" |
+| 后端 | `requirements.txt` 下界抬到本机实测版本：`fastapi 0.141` / `pydantic 2.13` / `sqlalchemy 2.1` / `psycopg 3.3` / `uvicorn 0.54` / `alembic 1.20` / `pypinyin 0.55` / `pytest 9.2` | 旧下界（如 `fastapi>=0.110`）会让服务器 fresh build 装到比本机旧的版本——本地 234 项全过、服务器行为可能不同。上界仍只防跨大版本 |
+| 构建镜像 | `node:20-alpine` 不变 | 已满足 vite 7 的 `^20.19 \|\| >=22.12`；换基础镜像只会让服务器多拉一个镜像，没有收益 |
+
+升级后实测：`# pass 55`、构建 `103 modules`、`9 passed`、`npm audit` 0 漏洞、`pip_audit` 无已知漏洞。
 
 ## 还没做的（如实列出）
 
