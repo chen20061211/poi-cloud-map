@@ -67,7 +67,7 @@ export function describeError(error, fallback = '网络异常，请稍后重试'
     }
     if (/cancel/i.test(message)) return '请求已取消'
     return message || fallback
-  } catch (e) {
+  } catch {
     return fallback
   }
 }

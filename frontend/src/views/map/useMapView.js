@@ -206,7 +206,7 @@ async function refreshOnFocus() {
   updating.value = true
   try {
     await fetchLayers(loaded, seq)
-  } catch (e) {
+  } catch {
     // 校验失败（网络抖动等）保留旧数据即可，不打扰用户
   } finally {
     if (pointsGate.isCurrent(seq)) updating.value = false
@@ -236,14 +236,14 @@ onBeforeUnmount(() => {
     try {
       map.off('moveend', pickFinish)
       map.off('zoomend', pickFinish)
-    } catch (e) { /* 地图可能已销毁 */ }
+    } catch { /* 地图可能已销毁 */ }
     pickFinish = null
   }
   if (mouseTool) {
     try {
       if (boxDrawHandler) mouseTool.off('draw', boxDrawHandler)
       mouseTool.close(true)
-    } catch (e) {
+    } catch {
       // 地图可能已销毁，忽略关闭异常
     }
     mouseTool = null
@@ -458,7 +458,7 @@ async function pickResult(item) {
     const bounds = map.getBounds?.()
     inside = !!(bounds && typeof bounds.contains === 'function'
       && bounds.contains(new window.AMap.LngLat(lng, lat)))
-  } catch (e) { inside = false }
+  } catch { inside = false }
   // 已在高倍视野内：只弹窗，零缩放、零瓦片重载
   if (inside && curZoom >= 15) { openPopup(type, data); return }
 
@@ -469,7 +469,7 @@ async function pickResult(item) {
     try {
       map.off('moveend', pickFinish)
       map.off('zoomend', pickFinish)
-    } catch (e) { /* 地图可能已销毁 */ }
+    } catch { /* 地图可能已销毁 */ }
   }
   let done = false
   pickFinish = () => {
@@ -479,7 +479,7 @@ async function pickResult(item) {
     try {
       map.off('moveend', pickFinish)
       map.off('zoomend', pickFinish)
-    } catch (e) { /* 地图可能已销毁 */ }
+    } catch { /* 地图可能已销毁 */ }
     pickFinish = null
     openPopup(type, data)
   }
@@ -814,7 +814,7 @@ function renderFromIndex() {
   let bbox
   try {
     bbox = boundsToBbox(map.getBounds())
-  } catch (e) {
+  } catch {
     bbox = null
   }
   if (!bbox) { scheduleRenderRetry(); return }
@@ -832,7 +832,7 @@ function renderFromIndex() {
     let clusters
     try {
       clusters = idx.getClusters(bbox, zoom)
-    } catch (e) {
+    } catch {
       clusters = null
     }
     if (!Array.isArray(clusters)) {
@@ -853,7 +853,7 @@ function renderFromIndex() {
         let leaves = []
         try {
           leaves = idx.getLeaves(props.cluster_id, props.point_count, 0) || []
-        } catch (e) {
+        } catch {
           leaves = []
         }
         for (const leaf of leaves) {
@@ -950,7 +950,7 @@ function renderFromIndex() {
   }
   for (const [key, marker] of markerPool) {
     if (!nextKeys.has(key)) {
-      try { marker.setMap(null) } catch (e) { /* 忽略已销毁 */ }
+      try { marker.setMap(null) } catch { /* 忽略已销毁 */ }
       markerPool.delete(key)
     }
   }
@@ -972,7 +972,7 @@ function markerKey(p) {
 
 function clearMarkers() {
   for (const m of markerPool.values()) {
-    try { m.setMap(null) } catch (e) { /* 忽略已销毁 */ }
+    try { m.setMap(null) } catch { /* 忽略已销毁 */ }
   }
   markerPool.clear()
   markers = []
@@ -1026,7 +1026,7 @@ function applyHighlight() {
     m._lastOpacity = opacity
     try {
       m.setOptions({ opacity })
-    } catch (e) {
+    } catch {
       // 忽略不支持透明度的版本
     }
   }
@@ -1051,7 +1051,7 @@ function canvasSupported() {
   try {
     const c = document.createElement('canvas')
     return !!(c.getContext && c.getContext('2d'))
-  } catch (e) {
+  } catch {
     return false
   }
 }
@@ -1097,7 +1097,7 @@ function updateHeatmap() {
         heatmapLoading = false
         if (showHeatmap.value) updateHeatmap()
       })
-    } catch (e) {
+    } catch {
       heatmapLoading = false
       heatmapAvailable = false
       showHeatmap.value = false
@@ -1138,7 +1138,7 @@ function updateHeatmap() {
       data: heatmapData,
       max: Math.max(8, Math.ceil(maxPrice)),
     })
-  } catch (e) {
+  } catch {
     heatmapAvailable = false
     showHeatmap.value = false
     clearHeatmap()
@@ -1152,7 +1152,7 @@ function clearHeatmap() {
   try {
     if (typeof heatmap.hide === 'function') heatmap.hide()
     heatmap.setMap(null)
-  } catch (e) {
+  } catch {
     // 销毁失败不影响主链路
   }
   heatmap = null
@@ -1191,7 +1191,7 @@ function positionPopup() {
         top = Math.min(Math.max(p.y - 24, 8), Math.max(h - 150, 8))
       }
     }
-  } catch (e) {
+  } catch {
     // 转换失败保留居中兜底位置
   }
   popup.style = { left: `${left}px`, top: `${top}px` }
@@ -1256,14 +1256,14 @@ function focusSelectedPoint(data, kind) {
         && !bounds.contains(new window.AMap.LngLat(lng, lat))) {
       map.panTo([lng, lat])
     }
-  } catch (e) {
+  } catch {
     clearSelectedPoint()
   }
 }
 
 function clearSelectedPoint() {
   if (!selectedMarker) return
-  try { selectedMarker.setMap(null) } catch (e) { /* 地图可能已销毁 */ }
+  try { selectedMarker.setMap(null) } catch { /* 地图可能已销毁 */ }
   selectedMarker = null
 }
 
@@ -1302,7 +1302,7 @@ function openClusterPopup(p, offset = 0) {
   let leaves = []
   try {
     leaves = idx?.getLeaves(clusterId, pageSize, offset) || []
-  } catch (e) {
+  } catch {
     leaves = []
   }
   const items = leaves
@@ -1352,7 +1352,7 @@ function zoomIntoCluster(data) {
       const z = idx.getClusterExpansionZoom(data.clusterId)
       if (Number.isFinite(z)) target = Math.max(z, current + 1)
     }
-  } catch (e) {
+  } catch {
     target = current + 1
   }
   const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, target))
@@ -1449,7 +1449,7 @@ function stopBoxSelect(clearRect = true) {
       // 画完（clearRect=false）只退出绘制状态并保留矩形；
       // 主动取消（clearRect=true）则连半成品覆盖物一起清掉，避免残留在地图上。
       mouseTool.close(clearRect)
-    } catch (e) {
+    } catch {
       // 忽略关闭异常
     }
   }

@@ -21,7 +21,7 @@ function readToken() {
       localStorage.removeItem(LEGACY_TOKEN_KEY)
       return legacy
     }
-  } catch (e) {
+  } catch {
     // 隐私模式 / 非浏览器环境下 storage 不可用，忽略即可
   }
   return ''
@@ -38,7 +38,7 @@ export function setAdminToken(token) {
     else sessionStorage.removeItem(TOKEN_KEY)
     // 设置新令牌时顺手清掉旧键，避免 localStorage 里残留明文
     localStorage.removeItem(LEGACY_TOKEN_KEY)
-  } catch (e) {
+  } catch {
     // 忽略 storage 不可用
   }
 }
@@ -47,7 +47,7 @@ export function clearAdminToken() {
   try {
     sessionStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(LEGACY_TOKEN_KEY)
-  } catch (e) {
+  } catch {
     // 忽略 storage 不可用
   }
 }

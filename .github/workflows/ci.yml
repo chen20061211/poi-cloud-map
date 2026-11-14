@@ -87,6 +87,9 @@ jobs:
       - name: 单测（node --test）
         run: npm test
 
+      - name: 静态检查（ESLint：未定义变量 / 重复键 / 不可达代码 / ==）
+        run: npx eslint .
+
       - name: 生产构建
         run: npm run build
 

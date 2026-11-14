@@ -14,7 +14,7 @@ export function boundsToBbox(bounds) {
     if (!sw || !ne) return null
     const vals = [sw.getLng?.(), sw.getLat?.(), ne.getLng?.(), ne.getLat?.()]
     return vals.every((v) => typeof v === 'number' && Number.isFinite(v)) ? vals : null
-  } catch (e) {
+  } catch {
     // 地图正在缩放 / 已销毁，角点访问可能抛错，同样按「视野暂不可读」处理
     return null
   }

@@ -59,10 +59,17 @@ Step 'frontend: npm test' {
   Pop-Location
 }
 
-Step 'frontend: npm run build' {
+Step 'frontend: eslint + npm run build' {
   Push-Location -LiteralPath "$repo\frontend"
+  $code = 0
+  # 前端此前完全没有静态检查（docs/决赛/CI说明.md 里记过这个缺口）。
+  # 只开「能抓真 bug」的规则：no-undef / no-dupe-keys / no-unreachable / no-debugger / eqeqeq。
+  npx eslint .
+  if ($LASTEXITCODE -ne 0) { $code = 1 }
   npm run build
+  if ($LASTEXITCODE -ne 0) { $code = 1 }
   Pop-Location
+  $global:LASTEXITCODE = $code
 }
 
 Step 'frontend: playwright e2e' {

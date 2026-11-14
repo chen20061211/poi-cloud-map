@@ -19,11 +19,11 @@ npm 依赖零漏洞。**
 | 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
 | 5 | 前端单测 | `npm test`（`node --test`） | **55 pass / 0 fail** |
-| 6 | 前端生产构建 | `npm run build` | **103 modules，dist 正常** |
+| 6 | 前端静态检查 + 生产构建 | `npx eslint .` + `npm run build` | **0 告警 / 0 错误**；**103 modules，dist 正常** |
 | 7 | 浏览器级 e2e | `npx playwright test` | **9 passed（约 12s）** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
 | 9 | 部署制品与高可用静态检查 | `docker compose config`（两份编排）+ `python scripts/check_ha_config.py` + `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；两个副本按自己端口探活、备副本关调度、upstream 两个 server + 被动健康检查 + 请求改派都在；脚本无语法错）|
-| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（234 / 85% / 30 / 55 / 9 / 110 只写在 `docs/决赛/构建/metrics.json` 一处） |
+| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（271 / 85% / 30 / 55 / 9 / 103 只写在 `docs/决赛/构建/metrics.json` 一处） |
 
 第 1 项只开 `E9 + F` 两类规则（`backend/pyproject.toml`）：能抓的是语法错误、未定义名、
 未使用的导入/变量、重复定义——即"会真的坏掉"的问题；不开 isort / black 类纯风格规则，
@@ -158,6 +158,8 @@ npm 依赖零漏洞。**
 - **Gitee Go 平台侧未开通**：YAML 已就绪，但从未在 Gitee 上真实触发过一次，
   不能声称「CI 已上线」；
 - 真实覆盖率上传到 Codecov 之类没有配置，覆盖率以本地报告与 CI 产物 XML 为准；
-- **前端没有接 ESLint / Prettier**：`.vue` 的规范目前靠三层东西兜——构建（vite 编译不过就红）、
-  `tests/templateBindings.test.js`（模板标识符必须是真实绑定）、55 项行为测试与 9 条 e2e。
-  这能挡住"会坏掉"的问题，但挡不住风格类不一致；把它写在这里，而不是让人以为前后端都有 lint。
+- **前端 ESLint 只覆盖 `.js`，不覆盖 `.vue` 模板**：`eslint.config.js` 开的是「能抓真 bug」的一组规则
+  （`no-undef` / `no-dupe-keys` / `no-unreachable` / `no-debugger` / `eqeqeq`），跑下来 27 处告警全是
+  `catch (e)` 里没用到 `e`，已统一改成可选绑定 `catch {`，现在 0 告警。`.vue` 模板没进 lint 是因为要额外的
+  `vue-eslint-parser`；模板这块由 `tests/templateBindings.test.js`（编译期断言没有 `_ctx.<name>` 残留）兜底。
+  **没有接 Prettier**：格式一致性不做强约束，避免决赛前产生大面积无意义 diff。
