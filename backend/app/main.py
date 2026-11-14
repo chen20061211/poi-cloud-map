@@ -338,10 +338,22 @@ def health_api():
     return _health_response()
 
 
-@app.api_route("/health", methods=["GET", "HEAD"], tags=["system"],
+@app.api_route("/health", methods=["GET"], tags=["system"],
                summary="健康检查（容器内部探活）")
 def health():
     """探活 + 依赖状态。数据库不可用时返回 503，供 Compose healthcheck / 前端状态灯使用。"""
+    return _health_response()
+
+
+@app.head("/health", tags=["system"], include_in_schema=False)
+def health_head():
+    """HEAD 探活（不单独进文档）。
+
+    GET 与 HEAD 必须拆成两个路由：FastAPI 给 ``api_route(methods=["GET","HEAD"])``
+    的两个方法生成同一个 operationId（``函数名_路径``，不含 method），
+    生成 OpenAPI 时会打 ``Duplicate Operation ID`` 警告，Swagger UI 里也会出现
+    两个指向同一锚点的折叠项。拆开后 operationId 各自唯一，文档干净。
+    """
     return _health_response()
 
 

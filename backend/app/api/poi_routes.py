@@ -24,6 +24,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.schemas import (BankPageOut, BoundsOut, CommunityPageOut, MapPointsOut,
+                             SearchOut)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redaction import redact_text
@@ -231,7 +233,8 @@ def estimate_estate_fields(_: None = Depends(require_admin),
 
 
 # ============ 列表查询 ============
-@router.get("/banks", summary="银行网点列表（筛选 / 排序 / 分页）")
+@router.get("/banks", summary="银行网点列表（筛选 / 排序 / 分页）",
+            response_model=BankPageOut)
 def get_banks(
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
@@ -252,7 +255,8 @@ def get_banks(
     )
 
 
-@router.get("/communities", summary="小区列表（价格 / 年代 / 分页）")
+@router.get("/communities", summary="小区列表（价格 / 年代 / 分页）",
+            response_model=CommunityPageOut)
 def get_communities(
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
@@ -279,7 +283,8 @@ def get_communities(
 
 
 # ============ 地址 / 名称搜索（本地库，零高德配额）============
-@router.get("/search", summary="地址 / 名称智能搜索（模糊 + 拼音 + 距离）")
+@router.get("/search", summary="地址 / 名称智能搜索（模糊 + 拼音 + 距离）",
+            response_model=SearchOut)
 def search_pois(
     keyword: str = Query(..., min_length=1, max_length=100,
                          description="地址、名称、银行简称或拼音首字母"),
@@ -382,7 +387,8 @@ def _map_etag(version_id: int, city: str | None, district: str | None,
 
 
 # ============ 地图查询 ============
-@router.get("/map", summary="地图点位（按图层返回经纬度，支持视野裁剪+重要度抽稀）")
+@router.get("/map", summary="地图点位（按图层返回经纬度，支持视野裁剪+重要度抽稀）",
+            response_model=MapPointsOut)
 def get_map_points(
     request: Request,
     city: str | None = Query(None, max_length=64),
@@ -404,6 +410,11 @@ def get_map_points(
     响应内容 + 查询维度 ETag：用实际响应内容的 sha256 摘要叠加全部查询维度
     生成，不再依赖最新版本号；数据未变化时返回 304 只省传输、不省校验请求，
     内容一变 ETag 立即变，因此抓取 / 审核 / 预估后地图能立即反映最新数据。
+
+    说明：本接口声明了 ``response_model`` 只为让 Swagger 有字段级契约；实际
+    返回的是自己构造的 ``JSONResponse``（要挂 ETag / Cache-Control 并支持
+    304），FastAPI 遇到直接返回的 Response 不会再做一次校验序列化，
+    行为与初赛版本完全一致，延迟没有增加。
     """
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
@@ -445,7 +456,8 @@ def get_map_points(
 
 
 # ============ 地图框选查询 ============
-@router.get("/bounds", summary="框选查询：返回矩形范围内的银行 / 小区")
+@router.get("/bounds", summary="框选查询：返回矩形范围内的银行 / 小区",
+            response_model=BoundsOut)
 def points_in_bounds(
     min_lng: float = Query(..., ge=73, le=135, description="矩形西南角经度"),
     min_lat: float = Query(..., ge=3, le=54, description="矩形西南角纬度"),
@@ -499,12 +511,21 @@ def nearby_communities(
 @router.get("/stats/bank-density", summary="各区县银行网点密度")
 def bank_density(city: str | None = Query(None, max_length=64),
                  db: Session = Depends(get_db)):
+    """各区县银行网点数量（``{district, count}``），供统计页柱状图使用。
+
+    只统计 ``is_active`` 的点位；区县为空的归入「未知」一组，不会被静默丢掉。
+    """
     return {"items": poi_service.bank_density_stats(db, city)}
 
 
 @router.get("/stats/price-distribution", summary="小区均价分布")
 def price_distribution(city: str | None = Query(None, max_length=64),
                        db: Session = Depends(get_db)):
+    """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万）。
+
+    档位是公开报道里常用的分段，不随数据漂移；均价为 NULL 的小区不计入任何
+    桶（``estimated`` 预估值参与统计，``source`` 原样保留在明细接口里）。
+    """
     return {"items": poi_service.price_distribution(db, city)}
 
 
@@ -536,6 +557,12 @@ def data_versions(
 
 @router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
 def hot_regions(db: Session = Depends(get_db)):
+    """查询次数最多的区县排名，用来证明「查询热点 → 下一轮定向重抓」不是画饼。
+
+    统计口径是全部 ``query_logs`` 里 ``district`` 非空的分组计数（不设时间窗，
+    因此是累计值而非最近 N 天），默认取前 10；定时调度器按这里的排名挑选下一轮
+    抓取的 district，所以本接口既是统计图表的数据源，也是闭环的输入。
+    """
     return {"items": feedback_service.hot_query_regions(db)}
 
 

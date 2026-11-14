@@ -1,0 +1,78 @@
+name: ci
+
+# 决赛 CI：每次 push / PR 都跑同一组检查，任何一项红就整体红。
+# 说明：仓库托管在 Gitee，本文件是标准 GitHub Actions 语法，可直接在 GitHub 镜像仓
+# 或 Gitee 的镜像仓跑通；Gitee Go 侧开通后按 scripts/ci-local.ps1 里的同一组命令配置
+# 即可（命令清单逐条一致，见 docs/决赛/CI说明.md）。本地等价脚本不依赖任何平台。
+
+on:
+  push:
+    branches: [final, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    name: backend（单测 + 覆盖率 + HTTP 冒烟 + 依赖扫描）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: 安装依赖（含测试与审计工具）
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest-cov pip-audit
+
+      - name: 单元测试 + 覆盖率
+        run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml
+
+      - name: HTTP 冒烟（临时 SQLite 起真实应用）
+        run: python scripts/smoke_http.py
+
+      - name: 依赖漏洞扫描（Python）
+        # 有漏洞即失败：不掩盖、不降级为 warning
+        run: python -m pip_audit -r requirements.txt --desc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+          if-no-files-found: error
+
+  frontend:
+    name: frontend（单测 + 构建 + 依赖扫描）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 单测（node --test）
+        run: npm test
+
+      - name: 生产构建
+        run: npm run build
+
+      - name: 依赖漏洞扫描（npm）
+        # high / critical 才算失败：moderate 在 vite 工具链里常见且不进入产物
+        run: npm audit --audit-level=high
