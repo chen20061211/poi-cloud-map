@@ -213,6 +213,8 @@
             <span class="conf-text">参考可信度 {{ Math.round(popup.data.confidence * 100) }}%</span>
           </div>
         </div>
+        <!-- 价格构成：把均价拆成基准带 / 特征加成 / 波动带 / 可信度，点开才请求 -->
+        <PriceExplain v-if="popup.data.avg_price" :community-id="popup.data.id" />
         <div class="field-group">
           <p v-if="popup.data.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ popup.data.built_year }} 年建成</p>
           <p v-if="popup.data.property_fee"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h11V21l-1.8-1.4L14 21l-2-1.4L10 21l-1.7-1.4L6.5 21zM9.5 8h5M9.5 12h5"/></svg>物业费 {{ popup.data.property_fee }} 元/㎡·月</p>
@@ -338,6 +340,7 @@
 <script setup>
 // 视图只负责「装配」：模板 + 样式 + 把逻辑模块导出的绑定解构出来。
 // 具体实现（地图生命周期 / 图层渲染 / 搜索 / 定位 / 信息卡 / 框选 / 热力图）见 ./map/useMapView.js
+import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import { useMapView } from './map/useMapView.js'
 

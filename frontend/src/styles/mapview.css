@@ -29,17 +29,18 @@
   flex: 1;
   min-width: 0;
   height: 38px;
-  background: var(--glass);
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(6px);
 
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-1);
   overflow: hidden;
-  transition: border-color 0.16s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .search-box:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  box-shadow: var(--ring), var(--shadow-1);
 }
 .search-inp {
   flex: 1;
@@ -53,15 +54,16 @@
 }
 .search-btn {
   border: none;
-  background: var(--brand);
+  background: var(--brand-grad);
   color: var(--brand-ink);
   font-weight: 600;
   padding: 0 18px;
   font-size: 13px;
   white-space: nowrap;
+  transition: filter 0.16s ease;
 }
 .search-btn:hover {
-  background: var(--brand-400);
+  filter: brightness(1.06);
 }
 .search-btn:disabled {
   opacity: 0.55;
@@ -232,32 +234,36 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 14px;
+  height: 34px;
+  padding: 0 13px;
   border-radius: var(--radius-sm);
-  background: var(--glass);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(6px);
 
   border: 1px solid var(--border);
   box-shadow: var(--shadow-1);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--t2);
-  transition: all 0.16s ease;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .layer-btn:hover {
   color: var(--t1);
   border-color: var(--border-strong);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.07), 0 8px 18px rgba(15, 23, 42, 0.08);
 }
 .layer-btn.on {
-  border-color: var(--brand);
-  color: var(--brand);
-  background: var(--brand-50);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--brand-600);
+  background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.12), 0 6px 16px rgba(37, 99, 235, 0.14);
 }
 .layer-btn.ghost {
   color: var(--t3);
 }
 .layer-btn.box.active {
-  border-color: var(--brand);
-  color: var(--brand);
-  background: var(--brand-50);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--brand-600);
+  background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
 }
 .box-panel {
   right: 16px;
@@ -313,17 +319,24 @@
   background: var(--glass);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-2);
-  padding: 16px 18px;
-  min-width: 200px;
-  max-width: min(300px, calc(100vw - 32px));
+  box-shadow: var(--shadow-3);
+  padding: 16px 18px 14px;
+  min-width: 220px;
+  /* 价格构成需要横向空间：基准带 / 区间的两端数字不换行才读得顺 */
+  max-width: min(340px, calc(100vw - 32px));
   /* 小区卡片字段较多，短屏幕 / 贴面板时保证底部不被裁切 */
   max-height: calc(100% - 24px);
   overflow-y: auto;
+  animation: pop-in 0.16s ease both;
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .info-popup h4 {
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 700;
+  line-height: 1.35;
   margin-bottom: 8px;
   padding-right: 20px;
   word-break: break-word;
@@ -364,21 +377,26 @@
 
 /* ---- 价格 hero 区 ---- */
 .price-hero {
-  margin: 0 -6px 10px;
-  padding: 10px 12px;
-  background: linear-gradient(135deg, var(--accent-50), transparent 70%);
-  border: 1px solid rgba(13, 148, 136, 0.18);
+  margin: 0 -8px 10px;
+  padding: 11px 13px 12px;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(13, 148, 136, 0.14), transparent 62%),
+    linear-gradient(180deg, #fbfefd 0%, #f4fbf9 100%);
+  border: 1px solid rgba(13, 148, 136, 0.22);
   border-radius: var(--radius-sm);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset;
 }
 .price-main {
   display: flex;
   align-items: baseline;
   gap: 3px;
+  flex-wrap: wrap;
 }
 .price-num {
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--accent);
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #0b7c72;
   line-height: 1;
 }
 .price-unit {
@@ -387,21 +405,22 @@
 }
 /* 经验波动带：区间条在全市价格标尺上的位置 */
 .price-band {
-  margin-top: 8px;
+  margin-top: 9px;
 }
 .band-track {
   position: relative;
   height: 6px;
-  border-radius: 3px;
-  background: var(--surface-muted);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #eef2f7, #e2e8f0);
   overflow: hidden;
 }
 .band-seg {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 3px;
-  background: linear-gradient(90deg, var(--accent-400, #2dd4bf), var(--accent));
+  border-radius: 999px;
+  background: var(--accent-grad);
+  box-shadow: 0 0 0 1px rgba(13, 148, 136, 0.18) inset;
 }
 .band-label {
   margin-top: 4px;
@@ -694,10 +713,12 @@
   padding: 6px 11px;
   font-size: 11px;
   color: var(--t2);
-  background: var(--glass);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(6px);
 
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
   pointer-events: none;
 }
 .map-readout .z {
@@ -731,9 +752,10 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: var(--glass);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 6px;
   box-shadow: var(--shadow-2);
 }

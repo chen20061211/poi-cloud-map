@@ -379,12 +379,17 @@ const donutSegs = computed(() => {
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
 .stat-card {
-  background: var(--surface);
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px;
   box-shadow: var(--shadow-1);
   min-width: 0;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.stat-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-2);
 }
 /* 卡片标题：左侧信号条 */
 .stat-card h4 {
@@ -392,7 +397,7 @@ const donutSegs = computed(() => {
   font-size: 14px;
   letter-spacing: 0.02em;
   margin-bottom: 14px;
-  padding-left: 10px;
+  padding-left: 11px;
 }
 .stat-card h4::before {
   content: "";
@@ -402,7 +407,7 @@ const donutSegs = computed(() => {
   bottom: 2px;
   width: 3px;
   border-radius: 2px;
-  background: var(--brand);
+  background: var(--brand-grad);
 }
 /* 图表摘要：总量 + 峰值，先给结论再看图形 */
 .chart-sum {
@@ -462,10 +467,10 @@ const donutSegs = computed(() => {
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .bar-fill.bank {
-  background: linear-gradient(90deg, var(--brand-400), var(--brand));
+  background: linear-gradient(90deg, #7aa7ff 0%, var(--brand) 60%, var(--brand-600) 100%);
 }
 .bar-fill.hot {
-  background: linear-gradient(90deg, #fbbf24, var(--series-hot));
+  background: linear-gradient(90deg, #fcd34d 0%, var(--series-hot) 70%, #d97706 100%);
 }
 /* 热点名次徽章：1 金 2 银 3 铜，其余灰 */
 .rank-badge {

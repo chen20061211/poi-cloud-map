@@ -27,7 +27,12 @@ export default defineConfig({
     // 也顺带证明「e2e 跑的就是要交付的那份代码」。
     command: 'npm run build && npm run preview -- --port 5199 --strictPort',
     url: 'http://127.0.0.1:5199',
-    reuseExistingServer: true,
+    // 必须每次起一个新的 preview：reuseExistingServer 会「只要 5199 有东西在听就复用」，
+    // 而本机可能残留一个 `npm run dev`（开发服务器按需编译整棵依赖树），
+    // 于是 e2e 实际跑在 dev 上、单次 goto 顶到 45s 超时——这正是之前两次
+    // 「随机某条用例 page.goto 超时」的真根因。端口被占时宁可报错，
+    // 也不要悄悄测到一份「不是本次构建产物」的旧服务。
+    reuseExistingServer: false,
     timeout: 90_000,
     stdout: 'ignore',
     stderr: 'pipe',

@@ -510,6 +510,37 @@ def nearby_banks(
     return result
 
 
+@router.get("/community/{community_id}/price-explain",
+            summary="某个小区均价的构成解释（基准 / 特征 / 区间 / 可信度）")
+def community_price_explain(community_id: int, db: Session = Depends(get_db)):
+    """把入库均价拆成可逐条核对的构成项。
+
+    **公开只读**。返回：板块 / 区县公开基准带、名称与配套特征加成（逐条列出）、
+    入库点估计、经验波动带、启发式可信度拆分，以及口径边界。解释与
+    ``estimate_one`` 使用同一套权重表（``feature_factors``），不会出现
+    「解释里 +18%、计算时 +15%」这类口径漂移；无均价的小区返回 409。
+    """
+    from app.models.poi import Community
+
+    c = db.get(Community, community_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="小区不存在")
+    if c.avg_price is None:
+        raise HTTPException(status_code=409, detail="该小区尚无均价，暂无可解释的构成")
+    info = estate_service.explain_price(
+        district=c.district, name=c.name, facilities=c.facilities,
+        lng=c.lng, lat=c.lat,
+        price=c.avg_price, price_low=c.price_low, price_high=c.price_high,
+        confidence=c.confidence, source=c.source,
+    )
+    return {
+        "id": c.id, "name": c.name, "district": c.district,
+        "avg_price": c.avg_price, "price_low": c.price_low, "price_high": c.price_high,
+        "confidence": c.confidence, "source": c.source,
+        **info,
+    }
+
+
 @router.get("/bank/{bank_id}/nearby-communities", summary="某银行服务范围内小区")
 def nearby_communities(
     bank_id: int,

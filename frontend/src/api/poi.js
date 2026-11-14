@@ -154,6 +154,22 @@ export function fetchPointsInBounds(params = {}) {
   return http.get('/poi/bounds', { params }).then((r) => r.data)
 }
 
+// 房价构成解释：把某个小区的入库均价拆成「基准带 / 特征加成 / 波动带 / 可信度」。
+// 每次点开才请求（不预取）：一个小区一次，带 60s 内存缓存，同一卡片反复开合不重复打网络。
+const priceExplainCache = new Map()
+
+export function fetchPriceExplain(communityId) {
+  const key = String(communityId)
+  const hit = priceExplainCache.get(key)
+  if (hit && Date.now() - hit.at < 60000) return Promise.resolve(hit.data)
+  return http
+    .get(`/poi/community/${communityId}/price-explain`)
+    .then((r) => {
+      priceExplainCache.set(key, { data: r.data, at: Date.now() })
+      return r.data
+    })
+}
+
 // ============ 关联查询 ============
 export function fetchNearbyBanks(communityId, radius = 1000) {
   return http.get(`/poi/community/${communityId}/nearby-banks`, { params: { radius } }).then((r) => r.data)

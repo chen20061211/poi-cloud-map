@@ -178,14 +178,18 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   color: var(--accent);
   background: var(--accent-50);
-  border: 1px solid rgba(13, 148, 136, 0.32);
-  border-radius: 4px;
-  padding: 0 5px;
+  border: 1px solid rgba(13, 148, 136, 0.3);
+  border-radius: var(--radius-xs);
+  padding: 0 6px;
   cursor: pointer;
   white-space: nowrap;
   font-family: var(--font);
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
-.ps-badge:hover, .ps-badge.active { background: rgba(13, 148, 136, 0.18); }
+.ps-badge:hover, .ps-badge.active {
+  background: rgba(13, 148, 136, 0.16);
+  border-color: rgba(13, 148, 136, 0.5);
+}
 .ps-ico {
   width: 11px; height: 11px; flex: none;
   stroke: currentColor; fill: none; stroke-width: 1.8;
@@ -208,7 +212,7 @@ onBeforeUnmount(() => {
   color: var(--t1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-3);
   font-family: var(--font);
   font-size: 12px;
   line-height: 1.6;

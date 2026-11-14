@@ -82,6 +82,9 @@
             <span v-else-if="type === 'community' && item.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ item.built_year }}年</span>
             <button class="link-btn" :title="`对「${item.name}」提交纠错或补充`" @click="openFeedback(item)">纠错 / 补充</button>
           </div>
+          <!-- 价格构成：列表里也能就地拆开看（基准 / 特征 / 区间 / 可信度），
+               放在卡片末尾，避免打断「名称 → 价格 → 地址」的主视线 -->
+          <PriceExplain v-if="type === 'community' && item.avg_price" :community-id="item.id" />
         </div>
       </template>
     </div>
@@ -127,6 +130,7 @@ import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 import { createRequestGate } from '../utils/requestGate.js'
+import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 
 // load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
@@ -308,28 +312,29 @@ async function submitFeedback() {
 /* 筛选栏：一块浅色卡片，把散落在背景上的控件收拢到同一层级 */
 .filter-bar {
   margin-bottom: 16px;
-  padding: 14px;
-  background: var(--surface);
+  padding: 16px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-1);
 }
-.tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.tabs { display: flex; gap: 8px; margin-bottom: 14px; }
 .tab {
   padding: 8px 20px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-muted);
   border: 1px solid var(--border);
   color: var(--t2);
   font-size: 13px;
-  transition: all 0.16s ease;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
 }
 .tab:hover { color: var(--t1); border-color: var(--border-strong); }
 .tab.on {
-  background: var(--brand);
+  background: var(--brand-grad);
   color: var(--brand-ink);
   font-weight: 600;
-  border-color: var(--brand);
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.35);
 }
 .filters { display: flex; gap: 10px; flex-wrap: wrap; }
 .inp {
@@ -337,14 +342,15 @@ async function submitFeedback() {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-size: 13px;
-  background: var(--surface-muted);
+  background: #ffffff;
   color: var(--t1);
   min-width: 0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03) inset;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: var(--ring);
 }
 .inp.num { width: 120px; }
 .inp.sel { min-width: 112px; cursor: pointer; }
@@ -383,9 +389,10 @@ async function submitFeedback() {
 .c-price {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--accent);
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #0b7c72;
   line-height: 1;
   margin-left: auto;
   display: inline-flex;
@@ -397,8 +404,9 @@ async function submitFeedback() {
   font-size: 11px;
   font-weight: 500;
   color: var(--t3);
-  padding-left: 8px;
-  border-left: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
 }
 /* 价格来源徽章样式在 components/PriceSourceBadge.vue（列表与地图共用） */
 .c-addr { font-size: 12.5px; color: var(--t3); margin-top: 6px; word-break: break-word; }

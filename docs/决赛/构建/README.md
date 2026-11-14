@@ -42,7 +42,7 @@ $d.Close($false); $word.Quit()
 
 ## 事实来源
 
-文内所有数字（271 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 55 前端 / 9 条 Playwright / 21 路径 22 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
+文内所有数字（281 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 55 前端 / 11 条 Playwright / 22 路径 23 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
 
 ## 数字的单一来源
 
@@ -50,7 +50,7 @@ $d.Close($false); $word.Quit()
 
 ```json
 { "backend_tests": 234, "coverage_pct": 79, "http_smoke": 30,
-  "frontend_tests": 55, "e2e_tests": 9, "ci_steps": 10, "build_modules": 103 }
+  "frontend_tests": 55, "e2e_tests": 11, "ci_steps": 10, "build_modules": 105 }
 ```
 
 改数字的顺序是：先跑脚本拿到真实值 → 改 `metrics.json` → 改 `build_design_doc.py` 里引用到的表述

@@ -9,11 +9,17 @@
   --brand-50: rgba(37, 99, 235, 0.08);
   --brand-100: rgba(37, 99, 235, 0.16);
   --brand-ink: #f0f6ff;
+  /* 主色渐变：品牌标 / 主按钮 / 选中态共用，避免各处各调一个蓝 */
+  --brand-grad: linear-gradient(135deg, #2f6bf0 0%, #1d4ed8 100%);
 
   /* 强调色：青（小区点位 / 价格数据 / 次级强调） */
   --accent: #0d9488;
   --accent-400: #2dd4bf;
   --accent-50: rgba(13, 148, 136, 0.1);
+  --accent-grad: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
+  /* 数据温度：冷 → 热的统一序列，图例 / 堆叠条 / 环形图共用 */
+  --series-cool: #2563eb;
+  --series-teal: #0d9488;
 
   /* 第三数据序列（查询热度）：琥珀 */
   --series-hot: #f59e0b;
@@ -29,23 +35,33 @@
   --danger: #dc2626;
 
   /* 中性色：冷灰 slate 阶 */
-  --t1: #0f172a;
-  --t2: #475569;
+  --t1: #0b1220;
+  --t2: #43516b;
   --t3: #64748b;
   --t4: #94a3b8;
-  --border: #e2e8f0;
+  --border: #e3e9f2;
   --border-strong: #cbd5e1;
   --surface: #ffffff;
   --surface-2: #f8fafc;
   --surface-muted: #f1f5f9;
-  --bg: #eef2f7;
+  /* 背景不是纯灰：极淡的双向渐变 + 一层细网格，让大面积留白有「图纸感」 */
+  --bg: #eef2f9;
+  --bg-grad:
+    radial-gradient(1200px 600px at 8% -8%, rgba(37, 99, 235, 0.07), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(13, 148, 136, 0.06), transparent 55%),
+    linear-gradient(180deg, #f4f7fb 0%, #e9eff8 100%);
+  --grid-line: rgba(15, 23, 42, 0.045);
   --glass: #ffffff;
 
   /* 圆角与阴影：大圆角 + 三层柔和投影 */
-  --radius: 12px;
-  --radius-sm: 8px;
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.05);
-  --shadow-2: 0 4px 12px rgba(15, 23, 42, 0.08), 0 16px 48px rgba(15, 23, 42, 0.16);
+  --radius: 14px;
+  --radius-sm: 10px;
+  --radius-xs: 6px;
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.04), 0 3px 10px rgba(15, 23, 42, 0.05);
+  --shadow-2: 0 2px 6px rgba(15, 23, 42, 0.06), 0 14px 36px rgba(15, 23, 42, 0.12);
+  --shadow-3: 0 8px 20px rgba(15, 23, 42, 0.10), 0 28px 64px rgba(15, 23, 42, 0.18);
+  --ring: 0 0 0 3px rgba(37, 99, 235, 0.16);
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -75,9 +91,15 @@ body,
 body {
   font-family: var(--font);
   background: var(--bg);
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
+    var(--bg-grad);
+  background-size: 32px 32px, 32px 32px, 100% 100%;
   color: var(--t1);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 button {
@@ -121,18 +143,20 @@ textarea::placeholder {
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
-  transition: all 0.18s ease;
+  transition: background 0.18s ease, border-color 0.18s ease,
+    box-shadow 0.18s ease, transform 0.12s ease;
   white-space: nowrap;
 }
 
 .btn-primary {
-  background: var(--brand);
+  background: var(--brand-grad);
   color: var(--brand-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.3);
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.35), 0 6px 16px rgba(37, 99, 235, 0.18);
 }
 .btn-primary:hover {
-  background: var(--brand-600);
+  background: linear-gradient(135deg, #3b74f5 0%, #1e40af 100%);
+  box-shadow: 0 2px 4px rgba(37, 99, 235, 0.4), 0 10px 22px rgba(37, 99, 235, 0.22);
 }
 
 .btn-primary:active {

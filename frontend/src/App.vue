@@ -189,12 +189,15 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 16px;
   padding: 8px 14px;
-  background: var(--surface);
+  /* 半透明玻璃条：地图从下方透出一点冷色，比纯白更「有层次」，
+     但 0.94 仍足够不透明，不会让底图图钉干扰文字 */
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px) saturate(120%);
   border: 0;
   border-bottom: 1px solid var(--border);
   /* 全宽贴顶：左右也不再露出地图，避免把「横条」变成「两条竖条」 */
-  border-radius: 0 0 14px 14px;
-  box-shadow: var(--shadow-1);
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, var(--shadow-1);
 }
 
 .brand {
@@ -204,17 +207,17 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* 品牌标：品蓝渐变圆角方块 */
+/* 品牌标：蓝→青渐变圆角块（与地图上银行/小区两种点位色同源） */
 .seal {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--brand) 0%, var(--brand-400) 100%);
+  border-radius: 11px;
+  background: linear-gradient(135deg, #2f6bf0 0%, #0d9488 100%);
   color: #fff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28), 0 1px 0 rgba(255, 255, 255, 0.35) inset;
 }
 
 .seal span {
@@ -241,30 +244,32 @@ onBeforeUnmount(() => {
   gap: 2px;
   margin: 0 auto;
   padding: 3px;
-  background: var(--surface-muted);
+  background: linear-gradient(180deg, #f4f6fb 0%, #eef2f9 100%);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) inset;
 }
 
 .seg-item {
   padding: 7px 20px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--t2);
   font-size: 13px;
-  transition: all 0.16s ease;
+  transition: color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
   white-space: nowrap;
 }
 
 .seg-item:hover {
   color: var(--t1);
+  background: rgba(255, 255, 255, 0.7);
 }
 
 .seg-item.on {
-  background: var(--brand);
+  background: var(--brand-grad);
   color: var(--brand-ink);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.35);
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.4), 0 6px 14px rgba(37, 99, 235, 0.22);
 }
 
 /* 右侧状态 + 日期 */
@@ -381,11 +386,12 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--t2);
-  background: var(--surface-muted);
+  background: #fff;
   border: 1px solid var(--border);
   padding: 7px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 /* ============ 左侧抽屉 ============ */
@@ -394,29 +400,42 @@ onBeforeUnmount(() => {
   top: 76px;
   left: 12px;
   bottom: 12px;
-  width: min(600px, calc(100vw - 24px));
+  width: min(620px, calc(100vw - 24px));
   z-index: 35;
   display: flex;
   flex-direction: column;
-  background: var(--surface-2);
+  background: linear-gradient(180deg, #fbfcfe 0%, #f4f7fc 100%);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   overflow: hidden;
 }
 
 .drawer-head {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 18px 20px 14px;
-  background: var(--surface);
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   border-bottom: 1px solid var(--border);
 }
 
+/* 标题左侧的品牌短线：不抢视线，但让抽屉头部有明确的「起点」 */
+.drawer-head::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 20px;
+  bottom: 16px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand-grad);
+}
+
 .drawer-head h2 {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: 0.01em;
 }

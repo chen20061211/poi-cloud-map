@@ -229,6 +229,15 @@ onBeforeUnmount(() => {
   // 清理未触发的定时器 / 动画帧：搜索防抖、本地聚类重渲染、弹窗跟随
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   if (loadTimer) { clearTimeout(loadTimer); loadTimer = null }
+  // 空闲预热：requestIdleCallback 与 setTimeout 两种句柄都要能取消
+  if (warmupTimer) {
+    if (warmupIsIdle && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(warmupTimer)
+    } else {
+      clearTimeout(warmupTimer)
+    }
+    warmupTimer = null
+  }
   if (popupRaf) { cancelAnimationFrame(popupRaf); popupRaf = null }
   if (renderRetryTimer) { clearTimeout(renderRetryTimer); renderRetryTimer = null }
   if (pickPopupTimer) { clearTimeout(pickPopupTimer); pickPopupTimer = null }
@@ -752,6 +761,46 @@ async function loadPoints() {
     pageError.value = '点位加载失败：' + describeError(e)
   } finally {
     if (pointsGate.isCurrent(seq)) updating.value = false
+  }
+  scheduleWarmup()
+}
+
+// 图层预热：首屏只请求「当前开启」的图层，另一层等浏览器空闲时再拉一次，
+// 数据进缓存并建好索引，但不渲染。用户点开另一层时就是纯本地渲染，
+// 感知上从「等一次网络往返」变成「瞬间出现」——弱网 / 演示现场尤其明显。
+// 失败静默：预热是锦上添花，不能影响主流程，也不弹错。
+let warmupTimer = null
+let warmupIsIdle = false
+function scheduleWarmup() {
+  if (warmupTimer) return
+  const run = () => {
+    warmupTimer = null
+    warmUpLayers()
+  }
+  const idle = window.requestIdleCallback
+  warmupIsIdle = typeof idle === 'function'
+  warmupTimer = warmupIsIdle ? idle(run, { timeout: 2000 }) : setTimeout(run, 400)
+}
+
+async function warmUpLayers() {
+  const targets = ['bank', 'community'].filter((k) => !layers[k] && !layerCache[k].loaded)
+  for (const kind of targets) {
+    const cache = layerCache[kind]
+    try {
+      const res = await fetchMapPointsConditional({ city, layers: kind }, cache.etag)
+      if (res.notModified) continue
+      const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
+      cache.rows = rows
+      cache.etag = res.etag
+      cache.loaded = true
+      layerTotals[kind] = rows.length
+      // 索引一起建好；renderFromIndex 只读 clusterIndexes，不会因预热而提前画点
+      buildIndex(kind)
+      allBanks = layerCache.bank.rows
+      allCommunities = layerCache.community.rows
+    } catch {
+      // 预热失败不记录错误状态：用户真正开启该层时仍会走正常加载与报错路径
+    }
   }
 }
 
