@@ -1,8 +1,8 @@
 {
   "as_of": "2026-11-14",
   "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。",
-  "backend_tests": 234,
-  "coverage_pct": 79,
+  "backend_tests": 271,
+  "coverage_pct": 85,
   "http_smoke": 30,
   "frontend_tests": 55,
   "e2e_tests": 9,

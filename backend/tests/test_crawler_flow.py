@@ -1,0 +1,206 @@
+"""抓取编排与启动自愈的回归。
+
+为什么单独补这一层：``crawler.py`` 里真正决定「闭环会不会断」的不是字段清洗
+（那部分已有测试），而是 ``run_crawl`` 的编排——槽位有界并发、配额耗尽快速失败、
+后台线程异常后任务不能永远卡在 running、服务重启要把上次残留的 running 任务收尾。
+这些路径以前一行自动化都没有，全靠人工触发验证；其中「配额快速失败路径漏释放槽位」
+和「异常后不 rollback 导致任务永远 running」都是真出过的事故形态。
+"""
+
+import os
+import sys
+import threading
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app.core.database import Base  # noqa: E402
+from app.models.poi import CrawlTask, DataVersion  # noqa: E402
+from app.services import crawler  # noqa: E402
+
+import app.models.poi  # noqa: E402,F401  注册模型
+
+
+def _factory():
+    engine = create_engine(
+        "sqlite+pysqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, future=True)
+
+
+class _InlineThread:
+    """把后台线程变成同步执行：断言就不用 sleep/轮询去等线程跑完。"""
+
+    def __init__(self, target=None, daemon=None, **_kw):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+@pytest.fixture()
+def db_factory(monkeypatch):
+    factory = _factory()
+    monkeypatch.setattr(crawler, "SessionLocal", factory)
+    monkeypatch.setattr(crawler, "threading", type(
+        "shim", (), {"Thread": _InlineThread, "Lock": threading.Lock}
+    ))
+    return factory
+
+
+@pytest.fixture(autouse=True)
+def _reset_slots():
+    # 每个用例前后都把槽位还干净，避免上一例的泄漏污染下一例
+    yield
+    while True:
+        try:
+            crawler._crawl_slots.release()
+        except ValueError:
+            break
+
+
+def _tasks(factory):
+    db = factory()
+    try:
+        return db.query(CrawlTask).order_by(CrawlTask.id).all()
+    finally:
+        db.close()
+
+
+def test_run_crawl_end_to_end_writes_counts_and_version(db_factory, monkeypatch):
+    calls = []
+
+    async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
+        calls.append((district, keyword, poi_types))
+        return 7, 3, None
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", fake_crawl)
+    task_id = crawler.run_crawl("bank")
+
+    tasks = _tasks(db_factory)
+    assert len(tasks) == 1
+    task = tasks[0]
+    assert task.id == task_id
+    assert task.status == "done"
+    assert task.new_count == 3 * len(calls)
+    assert task.total_count == 7 * len(calls)
+    assert task.error in ("", None)
+    assert task.version_id is not None
+    assert len(calls) == len(crawler.BANK_KEYWORDS)
+
+
+def test_run_crawl_partial_errors_do_not_mark_failed(db_factory, monkeypatch):
+    async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
+        if keyword == crawler.BANK_KEYWORDS[0]:
+            return 0, 0, "网络错误"
+        return 4, 1, None
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", fake_crawl)
+    crawler.run_crawl("bank")
+
+    task = _tasks(db_factory)[0]
+    # 只失败一路、但有数据入库 → 任务仍算 done，错误留在 error 里
+    assert task.status == "done"
+    assert "网络错误" in task.error
+    assert task.new_count > 0
+
+
+def test_run_crawl_all_empty_with_error_marks_failed(db_factory, monkeypatch):
+    async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
+        return 0, 0, "返回格式异常"
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", fake_crawl)
+    crawler.run_crawl("community", district="南山区")
+
+    task = _tasks(db_factory)[0]
+    assert task.status == "failed"
+    assert "返回格式异常" in task.error
+
+
+def test_run_crawl_exception_is_redacted_and_task_not_stuck(db_factory, monkeypatch):
+    async def boom(db, keyword, city, category, district=None, poi_types=None):
+        raise RuntimeError("https://restapi.amap.com/v3/place?key=SECRETKEY123 超时")
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", boom)
+    crawler.run_crawl("bank")
+
+    task = _tasks(db_factory)[0]
+    assert task.status == "failed"
+    # 原始 URL 与 Key 绝不进库：脱敏后只留可解释原因
+    assert "SECRETKEY123" not in (task.error or "")
+    assert "超时" in (task.error or "")
+
+    db = db_factory()
+    try:
+        versions = db.query(DataVersion).all()
+    finally:
+        db.close()
+    assert any(v.status == "failed" for v in versions)
+
+
+def test_quota_exhausted_short_circuits_without_thread(db_factory, monkeypatch):
+    monkeypatch.setattr(crawler, "_quota_block_remaining", lambda: 7200)
+    started = {"thread": False}
+
+    def fake_thread(**kw):
+        started["thread"] = True
+        return _InlineThread(**kw)
+
+    monkeypatch.setattr(crawler, "threading", type("shim", (), {"Thread": fake_thread, "Lock": threading.Lock}))
+
+    crawler.run_crawl("bank")
+
+    task = _tasks(db_factory)[0]
+    assert task.status == "failed"
+    assert "配额" in task.error
+    assert started["thread"] is False
+    # 关键：快速失败路径必须归还槽位，否则下一次抓取永远拿到 CrawlBusy
+    crawler.run_crawl("bank")
+
+
+def test_crawl_slot_is_bounded(db_factory, monkeypatch):
+    monkeypatch.setattr(crawler, "_crawl_slots", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(crawler, "_quota_block_remaining", lambda: 0)
+    crawler._crawl_slots.acquire(blocking=False)
+    try:
+        with pytest.raises(crawler.CrawlBusy):
+            crawler.run_crawl("bank")
+    finally:
+        crawler._crawl_slots.release()
+
+
+def test_recover_interrupted_tasks_only_once(db_factory, monkeypatch):
+    db = db_factory()
+    try:
+        db.add(CrawlTask(category="bank", city="深圳", district="", keyword="",
+                         trigger_type="manual", status="running", source="amap"))
+        db.commit()
+    finally:
+        db.close()
+
+    assert crawler.recover_interrupted_crawl_tasks() == 1
+    db = db_factory()
+    try:
+        task = db.query(CrawlTask).order_by(CrawlTask.id).first()
+        version_count = db.query(DataVersion).count()
+    finally:
+        db.close()
+    assert task.status == "failed"
+    assert "服务重启" in task.error
+    assert version_count == 1
+
+    # 正常重启不制造版本噪音
+    assert crawler.recover_interrupted_crawl_tasks() == 0
+    db = db_factory()
+    try:
+        assert db.query(DataVersion).count() == 1
+    finally:
+        db.close()

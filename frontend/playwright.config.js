@@ -5,7 +5,9 @@ import { defineConfig, devices } from '@playwright/test'
 // 因此这条冒烟在任何机器上都能跑，不会往线上库写 query_logs。
 export default defineConfig({
   testDir: './tests-e2e',
-  timeout: 30_000,
+  // 30s 在冷启动时不够：第一次 goto 要等 vite 现场编译整棵依赖树，机器一忙就顶到超时，
+  // 表现成「page.goto: Test timeout」这种和断言完全无关的报错（真在 CI 里踩过一次）。
+  timeout: 45_000,
   expect: { timeout: 8_000 },
   fullyParallel: false,
   workers: 1,
@@ -19,11 +21,14 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
   },
   webServer: {
-    // dev 模式下 vue 单文件组件才带源码定位；preview 需要先 build，冒烟没必要等
-    command: 'npm run dev -- --port 5199 --strictPort',
+    // 用「先 build 再 preview」而不是 dev server：dev 模式按需编译整棵依赖树，
+    // 冷启动时单次 goto 能顶到 40s+，CI 里会随机把某条用例拖成「page.goto 超时」
+    // （踩过两次，失败用例每次都不一样）。preview 服务的是构建产物，每次加载都在百毫秒级，
+    // 也顺带证明「e2e 跑的就是要交付的那份代码」。
+    command: 'npm run build && npm run preview -- --port 5199 --strictPort',
     url: 'http://127.0.0.1:5199',
     reuseExistingServer: true,
-    timeout: 60_000,
+    timeout: 90_000,
     stdout: 'ignore',
     stderr: 'pipe',
   },

@@ -82,7 +82,7 @@ Step 'frontend: npm audit (high+)' {
   Pop-Location
 }
 
-Step 'deploy: compose config + shell syntax' {
+Step 'deploy: compose config + HA 静态断言 + shell syntax' {
   Push-Location -LiteralPath $repo
   $code = 0
   # Parse YAML only, do not start containers: this proves the YAML anchors (<<: *x)
@@ -106,6 +106,11 @@ Step 'deploy: compose config + shell syntax' {
   } else {
     Write-Host 'bash not found, shell syntax check skipped'
   }
+  # 附加分「高可用 +3」的本地可验证部分：两个副本、按自己端口探活、备副本关调度、
+  # upstream 两个 server + 被动健康检查 + 请求改派、脚本关键动作都在。
+  # 运行期证据（kill 演练、pg_dump 恢复）只能在服务器上产生，脚本里明说。
+  & $py scripts\check_ha_config.py
+  if ($LASTEXITCODE -ne 0) { $code = 1 }
   Pop-Location
   $global:LASTEXITCODE = $code
 }

@@ -48,10 +48,17 @@ jobs:
         run: python -m pip_audit -r requirements.txt --desc
 
       - name: 文档数字一致性（决赛文档 vs metrics.json）
-        # 文档里的 234 / 79% / 55 / 9 等数字只在 docs/决赛/构建/metrics.json 写一次；
+        # 文档里的 271 / 85% / 55 / 9 等数字只在 docs/决赛/构建/metrics.json 写一次；
         # 六份文档缺一处就红，避免评委读到两个互相矛盾的数字。
         working-directory: .
         run: python scripts/check_docs_numbers.py
+
+      - name: 高可用配置静态断言（附加分「高可用 +3」）
+        # 只断言「配置里能证明的事」：两个副本 / 按自己端口探活 / 备副本关调度 /
+        # upstream 两个 server + 被动健康检查 + 请求改派 / 演练与备份脚本关键动作。
+        # 运行期证据（kill 演练、pg_dump 恢复）只能在服务器上跑，脚本里明说。
+        working-directory: .
+        run: python scripts/check_ha_config.py
 
       - uses: actions/upload-artifact@v4
         with:
@@ -89,7 +96,8 @@ jobs:
 
       - name: 浏览器级 e2e（Playwright，9 条）
         # 全 /api 由 route mock，假 AMap 顶替高德 JS API → 不需要后端服务与 AMAP_KEY。
-        # webServer 会自动起 vite dev（端口 5199），跑完自动关。
+        # webServer 会先 build、再 preview（端口 5199），跑完自动关；
+        # 用 preview 而不是 dev，是因为 dev 冷启动按需编译会让某条 goto 超时（详见 docs/决赛/CI说明.md）。
         run: npx playwright test --reporter=line
 
       - name: 依赖漏洞扫描（npm）

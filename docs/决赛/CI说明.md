@@ -6,7 +6,7 @@
 ## 一句话结论
 
 **同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
-后端 234 项单测全过、覆盖率 79%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
+后端 271 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
 Python 依赖零已知漏洞、前端 55 项单测 + 构建 + 9 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
@@ -15,15 +15,15 @@ npm 依赖零漏洞。**
 | # | 检查 | 命令 | 本次结果 |
 |---|---|---|---|
 | 1 | 后端静态检查（ruff） | `python -m ruff check app tests scripts` | **All checks passed!**（E9 语法 + F 未定义名/未使用导入） |
-| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **234 passed**，总覆盖率 **79%** |
+| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **271 passed**，总覆盖率 **85%** |
 | 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
 | 5 | 前端单测 | `npm test`（`node --test`） | **55 pass / 0 fail** |
 | 6 | 前端生产构建 | `npm run build` | **103 modules，dist 正常** |
 | 7 | 浏览器级 e2e | `npx playwright test` | **9 passed（约 12s）** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
-| 9 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本无语法错） |
-| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（234 / 79% / 30 / 55 / 9 / 110 只写在 `docs/决赛/构建/metrics.json` 一处） |
+| 9 | 部署制品与高可用静态检查 | `docker compose config`（两份编排）+ `python scripts/check_ha_config.py` + `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；两个副本按自己端口探活、备副本关调度、upstream 两个 server + 被动健康检查 + 请求改派都在；脚本无语法错）|
+| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（234 / 85% / 30 / 55 / 9 / 110 只写在 `docs/决赛/构建/metrics.json` 一处） |
 
 第 1 项只开 `E9 + F` 两类规则（`backend/pyproject.toml`）：能抓的是语法错误、未定义名、
 未使用的导入/变量、重复定义——即"会真的坏掉"的问题；不开 isort / black 类纯风格规则，
@@ -79,7 +79,25 @@ npm 依赖零漏洞。**
   （新增第 10 步时就踩到，`pwsh 7` 解同一份文件却正常，很容易误判成"脚本写错了"）。
   现在文件头固定带 BOM，5.1 与 7 都能跑。
 
-## 覆盖率怎么读（79% 不是「盖了 79% 的业务」）
+## 编排层补的 37 项后端用例（11-14 三轮）
+
+前面的用例主要测「函数对不对」，但闭环最容易断的地方在**编排**——抓取线程、配额、审核事务。
+这 37 项专门补这块，全部用内存 SQLite + 假外部服务，不联网、不耗配额：
+
+| 文件 | 条数 | 守的是什么 |
+|---|---|---|
+| `test_crawler_flow.py` | 7 | 抓取槽位有界（1 执行 + 1 等待）；配额耗尽走快速失败**且不泄漏槽位**；线程内异常先 rollback 再写 failed 版本，任务不会永远停在 running；异常文本里的高德 URL / Key 必须脱敏；启动自愈只收尾一次、正常重启不制造版本噪音 |
+| `test_ai_rules.py` | 13 | 规则引擎七条分支（目标类型非法 / 字段越权 / 新值空 / 新旧同值 / 电话格式 / 数值越界 / 文本过长）+ 无 Key、请求异常、返回空内容三种降级都必须回到规则引擎并打 `degraded` 标记 |
+| `test_feedback_flow.py` | 10 | 白名单与数值区间；`is_active` 的 `"false"` 不能被 `bool("false")` 判成 True；**只有均价核实才把 `source` 改成 `user_verified`**；回写失败保持 pending 并留 `record_count=0` 的 failed 版本；反馈触发重新抓取失败（CrawlBusy）不影响审核结果 |
+| `test_nearby_flows.py` | 7 | PostGIS 不可用时 Haversine 回退的半径过滤、距离升序、`truncated` 标记、未知 id 的空响应；查询日志后台线程写入不阻塞请求 |
+
+> 另有一个稳定性修复：e2e 的 `webServer` 从 `npm run dev` 改成 `npm run build && npm run preview`。
+> dev 模式按需编译整棵依赖树，冷启动时单次 `page.goto` 能顶到 40s，CI 里曾随机让某条用例变成
+> 「page.goto 超时」（两次失败的不是同一条，所以一眼看不出是环境问题）。preview 服务构建产物，
+> 9 条用例从 47.5s / 20.5s 波动收敛到稳定的 10.6s，也顺带说明 e2e 跑的就是要交付的那份代码。
+
+
+## 覆盖率怎么读（85% 不是「盖了 85% 的业务」）
 
 | 模块 | 覆盖率 | 说明 |
 |---|---|---|
@@ -91,15 +109,14 @@ npm 依赖零漏洞。**
 | `app/api/poi_routes.py` | 87% | 路由层：参数校验 / 状态码 / 鉴权三态由 17 项 HTTP 用例覆盖 |
 | `app/services/ask_service.py` | 87% | 一句话查解析与执行 |
 | `app/services/search_service.py` | 86% | 搜索与拼音匹配 |
-| `app/services/poi_service.py` | 80% | 未覆盖的是 PostGIS 分支与部分统计 SQL（本地 SQLite 跑不到） |
-| `app/services/feedback_service.py` | 77% | 纠错审核：并发冲突与时序分支 |
-| `app/services/ai_service.py` | 72% | 大模型调用失败/超时分支（无 Key 不可达） |
-| `app/core/schema.py` | 63% | 启动迁移：SQLite 走的是"补列"分支，PG 专属的扩容/扩展分支本地不可达 |
-| `app/services/crawler.py` | 55% | 真实抓取链路（要打高德 API），用假响应覆盖了清洗与归一化 |
+| `app/services/crawler.py` | 82% | 编排层（槽位并发 / 配额快速失败 / 异常回滚 / 启动自愈）已由 7 项新用例覆盖；未覆盖的是真打高德的网络分支 |
+| `app/services/poi_service.py` | 87% | 未覆盖的是 PostGIS 分支与部分统计 SQL（本地 SQLite 跑不到），Haversine 回退已覆盖 |
+| `app/services/feedback_service.py` | 86% | 纠错审核：白名单 / 数值越界 / 审核事务冲突 / 反馈触发抓取失败 |
+| `app/services/ai_service.py` | 97% | 规则引擎七条分支 + 无 Key / 超时 / 空内容的降级路径 |
 | `app/main.py` | 0% | 单测刻意不导入 `app.main`（会建表、跑迁移、起调度器），改由 `smoke_http.py` 真起应用覆盖 |
 
-**口径**：79% 是「本机 SQLite + 假 HTTP 服务」下的加权总覆盖率，PostGIS 专属分支与
-真实高德抓取不在其中；不把这两个数字混成「全链路 79%」。
+**口径**：85% 是「本机 SQLite + 假 HTTP 服务」下的加权总覆盖率，PostGIS 专属分支与
+真实高德抓取不在其中；不把这两个数字混成「全链路 85%」。
 
 ## HTTP 冒烟覆盖了什么
 
@@ -131,7 +148,7 @@ npm 依赖零漏洞。**
 |---|---|---|
 | 前端 | `vue 3.5.45`、`axios 1.21.1`、`pinia 4.1.0` | 属低风险升级（`pinia` 只用到 `createPinia` 一处）；升完 55 项单测 / 构建 / 9 条 e2e 全过 |
 | 前端刻意不升 | `vite 7.3.8`（官方已发 8.3.8） | vite 8 换了打包内核，属于决赛前不该动的核心工具链：收益只是开发体验，风险是产物差异，且要求构建机 node ≥20.19/22.12。刻意不升，写在这里免得被当成"没跟进" |
-| 后端 | `requirements.txt` 下界抬到本机实测版本：`fastapi 0.141` / `pydantic 2.13` / `sqlalchemy 2.1` / `psycopg 3.3` / `uvicorn 0.54` / `alembic 1.20` / `pypinyin 0.55` / `pytest 9.2` | 旧下界（如 `fastapi>=0.110`）会让服务器 fresh build 装到比本机旧的版本——本地 234 项全过、服务器行为可能不同。上界仍只防跨大版本 |
+| 后端 | `requirements.txt` 下界抬到本机实测版本：`fastapi 0.141` / `pydantic 2.13` / `sqlalchemy 2.1` / `psycopg 3.3` / `uvicorn 0.54` / `alembic 1.20` / `pypinyin 0.55` / `pytest 9.2` | 旧下界（如 `fastapi>=0.110`）会让服务器 fresh build 装到比本机旧的版本——本地 271 项全过、服务器行为可能不同。上界仍只防跨大版本 |
 | 构建镜像 | `node:20-alpine` 不变 | 已满足 vite 7 的 `^20.19 \|\| >=22.12`；换基础镜像只会让服务器多拉一个镜像，没有收益 |
 
 升级后实测：`# pass 55`、构建 `103 modules`、`9 passed`、`npm audit` 0 漏洞、`pip_audit` 无已知漏洞。
