@@ -1,27 +1,28 @@
 # CI、覆盖率与依赖扫描（批次 3 · 本地部分）
 
 > 对应评分项：**代码规范与安全 5 分**、**架构与独立部署 20 分**（可复现的构建与检查）。
-> 实测时间：2026-11-14　|　全部数字来自本机真实运行，命令逐条可复现。
+> 实测时间：2026-11-14（二轮体检后）　|　全部数字来自本机真实运行，命令逐条可复现。
 
 ## 一句话结论
 
-**同一组八项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
-后端 217 项单测全过、覆盖率 75%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
-Python 依赖零已知漏洞、前端 53 项单测 + 构建 + 2 条 Playwright UI 冒烟全过、
+**同一组九项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
+后端 234 项单测全过、覆盖率 79%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
+Python 依赖零已知漏洞、前端 55 项单测 + 构建 + 9 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
-## 八项检查（本地与 CI 一一对应）
+## 九项检查（本地与 CI 一一对应）
 
 | # | 检查 | 命令 | 本次结果 |
 |---|---|---|---|
 | 1 | 后端静态检查（ruff） | `python -m ruff check app tests scripts` | **All checks passed!**（E9 语法 + F 未定义名/未使用导入） |
-| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **217 passed**，总覆盖率 **75%** |
+| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **234 passed**，总覆盖率 **79%** |
 | 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
-| 5 | 前端单测 | `npm test`（`node --test`） | **53 pass / 0 fail** |
-| 6 | 前端生产构建 | `npm run build` | **109 modules，dist 正常** |
-| 7 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
-| 8 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本语法无错） |
+| 5 | 前端单测 | `npm test`（`node --test`） | **55 pass / 0 fail** |
+| 6 | 前端生产构建 | `npm run build` | **110 modules，dist 正常** |
+| 7 | 浏览器级 e2e | `npx playwright test` | **9 passed（约 12s）** |
+| 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
+| 9 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本语法无错） |
 
 第 1 项只开 `E9 + F` 两类规则（`backend/pyproject.toml`）：能抓的是语法错误、未定义名、
 未使用的导入/变量、重复定义——即"会真的坏掉"的问题；不开 isort / black 类纯风格规则，
@@ -29,16 +30,28 @@ npm 依赖零漏洞。**
 死代码（`main.py` 与 `ask_service.py` 的未用导入、一个无占位符的 f-string、一个未用的
 `time` 导入），已一并清理。
 
-第 8 项只解析不启动，所以它不证明"容器能起来"，只证明"编排文件和脚本没有语法级错误"——
+第 9 项只解析不启动，所以它不证明"容器能起来"，只证明"编排文件和脚本没有语法级错误"——
 真正的启动验证在服务器上做（`docs/决赛/部署/` 里的两份手册）。本地留这一步，是因为
 编排文件改坏（比如锚点写错、缩进错一格）在服务器上才会炸，本地又没法跑容器，
 至少先把语法这层拦住。
 
-另加一条浏览器级冒烟（不在八项之内，但批次 3 已落地）：
+## 浏览器级 e2e 覆盖了什么（9 条）
 
-```bash
-cd frontend && npm run test:e2e     # Playwright，2 passed（4.5s～5.8s）
-```
+| 文件 | 用例 | 守的是什么 |
+|---|---|---|
+| `tests-e2e/ui.spec.js` | 2 | 主流程（搜索 / 一句话查回显 / 一次 Enter 只发一次请求）+ 样式表 `scoped src` 仍生效 |
+| `tests-e2e/error-ux.spec.js` | 3 | 429 / 502 / 断连三种失败下用户看到的是中文可操作提示，不是 axios 英文 |
+| `tests-e2e/map-flows.spec.js` | 4 | 图层渲染→图钉→信息卡→周边关联、聚合簇翻页与放大、框选查询、热力图 |
+
+后两组靠 `tests-e2e/fake-amap.js` 顶替真实高德 JS API：在不配 Key、不联网、不碰线上库的
+机器上，也能把地图渲染与交互真跑一遍。这四条路径原来一行自动化测试都没有——单测跑不到
+（DOM + AMap 对象耦合），旧 e2e 只覆盖"地图挂了搜索还能用"的降级行为。地图是演示主角，
+没有回归网等于每次改渲染代码都在赌。
+
+另一条额外护栏（前端单测里）：`tests/templateBindings.test.js` 编译每个 `.vue`，断言渲染
+函数里不残留 `_ctx.xxx`。`<script setup>` 里若某个模板标识符不是真实绑定，编译器会把它降级成
+`_ctx` 访问，运行期就是 `undefined`——事件处理器静默失效、页面看着完全正常。这层检查来自
+一次真实事故（逻辑搬出视图后漏解构 `doSearch`/`pickResult`，搜索点了没反应）。
 
 ## CI 配置放在哪
 
@@ -60,23 +73,27 @@ cd frontend && npm run test:e2e     # Playwright，2 passed（4.5s～5.8s）
   判成"不相等"，于是「ruff 明明 `All checks passed`」却被判红（第一次接上 ruff 时就踩了）。
   第一个静态检查步骤因此改用 `$?`（只反映上一条命令是否成功）来判定，并留了注释说明原因。
 
-## 覆盖率怎么读（75% 不是「盖了 75% 的业务」）
+## 覆盖率怎么读（79% 不是「盖了 79% 的业务」）
 
 | 模块 | 覆盖率 | 说明 |
 |---|---|---|
 | `app/api/schemas.py` | 100% | 响应模型 |
 | `app/core/ratelimit.py` | 100% | 滑动窗口限流（纯时间逻辑，可直接单测） |
+| `app/models/poi.py` | 100% | 字段长度与索引定义 |
 | `app/services/estate_service.py` | 96% | 房产字段预估 |
 | `app/services/quality_service.py` | 94% | 数据质量指标 |
+| `app/api/poi_routes.py` | 87% | 路由层：参数校验 / 状态码 / 鉴权三态由 17 项 HTTP 用例覆盖 |
 | `app/services/ask_service.py` | 87% | 一句话查解析与执行 |
 | `app/services/search_service.py` | 86% | 搜索与拼音匹配 |
-| `app/services/poi_service.py` | 65% | 未覆盖的是 PostGIS 分支与部分统计 SQL（本地 SQLite 跑不到） |
+| `app/services/poi_service.py` | 80% | 未覆盖的是 PostGIS 分支与部分统计 SQL（本地 SQLite 跑不到） |
+| `app/services/feedback_service.py` | 77% | 纠错审核：并发冲突与时序分支 |
+| `app/services/ai_service.py` | 72% | 大模型调用失败/超时分支（无 Key 不可达） |
 | `app/core/schema.py` | 63% | 启动迁移：SQLite 走的是"补列"分支，PG 专属的扩容/扩展分支本地不可达 |
 | `app/services/crawler.py` | 55% | 真实抓取链路（要打高德 API），用假响应覆盖了清洗与归一化 |
 | `app/main.py` | 0% | 单测刻意不导入 `app.main`（会建表、跑迁移、起调度器），改由 `smoke_http.py` 真起应用覆盖 |
 
-**口径**：75% 是「本机 SQLite + 假 HTTP 服务」下的加权总覆盖率，PostGIS 专属分支与
-真实高德抓取不在其中；不把这两个数字混成「全链路 75%」。
+**口径**：79% 是「本机 SQLite + 假 HTTP 服务」下的加权总覆盖率，PostGIS 专属分支与
+真实高德抓取不在其中；不把这两个数字混成「全链路 79%」。
 
 ## HTTP 冒烟覆盖了什么
 
@@ -95,7 +112,7 @@ cd frontend && npm run test:e2e     # Playwright，2 passed（4.5s～5.8s）
 1. **依赖升级**：`vite 5.4 → 7.3.8`、`@vitejs/plugin-vue 5 → 6`。
    起因是 `npm audit` 报了 `esbuild ≤0.24.2`（GHSA-67mh-4wv8-2f99，dev server 可被任意
    网站发请求读响应）。该漏洞只在 dev server 存在、不进产物，但「有告警就修」比「解释
-   为什么可以不管」更省事；升级后前端单测（当时 47 项，现 53 项）与构建全过，audit 归零。
+   为什么可以不管」更省事；升级后前端单测（当时 47 项，现 55 项）与构建全过，audit 归零。
 2. **OpenAPI 重复 operationId**：`GET /health` 与 `HEAD /health` 曾共用一个
    operationId（FastAPI 的 `api_route(methods=[...])` 只按「函数名_路径」生成），
    Swagger UI 会折叠出两个同锚点条目。已拆成两个路由，并加回归测试守着。
