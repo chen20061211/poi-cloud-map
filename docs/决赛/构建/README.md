@@ -43,3 +43,16 @@ $d.Close($false); $word.Quit()
 ## 事实来源
 
 文内所有数字（234 单测 / 79% 覆盖率 / 30 项 HTTP 冒烟 / 55 前端 / 9 条 Playwright / 21 路径 22 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
+
+## 数字的单一来源
+
+文档正文的数字不再手改，统一写在 `metrics.json`：
+
+```json
+{ "backend_tests": 234, "coverage_pct": 79, "http_smoke": 30,
+  "frontend_tests": 55, "e2e_tests": 9, "ci_steps": 10, "build_modules": 110 }
+```
+
+改数字的顺序是：先跑脚本拿到真实值 → 改 `metrics.json` → 改 `build_design_doc.py` 里引用到的表述
+→ 重建 docx → 跑 `python scripts/check_docs_numbers.py` 校验六份文档是否都跟上了（CI 第 10 步就是它）。
+这一步是二轮体检的教训：233 → 234、75% → 79% 曾散落在六份文档里靠手工 grep 补齐，漏一处就是两个互相矛盾的数字。
