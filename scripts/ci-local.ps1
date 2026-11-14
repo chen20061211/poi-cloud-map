@@ -1,4 +1,4 @@
-# Local equivalent of .github/workflows/ci.yml (ASCII only, so any PowerShell reads it).
+﻿# Local equivalent of .github/workflows/ci.yml (ASCII only, so any PowerShell reads it).
 # Runs the exact same four groups of checks without needing a CI platform.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/ci-local.ps1
@@ -108,6 +108,15 @@ Step 'deploy: compose config + shell syntax' {
   }
   Pop-Location
   $global:LASTEXITCODE = $code
+}
+
+Step 'docs: 数字一致性' {
+  Push-Location -LiteralPath $repo
+  # 决赛六份文档里的关键实测数字必须与 docs/决赛/构建/metrics.json 一致。
+  # 起因是二轮体检：单测 217 → 234、覆盖率 75% → 79% 散落在六份文档里手改，
+  # 只要漏一处，评委会读到两个互相矛盾的数字。现在这些数字只写一处。
+  & $py scripts\check_docs_numbers.py
+  Pop-Location
 }
 
 Write-Host ""

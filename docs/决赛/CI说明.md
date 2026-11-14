@@ -5,12 +5,12 @@
 
 ## 一句话结论
 
-**同一组九项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
+**同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
 后端 234 项单测全过、覆盖率 79%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
 Python 依赖零已知漏洞、前端 55 项单测 + 构建 + 9 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
-## 九项检查（本地与 CI 一一对应）
+## 十项检查（本地与 CI 一一对应）
 
 | # | 检查 | 命令 | 本次结果 |
 |---|---|---|---|
@@ -22,7 +22,8 @@ npm 依赖零漏洞。**
 | 6 | 前端生产构建 | `npm run build` | **110 modules，dist 正常** |
 | 7 | 浏览器级 e2e | `npx playwright test` | **9 passed（约 12s）** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
-| 9 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本语法无错） |
+| 9 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本无语法错） |
+| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（234 / 79% / 30 / 55 / 9 / 110 只写在 `docs/决赛/构建/metrics.json` 一处） |
 
 第 1 项只开 `E9 + F` 两类规则（`backend/pyproject.toml`）：能抓的是语法错误、未定义名、
 未使用的导入/变量、重复定义——即"会真的坏掉"的问题；不开 isort / black 类纯风格规则，
@@ -72,6 +73,11 @@ npm 依赖零漏洞。**
 - **`$LASTEXITCODE` 在 `powershell.exe` 5.1 的脚本块里可能读到空值**：空值与 `0` 比较会被
   判成"不相等"，于是「ruff 明明 `All checks passed`」却被判红（第一次接上 ruff 时就踩了）。
   第一个静态检查步骤因此改用 `$?`（只反映上一条命令是否成功）来判定，并留了注释说明原因。
+- **脚本必须存成 UTF-8 带 BOM**：脚本里有中文注释与中文步骤名，PowerShell 5.1 会把无 BOM 的
+  UTF-8 当本地 ANSI 解码，中文被拆坏后**引号配对被打断**，报出来的却是「string is missing the
+  terminator」「Expressions are only allowed as the first element of a pipeline」——完全指不到真实原因
+  （新增第 10 步时就踩到，`pwsh 7` 解同一份文件却正常，很容易误判成"脚本写错了"）。
+  现在文件头固定带 BOM，5.1 与 7 都能跑。
 
 ## 覆盖率怎么读（79% 不是「盖了 79% 的业务」）
 

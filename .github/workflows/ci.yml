@@ -47,6 +47,12 @@ jobs:
         # 有漏洞即失败：不掩盖、不降级为 warning
         run: python -m pip_audit -r requirements.txt --desc
 
+      - name: 文档数字一致性（决赛文档 vs metrics.json）
+        # 文档里的 234 / 79% / 55 / 9 等数字只在 docs/决赛/构建/metrics.json 写一次；
+        # 六份文档缺一处就红，避免评委读到两个互相矛盾的数字。
+        working-directory: .
+        run: python scripts/check_docs_numbers.py
+
       - uses: actions/upload-artifact@v4
         with:
           name: backend-coverage
