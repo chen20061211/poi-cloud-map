@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   frontend:
-    name: frontend（单测 + 构建 + 依赖扫描）
+    name: frontend（单测 + 构建 + 浏览器级 e2e + 依赖扫描）
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -76,6 +76,15 @@ jobs:
 
       - name: 生产构建
         run: npm run build
+
+      - name: 安装 Chromium（Playwright 浏览器级用例）
+        # 只装 Chromium：9 条用例固定 Desktop Chrome，装全套会白等几分钟
+        run: npx playwright install --with-deps chromium
+
+      - name: 浏览器级 e2e（Playwright，9 条）
+        # 全 /api 由 route mock，假 AMap 顶替高德 JS API → 不需要后端服务与 AMAP_KEY。
+        # webServer 会自动起 vite dev（端口 5199），跑完自动关。
+        run: npx playwright test --reporter=line
 
       - name: 依赖漏洞扫描（npm）
         # high / critical 才算失败：moderate 在 vite 工具链里常见且不进入产物
