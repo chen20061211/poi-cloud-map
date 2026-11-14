@@ -47,11 +47,13 @@ test('回归护栏：地图浮层统一保持非不透明，候选可保留滚�
   // 统一护栏必须存在，否则删掉滚动 / 削减条数之类的单点补丁会再次失效。
   const css = readFileSync(new URL('../src/styles/global.css', import.meta.url), 'utf8')
   assert.match(css, /\.app > \.topbar,[\s\S]{0,200}opacity:\s*0\.9999/)
-  const vue = readFileSync(new URL('../src/views/MapView.vue', import.meta.url), 'utf8')
-  const start = vue.indexOf('.search-drop {')
-  const end = vue.indexOf('.search-item {', start)
+  // 批次 3 把 MapView 的 scoped 样式整块搬到了 styles/mapview.css
+  // （<style scoped src> 引用，作用域不变），所以这里改读样式表。
+  const mapCss = readFileSync(new URL('../src/styles/mapview.css', import.meta.url), 'utf8')
+  const start = mapCss.indexOf('.search-drop {')
+  const end = mapCss.indexOf('.search-item {', start)
   assert.ok(start > -1 && end > start)
-  const block = vue.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '')
+  const block = mapCss.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '')
   assert.match(block, /overflow-y:\s*auto/)
   assert.match(block, /max-height:\s*260px/)
 })
