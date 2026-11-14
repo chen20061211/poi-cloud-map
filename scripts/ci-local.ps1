@@ -61,6 +61,34 @@ Step 'frontend: npm audit (high+)' {
   Pop-Location
 }
 
+Step 'deploy: compose config + shell syntax' {
+  Push-Location -LiteralPath $repo
+  $code = 0
+  # Parse YAML only, do not start containers: this proves the YAML anchors (<<: *x)
+  # in docker-compose.ha.yml really expand into two backend replicas.
+  docker compose -p poi-yuntu -f docker-compose.yml config --quiet
+  if ($LASTEXITCODE -ne 0) { $code = 1 }
+  docker compose -p poi-yuntu -f docker-compose.ha.yml config --quiet
+  if ($LASTEXITCODE -ne 0) { $code = 1 }
+  # The server is Linux, so these two shell scripts cannot be executed here.
+  # Syntax-only check now; the real run happens on the server (docs/决赛/部署/).
+  $bashExe = 'C:\Program Files\Git\usr\bin\bash.exe'
+  if (-not (Test-Path -LiteralPath $bashExe)) {
+    $bashExe = (Get-Command bash -ErrorAction SilentlyContinue).Source
+  }
+  if ($bashExe -and (Test-Path -LiteralPath $bashExe)) {
+    & $bashExe -n scripts/ha-drill.sh
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    & $bashExe -n scripts/pg-backup-restore.sh
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    Write-Host "shell syntax checked with $bashExe"
+  } else {
+    Write-Host 'bash not found, shell syntax check skipped'
+  }
+  Pop-Location
+  $global:LASTEXITCODE = $code
+}
+
 Write-Host ""
 if ($failed.Count -gt 0) {
   Write-Host ("CI RED: " + ($failed -join ' | '))

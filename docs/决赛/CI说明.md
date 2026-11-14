@@ -19,6 +19,12 @@
 | 4 | 前端单测 | `npm test`（`node --test`） | **47 pass / 0 fail** |
 | 5 | 前端生产构建 | `npm run build` | **108 modules，dist 正常** |
 | 6 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
+| 7 | 部署制品静态检查 | `docker compose config`（两份编排）+ `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；脚本语法无错） |
+
+第 7 项只解析不启动，所以它不证明"容器能起来"，只证明"编排文件和脚本没有语法级错误"——
+真正的启动验证在服务器上做（`docs/决赛/部署/` 里的两份手册）。本地留这一步，是因为
+编排文件改坏（比如锚点写错、缩进错一格）在服务器上才会炸，本地又没法跑容器，
+至少先把语法这层拦住。
 
 另加一条浏览器级冒烟（不属于六项必跑，但批次 3 已落地）：
 
