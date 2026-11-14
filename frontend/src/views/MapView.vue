@@ -4,19 +4,35 @@
     <div ref="mapEl" class="map-canvas"></div>
 
     <!-- 地址 / 名称搜索：只检索本地已采集的 POI，不调用高德接口，零配额消耗 -->
+    <!-- 「一句话查」与普通搜索共用同一个输入框：左边小开关决定这句话是
+         「关键词」还是「自然语言需求」。两者的结果都落在同一个下拉里，
+         点一条的行为完全一致（飞到点位 + 弹窗），用户不必学两套交互。 -->
     <div ref="searchEl" class="map-search">
       <div class="search-box">
+        <button
+          class="ask-toggle"
+          :class="{ on: ask.enabled }"
+          :aria-pressed="ask.enabled"
+          title="一句话查：用中文描述需求（如「南山区均价5万以下、2000年后的小区」），系统解析成筛选条件后直接查"
+          @click="toggleAsk"
+        >
+          {{ ask.enabled ? '一句话·开' : '一句话查' }}
+        </button>
         <input
           v-model="search.keyword"
           class="search-inp"
-          placeholder="搜索地址或名称，如：招商银行 / zs"
-          aria-label="按地址或名称搜索点位"
-          title="检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口"
+          :placeholder="ask.enabled
+            ? '说一句话，如：南山区均价5万以下、2000年后的小区'
+            : '搜索地址或名称，如：招商银行 / zs'"
+          :aria-label="ask.enabled ? '用一句话描述要找的银行或小区' : '按地址或名称搜索点位'"
+          :title="ask.enabled
+            ? '按 Enter 解析这句话；解析失败会自动降级，并在结果上方显示系统理解成了什么'
+            : '检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口'"
           @keyup.enter="doSearch"
           @focus="search.open = search.results.length > 0 || !!search.error"
         />
-        <button class="search-btn" :disabled="search.loading" title="搜索" @click="doSearch">
-          {{ search.loading ? '搜索中…' : '搜索' }}
+        <button class="search-btn" :disabled="search.loading" :title="ask.enabled ? '解析并查询' : '搜索'" @click="doSearch">
+          {{ search.loading ? (ask.enabled ? '解析中…' : '搜索中…') : (ask.enabled ? '解析' : '搜索') }}
         </button>
       </div>
       <button
@@ -31,6 +47,18 @@
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
       <ul v-if="search.open && (search.results.length || search.error)" class="search-drop" role="listbox" aria-label="搜索结果">
+        <!-- 一句话查的「理解结果」：先告诉用户系统听懂了什么，再列结果。
+             这是可解释性最直接的落点——理解错了当场看得见，而不是查出一堆莫名其妙的数据。 -->
+        <li v-if="ask.data" class="ask-interp" role="presentation">
+          <div class="ask-line">
+            <span class="ask-badge" :class="ask.data.source">{{ askStatusText(ask.data) }}</span>
+            <span class="ask-meta">{{ askHint }}<template v-if="askLatency"> · {{ askLatency }}</template></span>
+          </div>
+          <div v-if="askChipList.length" class="ask-chips">
+            <span v-for="c in askChipList" :key="c" class="ask-chip">{{ c }}</span>
+          </div>
+          <div v-if="askNoteText" class="ask-notes">{{ askNoteText }}</div>
+        </li>
         <li v-if="search.error" class="search-empty">{{ search.error }}</li>
         <li
           v-for="r in dropView.items"
@@ -316,10 +344,11 @@ import { createRequestGate } from '../utils/requestGate.js'
 import { boundsToBbox } from '../utils/mapBounds.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../utils/nearbyCard.js'
 import { visibleSearchItems, searchDropHint } from '../utils/searchDrop.js'
+import { askChips, askNotes, askStatusText, askResultHint, askLatencyText } from '../utils/askView.js'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import {
   fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
-  fetchPoiSearch,
+  fetchPoiSearch, fetchAsk,
 } from '../api/poi.js'
 
 const mapEl = ref(null)
@@ -365,6 +394,13 @@ let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 I
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
+// 「一句话查」状态：enabled 决定同一个输入框走「关键词」还是「自然语言」；
+// data 是后端返回的完整理解结果（interpreted + 条数 + 耗时），只用于展示。
+const ask = reactive({ enabled: false, data: null })
+const askChipList = computed(() => (ask.data ? askChips(ask.data) : []))
+const askNoteText = computed(() => (ask.data ? askNotes(ask.data).join('；') : ''))
+const askHint = computed(() => (ask.data ? askResultHint(ask.data) : ''))
+const askLatency = computed(() => (ask.data ? askLatencyText(ask.data) : ''))
 // 防御性上限：后端 limit=10，正常不折叠；地图空白由 global.css 的
 // 「所有浮层保持非不透明」护栏统一根治（详见 utils/searchDrop.js 注释）。
 const dropView = computed(() => visibleSearchItems(search.results))
@@ -610,16 +646,34 @@ watch(() => search.keyword, (val) => {
   search.results = []
   search.error = ''
   search.open = false
+  // 换词就把上一次的解析结果一起撤掉，避免「新问题配旧理解」这种最容易误导人的组合
+  ask.data = null
   const kw = (val || '').trim()
   if (!kw) return
   // 单个字母检索范围过大，等用户多打一位再查
   if (kw.length < 2 && /^[a-z]$/i.test(kw)) return
+  // 一句话查只在 Enter / 点「解析」时提交：大模型按字符变化触发等于每敲一个字
+  // 打一次外网，既慢又费额度，而且半句话解析出来的条件几乎必然是错的。
+  if (ask.enabled) return
   searchTimer = setTimeout(() => doSearch(), 300)
 })
+
+// 切换「一句话查」：清掉在途请求与上一次结果，避免两种模式的结果互相污染
+function toggleAsk() {
+  ask.enabled = !ask.enabled
+  searchGate.invalidate()
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  search.loading = false
+  search.results = []
+  search.error = ''
+  search.open = false
+  ask.data = null
+}
 
 async function doSearch() {
   // 清掉未触发的防抖定时器，避免按 Enter 与 300ms 防抖各发一次请求
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  if (ask.enabled) return doAsk()
   const kw = search.keyword.trim()
   if (!kw) {
     search.results = []
@@ -631,6 +685,7 @@ async function doSearch() {
   search.loading = true
   search.error = ''
   search.results = []
+  ask.data = null
   try {
     const params = { keyword: kw, limit: 10 }
     // 已定位时带上坐标：同相关度的结果里，离用户近的排前面
@@ -647,6 +702,47 @@ async function doSearch() {
   } catch (e) {
     if (searchGate.isCurrent(seq)) {
       search.error = '检索失败：' + (e?.message || '网络异常，请稍后重试')
+    }
+  } finally {
+    if (searchGate.isCurrent(seq)) {
+      search.loading = false
+      search.open = true
+    }
+  }
+}
+
+// 一句话查：把整句中文交给 /poi/ask，后端解析 → 校验 → 复用列表查询。
+// 前端不做任何「猜条件」的动作：解析结果一律以后端回传的 interpreted 为准，
+// 这样「页面上显示的理解」与「真正执行的查询」永远是同一份数据。
+async function doAsk() {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  const q = search.keyword.trim()
+  if (!q) {
+    search.results = []
+    search.error = '请先用一句话描述要找的银行或小区'
+    search.open = true
+    return
+  }
+  const seq = searchGate.next()
+  search.loading = true
+  search.error = ''
+  search.results = []
+  ask.data = null
+  try {
+    const body = { q }
+    // 已定位时带上坐标：走关键词兜底时能按距离排序，比纯相关度更贴近「附近」的语义
+    if (myPos.value) {
+      body.lng = myPos.value.lng
+      body.lat = myPos.value.lat
+    }
+    const res = await fetchAsk(body)
+    if (!searchGate.isCurrent(seq)) return
+    ask.data = res
+    search.results = (res.results && res.results.items) || []
+    if (!search.results.length) search.error = askResultHint(res)
+  } catch (e) {
+    if (searchGate.isCurrent(seq)) {
+      search.error = '一句话查失败：' + (e?.message || '网络异常，请稍后重试')
     }
   } finally {
     if (searchGate.isCurrent(seq)) {
@@ -1906,6 +2002,79 @@ function closeBox() {
   color: var(--t3);
   word-break: break-word;
 }
+/* 「一句话查」开关：嵌在搜索框左侧，占位尽量小（搜索框总宽度有限） */
+.ask-toggle {
+  flex-shrink: 0;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--t3);
+  font-size: 11.5px;
+  padding: 0 10px;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.ask-toggle:hover {
+  color: var(--brand);
+  background: var(--brand-50);
+}
+.ask-toggle.on {
+  color: var(--brand);
+  background: var(--brand-50);
+  font-weight: 600;
+}
+/* 理解结果面板：先回答「系统听懂了什么」，再列结果 */
+.ask-interp {
+  padding: 7px 9px 8px;
+  margin-bottom: 3px;
+  border-bottom: 1px dashed var(--border);
+  cursor: default;
+}
+.ask-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ask-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--brand-50);
+  color: var(--brand);
+}
+/* 规则引擎 / 降级：琥珀，与「大模型解析」在视觉上必须能区分 */
+.ask-badge.rules {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--warning);
+}
+.ask-meta {
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+.ask-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.ask-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--t2);
+  background: var(--surface-2);
+}
+.ask-notes {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--t3);
+  word-break: break-word;
+}
 .layer-switch {
   position: absolute;
   top: 126px;
@@ -2490,6 +2659,11 @@ function closeBox() {
     top: 118px;
     left: 8px;
     right: 8px;
+  }
+  /* 窄屏搜索框更窄：一句话查开关收边，把宽度留给输入框 */
+  .ask-toggle {
+    padding: 0 7px;
+    font-size: 11px;
   }
   .layer-switch {
     top: 164px;

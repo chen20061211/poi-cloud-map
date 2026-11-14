@@ -98,12 +98,15 @@ def _is_postgres(db: Session) -> bool:
 
 def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
                 lng: float | None = None, lat: float | None = None,
-                limit: int = 10) -> dict:
+                limit: int = 10, *, log_query: bool = True) -> dict:
     """本地库搜索，返回按相关度（以及距离）排序的银行 / 小区候选。
 
     - 中文输入：名称或地址子串命中，PostgreSQL 下追加 pg_trgm 相似召回；
     - 字母输入：按拼音首字母或全拼匹配（zs / zhaos 都能命中「招商银行」）；
     - 传入 lng/lat 时每条结果附带 distance（米），用于「最近网点」体验。
+
+    ``log_query=False`` 供「一句话查」的关键词兜底复用：它自己写一条
+    query_type='ask_fallback' 的日志，同一次请求不留两条记录。
     """
     kw = (keyword or "").strip().lower()
     if not kw:
@@ -164,6 +167,7 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
     ))
     items = items[:limit]
 
-    _log_query(db, "search", kw, "", "",
-               {"layers": layers, "has_location": lng is not None}, len(items))
+    if log_query:
+        _log_query(db, "search", kw, "", "",
+                   {"layers": layers, "has_location": lng is not None}, len(items))
     return {"total": len(items), "items": items}

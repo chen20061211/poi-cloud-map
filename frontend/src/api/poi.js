@@ -142,6 +142,13 @@ export function fetchPoiSearch(params = {}) {
   return http.get('/poi/search', { params }).then((r) => r.data)
 }
 
+// 一句话查：中文口语 → 结构化筛选 → 直接返回结果与「理解结果」（interpreted）。
+// 只读接口，不需要管理令牌；超时给到 30s，因为大模型解析本身可能慢于普通查询，
+// 用默认 20s 会在模型偶发变慢时把一个可用功能显示成「请求失败」。
+export function fetchAsk(body = {}) {
+  return http.post('/poi/ask', body, { timeout: 30000 }).then((r) => r.data)
+}
+
 // 框选查询：返回矩形范围内（min_lng/min_lat/max_lng/max_lat）的银行与小区
 export function fetchPointsInBounds(params = {}) {
   return http.get('/poi/bounds', { params }).then((r) => r.data)

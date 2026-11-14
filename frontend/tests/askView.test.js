@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  askChips, askNotes, askStatusText, askResultHint, askLatencyText,
+} from '../src/utils/askView.js'
+
+const payload = (over = {}) => ({
+  query: '南山区均价5万以下的小区',
+  source: 'rules',
+  degraded: false,
+  fallback: false,
+  interpreted: {
+    intent: 'community',
+    filters: { intent: 'community', district: '南山区', price_max: 50000 },
+    chips: ['住宅小区', '南山区', '均价 ≤ 5.0万/㎡', '最多 10 条'],
+    notes: [],
+  },
+  results: { total: 12, items: [] },
+  result_count: 10,
+  latency_ms: 132,
+  ...over,
+})
+
+test('非数组 / 缺字段的 chips 都返回空数组，不抛异常', () => {
+  for (const bad of [undefined, null, {}, { interpreted: null }, { interpreted: { chips: 'x' } }]) {
+    assert.deepEqual(askChips(bad), [])
+    assert.deepEqual(askNotes(bad), [])
+  }
+})
+
+test('chips 最多展示 8 个，且过滤空白项、不修改原数组', () => {
+  const chips = ['a', '', '  ', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']
+  const r = askChips(payload({ interpreted: { chips } }))
+  assert.equal(r.length, 8)
+  assert.deepEqual(r, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+  assert.equal(chips.length, 12)
+})
+
+test('notes 最多展示 3 条，用来解释被忽略的条件', () => {
+  const notes = ['「两居室」不可检索', '大鹏并入龙岗', '价格未说明上下限', '第 4 条不该显示']
+  assert.equal(askNotes(payload({ interpreted: { notes } })).length, 3)
+})
+
+test('来源与降级必须能区分，不能把规则引擎说成大模型', () => {
+  assert.equal(askStatusText(payload({ source: 'llm' })), '大模型解析')
+  assert.equal(askStatusText(payload({ source: 'rules' })), '本地规则解析')
+  // 掉了大模型：如实说降级
+  assert.equal(askStatusText(payload({ source: 'rules', degraded: true })), '大模型暂不可用，已用本地规则解析')
+  // 连条件都没抓到：优先级最高，必须说兜底
+  assert.equal(
+    askStatusText(payload({ source: 'rules', degraded: true, fallback: true })),
+    '未识别出结构化条件，已按整句关键词检索',
+  )
+  // 空对象不能抛
+  assert.equal(typeof askStatusText(undefined), 'string')
+})
+
+test('命中总数与当前展示条数分开说，避免把 10 条说成全部', () => {
+  assert.equal(askResultHint(payload()), '共命中 12 条，当前显示 10 条')
+  assert.equal(askResultHint(payload({ result_count: 12 })), '共命中 12 条')
+  assert.equal(askResultHint(payload({ results: { total: 0 }, result_count: 0 })), '没有匹配的数据，换个条件或说法再试')
+  assert.equal(askResultHint(undefined), '没有匹配的数据，换个条件或说法再试')
+})
+
+test('耗时展示：<1s 用毫秒，>1s 用秒，非法值给空串', () => {
+  assert.equal(askLatencyText(payload()), '132ms')
+  assert.equal(askLatencyText(payload({ latency_ms: 2400 })), '2.4s')
+  for (const bad of [undefined, null, { latency_ms: 'x' }, { latency_ms: -1 }]) {
+    assert.equal(askLatencyText(bad), '')
+  }
+})
+
+test('回归护栏：地图页必须真的接了一句话查，理解结果要渲染出来', () => {
+  // 没有这段，前端就退化成「后端有这个接口但没人用」——AI 那 5 分拿不到。
+  const vue = readFileSync(new URL('../src/views/MapView.vue', import.meta.url), 'utf8')
+  assert.match(vue, /fetchAsk/)
+  assert.match(vue, /ask-interp/)
+  assert.match(vue, /askStatusText/)
+  assert.match(vue, /一句话查/)
+  // 一句话查只在 Enter / 点按钮时提交，不能每敲一个字打一次大模型
+  const watcher = vue.slice(vue.indexOf('watch(() => search.keyword'), vue.indexOf('async function doSearch'))
+  assert.match(watcher, /if \(ask\.enabled\) return/)
+  assert.doesNotMatch(watcher, /setTimeout\(\(\) => doAsk/)
+})

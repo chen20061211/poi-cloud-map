@@ -288,8 +288,12 @@ def _enrich_nearby(db: Session, model, serializer, items: list[dict]) -> list[di
 def list_banks(db: Session, city: str | None = None, district: str | None = None,
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
-               order: str = "asc") -> dict:
-    """银行列表查询。"""
+               order: str = "asc", *, log_query: bool = True) -> dict:
+    """银行列表查询。
+
+    ``log_query=False`` 供「一句话查」复用：它自己写一条 query_type='ask' 的日志，
+    避免同一次请求在 query_logs 里留两条重复记录、把热点统计算成两倍。
+    """
     q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
     if city:
         q = q.filter(Bank.city.in_(_city_names(city)))
@@ -309,8 +313,9 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     items = [_bank_to_dict(b) for b in
              q.offset((page - 1) * page_size).limit(page_size).all()]
 
-    _log_query(db, "list", keyword or "", city or "", district or "",
-               {"bank_type": bank_type}, total)
+    if log_query:
+        _log_query(db, "list", keyword or "", city or "", district or "",
+                   {"bank_type": bank_type}, total)
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
@@ -318,8 +323,9 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
                      price_min: float | None = None, price_max: float | None = None,
                      year_min: int | None = None, year_max: int | None = None,
                      keyword: str | None = None, page: int = 1, page_size: int = 20,
-                     sort_by: str = "id", order: str = "asc") -> dict:
-    """小区列表查询，支持价格范围、建成年代筛选。"""
+                     sort_by: str = "id", order: str = "asc",
+                     *, log_query: bool = True) -> dict:
+    """小区列表查询，支持价格范围、建成年代筛选（``log_query`` 语义同 list_banks）。"""
     q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
@@ -345,8 +351,9 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     items = [_community_to_dict(c) for c in
              q.offset((page - 1) * page_size).limit(page_size).all()]
 
-    _log_query(db, "list", keyword or "", city or "", district or "",
-               {"price_min": price_min, "price_max": price_max}, total)
+    if log_query:
+        _log_query(db, "list", keyword or "", city or "", district or "",
+                   {"price_min": price_min, "price_max": price_max}, total)
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 

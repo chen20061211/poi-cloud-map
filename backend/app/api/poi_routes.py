@@ -28,7 +28,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.redaction import redact_text
 from app.data import price_baseline
-from app.services import (crawler, estate_service, feedback_service,
+from app.services import (ask_service, crawler, estate_service, feedback_service,
                           poi_service, quality_service, search_service)
 
 router = APIRouter(prefix="/poi", tags=["poi"])
@@ -52,6 +52,48 @@ class ReviewIn(BaseModel):
 
     approve: bool
     reviewer: str = Field("admin", max_length=64)
+
+
+class AskIn(BaseModel):
+    """「一句话查」入参：一条中文口语需求。"""
+
+    q: str = Field(..., min_length=1, max_length=120,
+                   description="如「南山区均价5万以下、2000年以后的小区，取最便宜的10个」")
+    lng: float | None = Field(None, ge=73, le=135,
+                              description="用户当前位置经度，与 lat 成对出现")
+    lat: float | None = Field(None, ge=3, le=54, description="用户当前位置纬度")
+
+
+class AskInterpreted(BaseModel):
+    """系统对这句话的理解：结构化条件 + 人看的标签 + 被忽略条件的说明。
+
+    ``filters`` 是机器可读的条件（只含实际生效的字段），``chips`` 是前端
+    直接渲染的中文标签，``notes`` 说明哪些条件没被采纳以及为什么——
+    「让用户看见理解结果」比「悄悄猜错」重要。
+    """
+
+    intent: Literal["bank", "community", "both"]
+    filters: dict
+    chips: list[str]
+    notes: list[str]
+
+
+class AskResults(BaseModel):
+    total: int = Field(0, description="满足条件的记录总数（不止当前返回的条数）")
+    items: list[dict] = Field(default_factory=list)
+
+
+class AskOut(BaseModel):
+    """一句话查响应：结果 + 这次理解是谁做的、有没有降级。"""
+
+    query: str
+    source: Literal["llm", "rules"] = Field(..., description="解析来源：大模型 / 规则引擎")
+    degraded: bool = Field(..., description="是否从大模型降级到规则引擎")
+    fallback: bool = Field(..., description="是否连条件都没抓到、改走整句关键词检索")
+    interpreted: AskInterpreted
+    results: AskResults
+    result_count: int
+    latency_ms: int
 
 
 def require_admin(
@@ -259,6 +301,30 @@ def search_pois(
     layer_list = [s.strip() for s in (layers or "").split(",")
                   if s.strip() in allowed] or None
     return search_service.search_pois(db, keyword, layer_list, lng, lat, limit)
+
+
+# ============ 一句话查（自然语言 → 结构化筛选）============
+@router.post("/ask", summary="一句话查：自然语言解析为结构化筛选并直接返回结果",
+             response_model=AskOut)
+def ask_pois(body: AskIn, db: Session = Depends(get_db)):
+    """把一句中文需求变成一次真实查询，并把「理解结果」原样回传。
+
+    链路（详见 ``app/services/ask_service.py``）：
+
+    1. 有 ``LLM_API_KEY`` 时先交给大模型解析成 JSON，再用 Pydantic 白名单
+       模型收口——模型没有 SQL 权限，越权字段与越界数值一律被丢弃或夹住；
+    2. 无 Key / 超时 / 非 JSON / 校验不过 → 本地规则解析，响应里 ``degraded=true``；
+    3. 两种解析都没抓到任何条件 → 整句关键词检索兜底，``fallback=true``；
+    4. 最终一律复用 ``/poi/banks`` 与 ``/poi/communities`` 的服务层函数，
+       不另起第二套查询口径；每次请求只写一条 ``query_logs``
+       （``query_type=ask`` 或 ``ask_fallback``）。
+
+    该接口只读、不写主表，也不需要管理令牌；进度与区县条件会进入
+    query_logs，继续驱动「查询热点 → 定向重抓」的闭环。
+    """
+    if (body.lng is None) != (body.lat is None):
+        raise HTTPException(status_code=400, detail="lng 与 lat 需同时提供")
+    return ask_service.ask(db, body.q, body.lng, body.lat)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
