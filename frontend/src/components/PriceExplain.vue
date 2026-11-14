@@ -27,6 +27,15 @@
         <button type="button" class="link-btn" @click.stop="load(true)">重试</button>
       </p>
       <template v-else-if="info">
+        <!-- 0. 一句话结论：先给「比板块中位高/低多少」，再给四段明细 -->
+        <p class="px-sum" v-if="summary">
+          基准带中位 <b class="mono">{{ summary.mid }}</b> 万/㎡，本小区点估计
+          <b class="mono" :class="summary.delta >= 0 ? 'up' : 'down'">
+            {{ summary.delta >= 0 ? '高' : '低' }} {{ summary.abs }}%
+          </b>
+          <span class="px-sum-2">（特征合计 {{ bonus >= 0 ? '+' : '' }}{{ bonus }}%）</span>
+        </p>
+
         <!-- 1. 基准带 + 点估计落点 -->
         <div class="px-row">
           <div class="px-row-head">
@@ -78,7 +87,7 @@
         <div class="px-row">
           <div class="px-row-head">
             <span>参考可信度</span>
-            <span class="mono">{{ Math.round((info.confidence || 0) * 100) }}%</span>
+            <span class="mono">{{ confPct }}%</span>
           </div>
           <div class="px-stack" :aria-label="`可信度构成，共 ${confParts.length} 项`">
             <span
@@ -123,6 +132,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { fetchPriceExplain } from '../api/poi.js'
+import {
+  wan, bandGeometry, dotPercent, priceSummary, confidencePercent, stepOf,
+} from '../utils/priceExplain.js'
 
 const props = defineProps({
   communityId: { type: [Number, String], required: true },
@@ -142,40 +154,32 @@ const bonus = computed(() => info.value?.bonus_pct ?? 0)
 const factors = computed(() => info.value?.factors ?? [])
 const confParts = computed(() => info.value?.confidence_parts ?? [])
 
-function step(key) {
-  return (info.value?.steps || []).find((s) => s.key === key)
-}
+// 可信度：优先接口的 confidence，缺失时用分项之和兜底（0% 是错误结论，不是兜底值）
+const confPct = computed(() => confidencePercent(info.value?.confidence, confParts.value))
 
-function wan(v) {
-  return (Number(v || 0) / 10000).toFixed(1)
+function step(key) {
+  return stepOf(info.value?.steps, key)
 }
 
 const baseLabel = computed(() => step('baseline')?.detail || '')
 const baseTitle = computed(() => `${baseLabel.value}；圆点为入库点估计`)
 
-const dotPct = computed(() => {
-  const lo = baseLow.value
-  const hi = baseHigh.value
-  const p = info.value?.avg_price
-  if (!hi || hi <= lo || p == null) return 50
-  return Math.max(2, Math.min(98, ((p - lo) / (hi - lo)) * 100))
-})
+const dotPct = computed(() => dotPercent([baseLow.value, baseHigh.value], info.value?.avg_price))
 
 const bandStyle = computed(() => {
-  const lo = baseLow.value
-  const hi = baseHigh.value
-  const low = bandLow.value
-  const high = bandHigh.value
-  if (!hi || hi <= lo) return {}
-  const left = Math.max(0, Math.min(100, ((low - lo) / (hi - lo)) * 100))
-  const right = Math.max(0, Math.min(100, ((high - lo) / (hi - lo)) * 100))
-  return { left: `${left}%`, width: `${Math.max(2, right - left)}%` }
+  const g = bandGeometry([baseLow.value, baseHigh.value], [bandLow.value, bandHigh.value])
+  return { left: `${g.left}%`, width: `${g.width}%` }
 })
 
 const shownCaveats = computed(() => {
   const all = info.value?.caveats || []
   return showAll.value ? all : all.slice(0, 2)
 })
+
+// 结论先行：点估计相对「基准带中位」偏了多少，全部由解释接口的数据现算
+const summary = computed(() => priceSummary(
+  [baseLow.value, baseHigh.value], info.value?.avg_price,
+))
 
 function toggle() {
   open.value = !open.value
@@ -238,6 +242,16 @@ async function load(force = false) {
   to { background-position: -200% 0; }
 }
 .px-err { margin: 4px 0; font-size: 11px; color: var(--warning); }
+
+.px-sum {
+  margin: 2px 0 9px; padding: 6px 9px; border-radius: var(--radius-xs);
+  background: var(--surface-muted);
+  font-size: 11px; line-height: 1.6; color: var(--t2);
+}
+.px-sum .mono { font-weight: 600; color: var(--t1); }
+.px-sum .up { color: var(--danger); }
+.px-sum .down { color: var(--success); }
+.px-sum-2 { color: var(--t3); }
 
 .px-row { margin-bottom: 9px; }
 .px-row-head {

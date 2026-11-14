@@ -149,17 +149,30 @@ function onVisibilityChange() {
   if (document.visibilityState === 'visible') probeHealth()
 }
 
+// 键盘可达性：抽屉（列表 / 统计 / 运营）与状态浮层都要能 Esc 关掉。
+// 只处理「没有更内层弹层接管」的情况：地图信息卡自己已经监听 Esc 并先关自己。
+function onKeyDown(e) {
+  if (e.key !== 'Escape') return
+  if (statusOpen.value) {
+    statusOpen.value = false
+    return
+  }
+  if (active.value !== 'map') active.value = 'map'
+}
+
 onMounted(() => {
   // 真实探活：后端 /api/health 会连库检查，数据库异常时状态灯变红
   probeHealth()
   healthTimer = setInterval(probeHealth, HEALTH_INTERVAL)
   document.addEventListener('visibilitychange', onVisibilityChange)
+  document.addEventListener('keydown', onKeyDown)
 })
 
 onBeforeUnmount(() => {
   healthSeq += 1 // 卸载后在途响应不再改状态
   if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('keydown', onKeyDown)
 })
 </script>
 

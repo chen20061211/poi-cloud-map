@@ -4,8 +4,8 @@
   "backend_tests": 281,
   "coverage_pct": 85,
   "http_smoke": 30,
-  "frontend_tests": 55,
-  "e2e_tests": 11,
+  "frontend_tests": 65,
+  "e2e_tests": 12,
   "ci_steps": 10,
-  "build_modules": 105
+  "build_modules": 106
 }

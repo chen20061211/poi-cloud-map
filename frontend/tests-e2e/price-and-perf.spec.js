@@ -56,6 +56,7 @@ async function bootstrap(page, { onMapRequest } = {}) {
       return json({ banks: BANKS, communities: COMMUNITIES })
     }
     if (path === '/api/poi/community/100/price-explain') return json(EXPLAIN)
+    if (path === '/api/poi/communities') return json({ total: 1, page: 1, page_size: 20, items: COMMUNITIES })
     if (path === '/api/health') return json({ status: 'ok', version: '1.0.0', ai: 'rules' })
     if (path === '/api/poi/price-baseline') return json({ baseline_id: 'x', anchors: [], sources: [], caveats: [] })
     return json({ total: 0, items: [], count: 0 })
@@ -106,6 +107,24 @@ test('价格构成：点开才请求，四段构成齐全，收起再打开不�
   await page.locator('.info-popup .px-toggle').click()
   await expect(page.locator('.info-popup .px-row')).toHaveCount(4)
   expect(explainCalls).toBe(1)
+})
+
+test('列表页价格构成：卡片末尾就地展开，Esc 一次关抽屉', async ({ page }) => {
+  await bootstrap(page)
+
+  await page.locator('.seg-item', { hasText: '列表' }).click()
+  await expect(page.locator('.drawer')).toBeVisible()
+  // 列表默认是「银行网点」，价格构成只属于小区：先切到小区 tab
+  await page.locator('.filter-bar .tab', { hasText: '小区' }).click()
+  await page.locator('.card .px-toggle').first().click()
+  await expect(page.locator('.card .px-row')).toHaveCount(4)
+  // 结论先行：先给「比基准带中位高/低多少」，再给四段明细
+  await expect(page.locator('.card .px-sum')).toContainText('基准带中位')
+
+  // 抽屉可以被 Esc 关掉（键盘可达性，不需要去找右上角的 ×）
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.drawer')).toBeHidden()
+  await expect(page.locator('.map-view')).toBeVisible()
 })
 
 test('流畅度预算：首屏出点 < 3s；空闲预热另一图层，切层 < 400ms', async ({ page }) => {
