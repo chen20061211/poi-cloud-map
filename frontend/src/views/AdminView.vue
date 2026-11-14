@@ -466,13 +466,15 @@ function fmtTime(iso) {
 <style scoped>
 .admin-view { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-width: 0; }
 .panel {
-  background: var(--surface);
+  background: var(--surface-grad, var(--surface));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px;
   box-shadow: var(--shadow-1);
   max-width: 100%;
+  transition: box-shadow 0.18s ease;
 }
+.panel:hover { box-shadow: var(--shadow-2); }
 /* 面板标题：左侧信号条，统一四个功能区的标题语言 */
 .panel h4 {
   position: relative;
@@ -487,9 +489,10 @@ function fmtTime(iso) {
   left: 0;
   top: 2px;
   bottom: 2px;
-  width: 2px;
+  width: 3px;
   border-radius: 2px;
-  background: var(--brand);
+  background: var(--brand-grad, var(--brand));
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
 }
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -502,14 +505,15 @@ function fmtTime(iso) {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-size: 13px;
-  background: var(--surface-muted);
+  background: var(--surface);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
   color: var(--t1);
   min-width: 0;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .inp:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: var(--ring, 0 0 0 3px rgba(37, 99, 235, 0.12));
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
 .hint.ok { color: var(--success); }
@@ -541,16 +545,19 @@ function fmtTime(iso) {
 .task-list { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .task-row {
   display: flex; align-items: center; gap: 12px;
-  padding: 9px 12px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
   font-size: 12.5px; flex-wrap: wrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.task-row:hover { border-color: var(--border-strong); box-shadow: var(--shadow-1); }
 .t-cat { font-weight: 600; }
-.t-status { padding: 2px 8px; border-radius: 4px; font-size: 11px; }
+.t-status { padding: 2px 9px; border-radius: 999px; font-size: 11px; }
 .t-status.done { background: rgba(22, 163, 74, 0.12); color: var(--success); }
 .t-status.running { background: var(--brand-50); color: var(--brand); }
 .t-status.failed { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
 .t-status.pending { background: var(--accent-50); color: var(--warning); }
-.t-seed { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-family: var(--mono); background: rgba(124, 58, 237, 0.12); color: #7c3aed; }
+.t-seed { padding: 2px 9px; border-radius: 999px; font-size: 11px; font-family: var(--mono); background: rgba(124, 58, 237, 0.12); color: #7c3aed; }
 .t-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .t-error { flex-basis: 100%; font-size: 11.5px; color: var(--danger); word-break: break-word; }
@@ -562,11 +569,14 @@ function fmtTime(iso) {
 .version-list { display: flex; flex-direction: column; gap: 8px; }
 .version-row {
   display: flex; align-items: center; gap: 12px;
-  padding: 9px 12px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
   font-size: 12.5px; flex-wrap: wrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.version-row:hover { border-color: var(--border-strong); box-shadow: var(--shadow-1); }
 .v-src {
-  padding: 2px 8px; border-radius: 4px; font-size: 11px;
+  padding: 2px 9px; border-radius: 999px; font-size: 11px;
   background: var(--brand-50); color: var(--brand);
 }
 .v-src.user_correction { background: var(--accent-50); color: var(--warning); }
@@ -584,9 +594,11 @@ function fmtTime(iso) {
 .correction-list { display: flex; flex-direction: column; gap: 10px; }
 .correction-item {
   padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
-  background: var(--surface-muted);
-  transition: border-color 0.16s ease;
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.correction-item:hover { box-shadow: var(--shadow-1); }
 .correction-item:hover { border-color: var(--border-strong); }
 .corr-main { display: flex; align-items: center; gap: 10px; font-size: 13px; flex-wrap: wrap; }
 .corr-name { font-weight: 600; word-break: break-word; min-width: 0; }
@@ -599,8 +611,8 @@ function fmtTime(iso) {
 /* AI 审核建议：浅色提示块 */
 .ai-suggestion {
   margin-top: 8px;
-  padding: 8px 10px;
-  background: var(--brand-50);
+  padding: 9px 11px;
+  background: linear-gradient(180deg, var(--brand-50), rgba(255, 255, 255, 0.9));
   border: 1px solid var(--brand-100);
   /* 左侧品蓝竖线：与面板标题信号条同一套语言，区分「建议」与正文 */
   border-left: 3px solid var(--brand);
@@ -638,7 +650,7 @@ function fmtTime(iso) {
   box-shadow: var(--shadow-2);
   font-size: 13px;
   background: var(--glass);
-
+  backdrop-filter: blur(10px) saturate(120%);
   border: 1px solid var(--border);
   max-width: calc(100vw - 32px);
   word-break: break-word;

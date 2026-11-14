@@ -44,6 +44,8 @@
   --surface: #ffffff;
   --surface-2: #f8fafc;
   --surface-muted: #f1f5f9;
+  /* 卡片底色：极淡的上下渐变，让白卡在灰底上有层次，而不是一片死白 */
+  --surface-grad: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   /* 背景不是纯灰：极淡的双向渐变 + 一层细网格，让大面积留白有「图纸感」 */
   --bg: #eef2f9;
   --bg-grad:
