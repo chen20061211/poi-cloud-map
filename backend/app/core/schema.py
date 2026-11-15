@@ -4,12 +4,17 @@
 - 补列前先查列是否存在，存在就跳过——**不再靠捕获 "duplicate column" 报错**
   （旧实现把「列已存在」当成失败，导致 SQLite 上每次启动都打 WARNING 且
   ``/api/health`` 的 ``schema_ok`` 恒为 false）；
+- PostgreSQL 上补列用 ``ADD COLUMN IF NOT EXISTS``：判存与加列在服务端原子完成，
+  HA 双副本同时启动时后到者不会抛 DuplicateColumn（详见 ``ensure_columns``）；
+- 索引以模型元数据为准自动对齐（详见 ``ensure_indexes``），不再依赖手写清单；
 - 字段扩容只对仍是 character varying 的列执行；
 - 扩展类迁移（pg_trgm / PostGIS）失败即降级，不抛异常给调用方。
 """
 import logging
 
 from sqlalchemy import inspect, text
+
+from app.core.database import Base
 
 logger = logging.getLogger("main.schema")
 
@@ -53,8 +58,15 @@ COLUMN_PATCHES = {
     ],
 }
 
-#: 高频过滤列的普通索引。旧库靠 create_all 不会补索引，这里幂等补齐；
-#: 名字与模型 ``index=True`` 生成的默认名一致，新库会被 IF NOT EXISTS 跳过。
+#: 手写补充索引清单：(索引名, 表, 列)。
+#:
+#: 为什么它和「模型元数据自动对齐」并存：模型 ``index=True`` 只能覆盖「当前代码里
+#: 声明过的列」，遇到下面两种线上情况就不够了——
+#: 1) 某个索引历史上靠手工 SQL 加过，模型里没写（不希望为它改模型语义）；
+#: 2) 需要一条模型表达不了的索引（例如后续要加的局部索引 / 特殊 sort 顺序）。
+#: 这类索引写在这里即可；与元数据生成的同名索引会去重，不会重复建。
+#: 普通列索引现在由 ``ensure_indexes`` 遍历 ``Base.metadata`` 自动生成，
+#: 所以本清单只剩「模型里没有、但线上必须补」的兜底职责。
 INDEX_PATCHES = [
     ("ix_banks_is_active", "banks", "is_active"),
     ("ix_communities_is_active", "communities", "is_active"),
@@ -65,6 +77,37 @@ INDEX_PATCHES = [
     ("ix_data_versions_created_at", "data_versions", "created_at"),
     ("ix_crawl_items_action", "crawl_items", "action"),
 ]
+
+
+def _metadata_index_specs() -> list[tuple[str, str, list[str], bool]]:
+    """从模型元数据生成 ``(索引名, 表, 列清单, 是否唯一)``。
+
+    为什么以元数据为准：``create_all`` 只给新建的表建索引，已存在的旧表不会补；
+    而模型的 ``index=True`` 已经散落在四十多个列上（banks.name/city/district、
+    price_quotes.captured_at、data_edits.target_id...），手写清单必然追不上。
+    改成遍历 ``Base.metadata`` 后，模型加 ``index=True`` 就自动被补齐，不会再有
+    「代码里声明了索引、旧库上其实不存在」的静默偏差。
+
+    只产出普通 B-tree：GIN/GiST 这类要走 ``postgresql_using``，它们的建法
+    （``gin_trgm_ops``、geography 表达式）由 ``ensure_trgm_index`` /
+    ``ensure_postgis`` 单独负责，混进来会生成非法 DDL。
+    """
+    # 延迟导入：保证所有模型都已注册进 Base.metadata（schema 可能先于 models 被导入）
+    import app.models.poi  # noqa: F401
+
+    specs: list[tuple[str, str, list[str], bool]] = []
+    for table in Base.metadata.sorted_tables:
+        for index in table.indexes:
+            if not index.name:
+                continue
+            using = (getattr(index, "dialect_kwargs", None) or {}).get("postgresql_using")
+            if using and using.lower() != "btree":
+                continue  # gin / gist / brin 交给各自的扩展迁移
+            columns = [getattr(c, "name", None) for c in index.columns]
+            if not columns or any(name is None for name in columns):
+                continue  # 表达式索引（如 lower(name)）无法按列名重建，跳过
+            specs.append((index.name, table.name, list(columns), bool(index.unique)))
+    return specs
 
 
 def migrate_text_columns(bind):
@@ -107,11 +150,20 @@ def ensure_columns(bind):
     当前库的事实，列已存在时直接跳过，因此重复启动不会产生任何报错日志，
     ``schema_ok`` 也只在真的缺列时才为 False。
 
+    PostgreSQL 上再加一层 ``IF NOT EXISTS``：``inspect`` 与 ``ALTER`` 之间没有锁，
+    HA 双副本同时启动时两边都会看到「列不存在」，后到的 ADD COLUMN 抛
+    DuplicateColumn，被 ``main.py`` 吞成 warning 并把 ``schema_ok`` 置 False——
+    一个纯属并发的竞态被误报成「库结构不完整」。改成 IF NOT EXISTS 后判存与加列
+    在服务端原子完成，两个副本各跑一遍也只有一次真正生效（PG 9.6+ 支持）。
+    SQLite 没有该语法，仍走「inspect 先查、缺了才 ALTER」；因为跳过已存在的列，
+    重复执行同样不报错。
+
     「表本身不存在」与「列已存在」必须区分：前者说明库结构不完整（例如连
     ``create_all`` 都没跑成、或用了错库），此时补列无从谈起，如实返回 False
     并告警；后者是正常幂等，静默跳过。早期实现把两者都当成功，``schema_ok``
     对空库也报 true，等于把「写接口必 500」的故障藏起来。
     """
+    is_postgres = bind.dialect.name == "postgresql"
     missing_tables: list[str] = []
     try:
         with bind.begin() as conn:
@@ -126,9 +178,12 @@ def ensure_columns(bind):
                 existing = {c["name"] for c in inspector.get_columns(table)}
                 for column, ddl_type in patches:
                     if column in existing:
+                        # 已就位：不发任何 DDL。启动时对已有列发 ALTER 会短暂
+                        # 取 ACCESS EXCLUSIVE 锁，另一个正在服务的副本会被卡住。
                         continue
+                    if_not_exists = "IF NOT EXISTS " if is_postgres else ""
                     conn.execute(text(
-                        f'ALTER TABLE "{table}" ADD COLUMN "{column}" {ddl_type}'
+                        f'ALTER TABLE "{table}" ADD COLUMN {if_not_exists}"{column}" {ddl_type}'
                     ))
                     logger.info("补列: %s.%s", table, column)
     except Exception as exc:  # noqa: BLE001
@@ -144,34 +199,67 @@ def ensure_columns(bind):
 
 
 def ensure_indexes(bind):
-    """幂等补齐高频过滤列的普通索引（PostgreSQL / SQLite 通用）。
+    """幂等补齐普通 B-tree 索引（PostgreSQL / SQLite 通用）。
 
-    ``create_all`` 只对新表建索引，已存在的旧表不会被 ALTER。列表查询、
-    停用清单、任务历史、凭证匹配率都依赖这些列，缺索引时数据一多就全表扫。
-    索引名与模型 ``index=True`` 的默认名一致，新库会被 IF NOT EXISTS 跳过。
+    ``create_all`` 只对新表建索引，已存在的旧表不会被 ALTER；列表查询、停用清单、
+    任务历史、凭证匹配率、小区均价区间筛选都依赖这些列，缺索引时数据一多就全表扫。
+    索引清单以模型元数据自动生成（见 ``_metadata_index_specs``），再并上手写的
+    ``INDEX_PATCHES`` 兜底，同名去重。
+
+    三个刻意的实现选择：
+    1. **每条索引单独开事务**：PG 里一条语句失败会让整个事务进入 aborted 状态，
+       后续语句全部报 "current transaction is aborted"——放在同一个事务里就会变成
+       「第一条失败，剩下几十条全跳过」。逐条提交才能做到「失败只影响自己」。
+    2. **先 inspect 一次拿表/列/索引现状**：已存在的索引直接跳过，正常启动零 DDL；
+       缺列（补列没成功）或表缺失时静默跳过，不打无意义的告警。
+    3. **DDL 仍带 IF NOT EXISTS**：覆盖 inspect 与 DDL 之间被另一个副本抢先建好的
+       竞态，重复执行不会报错。
     """
+    # 合并顺序：元数据在前（权威），手写清单在后（仅补模型里没有的）
+    specs: dict[str, tuple[str, list[str], bool]] = {}
+    for name, table, columns, unique in _metadata_index_specs():
+        specs.setdefault(name, (table, columns, unique))
+    for name, table, column in INDEX_PATCHES:
+        specs.setdefault(name, (table, [column], False))
+
     try:
         with bind.begin() as conn:
             inspector = inspect(conn)
             tables = set(inspector.get_table_names())
-            for name, table, column in INDEX_PATCHES:
-                if table not in tables:
-                    continue
-                columns = {c["name"] for c in inspector.get_columns(table)}
-                if column not in columns:
-                    continue
-                existing = {i["name"] for i in inspector.get_indexes(table)}
-                if name in existing:
-                    continue
-                conn.execute(text(
-                    f'CREATE INDEX IF NOT EXISTS "{name}" ON "{table}" ("{column}")'
-                ))
-                logger.info("补索引: %s", name)
+            existing_columns = {t: {c["name"] for c in inspector.get_columns(t)} for t in tables}
+            existing_indexes = {t: {i["name"] for i in inspector.get_indexes(t)} for t in tables}
     except Exception as exc:  # noqa: BLE001
         # 索引只影响性能，失败不阻断启动、也不影响 schema_ok（写入不依赖它）
         logger.warning("启动补索引未完成（仅影响性能）: %s", exc)
         return False
-    return True
+
+    created = 0
+    failed = 0
+    for name, (table, columns, unique) in specs.items():
+        if table not in tables:
+            logger.debug("跳过索引 %s：表 %s 不存在", name, table)
+            continue
+        if any(column not in existing_columns[table] for column in columns):
+            logger.debug("跳过索引 %s：列未就位（补列未成功）", name)
+            continue
+        if name in existing_indexes[table]:
+            continue
+        column_list = ", ".join(f'"{column}"' for column in columns)
+        keyword = "CREATE UNIQUE INDEX" if unique else "CREATE INDEX"
+        try:
+            with bind.begin() as conn:
+                conn.execute(text(
+                    f'{keyword} IF NOT EXISTS "{name}" ON "{table}" ({column_list})'
+                ))
+            created += 1
+            logger.info("补索引: %s(%s)", name, column_list)
+        except Exception as exc:  # noqa: BLE001
+            # 单条失败不影响后面的索引，也不阻断启动
+            failed += 1
+            logger.warning("补索引失败: %s (%s)", name, exc)
+    if created or failed:
+        logger.info("启动补索引完成：新建 %d 条，失败 %d 条", created, failed)
+    return failed == 0
 
 
 def ensure_trgm_index(bind, search_service=None):

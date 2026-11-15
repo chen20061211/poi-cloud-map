@@ -974,26 +974,30 @@ class TestSerializationBandFields:
 
 
 # ============ /poi/map ETag 缓存维度 ============
+# ETag 指纹已下沉到 poi_service.map_payload_fingerprint（版本 + 查询维度 + 硬限制
+# 的纯函数）。这里用它守住「参数变化必须换 ETag」——换成纯函数后不必建库，
+# 覆盖的维度与改造前完全一致。
 def _etag(**kw):
-    from app.api.poi_routes import _map_etag
+    from app.services import poi_service
     base = dict(
-        version_id=42, city="深圳", district=None, layer_list=["bank"],
+        city="深圳", district=None, layers=["bank"],
         min_lng=None, min_lat=None, max_lng=None, max_lat=None,
-        limit=None, per_district=None,
+        limit=None, per_district=None, version_id=42,
     )
     base.update(kw)
-    return _map_etag(**base)
+    return poi_service.map_payload_fingerprint(**base)
 
 
 class TestMapETag:
     def test_etag_is_stable_for_same_dimensions(self):
         assert _etag() == _etag()
-        assert _etag().startswith('"') and _etag().endswith('"')
+        # 32 位十六进制短串：够短又足够难碰撞（API 层再包一层双引号）
+        assert len(_etag()) == 32 and all(c in "0123456789abcdef" for c in _etag())
 
     def test_etag_varies_by_layers_city_district_and_version(self):
         base = _etag()
-        assert base != _etag(layer_list=["community"])
-        assert base != _etag(layer_list=["bank", "community"])
+        assert base != _etag(layers=["community"])
+        assert base != _etag(layers=["bank", "community"])
         assert base != _etag(city="广州")
         assert base != _etag(district="南山区")
         assert base != _etag(version_id=43)
@@ -1005,8 +1009,8 @@ class TestMapETag:
         assert base != _etag(per_district=3)
 
     def test_etag_ignores_layer_order(self):
-        assert _etag(layer_list=["bank", "community"]) == _etag(
-            layer_list=["community", "bank"])
+        assert _etag(layers=["bank", "community"]) == _etag(
+            layers=["community", "bank"])
 
     def test_cache_headers_force_revalidation(self):
         """回归：不得用 public + max-age 跳过校验，破坏「抓取→地图更新」实时性。"""
@@ -1333,32 +1337,26 @@ def test_upsert_bank_protects_approved_phone_but_updates_name():
     assert default_bank.phone == "抓取电话"
 
 
-def test_map_etag_content_changes_and_is_stable():
-    """_map_etag(payload=...) 内容变化则 ETag 不同、相同内容稳定。"""
-    from app.api.poi_routes import _map_etag
+def test_map_etag_uses_fingerprint_not_full_payload_hash():
+    """get_map_points 不再把 1MB payload 序列化一遍算摘要。
 
-    base = dict(version_id=0, city="深圳", district=None, layer_list=["bank"],
-                min_lng=None, min_lat=None, max_lng=None, max_lat=None,
-                limit=None, per_district=None)
-    e1 = _map_etag(**base, payload={"banks": [{"id": 1}]})
-    e2 = _map_etag(**base, payload={"banks": [{"id": 2}]})
-    e3 = _map_etag(**base, payload={"banks": [{"id": 1}]})
-    assert e1 != e2
-    assert e1 == e3
-
-
-def test_get_map_points_no_longer_calls_latest_version_id():
-    """get_map_points 源码不再调用 get_latest_version_id，ETag 由内容生成。"""
+    旧实现每次请求（含缓存命中）都要 ``json.dumps`` 全量点位再 sha256，官方
+    量级 2~6ms 且 GC 压力大；改为「版本号 + 查询维度」指纹后这是一次标量
+    查询。这里守住「不能再退回内容哈希」，同时守住 304 相关头没被误删。
+    """
     import inspect
     from app.api import poi_routes
 
     src = inspect.getsource(poi_routes.get_map_points)
-    assert "get_latest_version_id" not in src
-    assert "payload=result" in src
-    assert "version_id=0" in src
-    assert "响应内容 + 查询维度 ETag" in src
+    assert "map_points_with_fingerprint" in src
+    # 指纹与载荷出自同一次版本号读取，不允许「先取指纹再单独取载荷」的错配写法
+    assert "poi_service.map_points(" not in src
+    # 不得再对全量响应做内容摘要
+    assert "json.dumps(result" not in src
+    assert "payload=result" not in src
     assert "private, no-cache" in src
     assert "Vary" in src
+    assert "304" in src
 
 
 def test_map_cache_bounded_lru_evicts_oldest():

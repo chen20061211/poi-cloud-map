@@ -27,7 +27,6 @@ import math
 import re
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,6 +37,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
+from app.core.text import normalize_poi_name_loose
 from app.models.poi import (Bank, Community, Correction, CrawlItem, CrawlTask,
                             DataEdit, DataVersion, SystemState)
 from app.services.sources.base import CrawlConfig
@@ -607,7 +607,11 @@ async def _crawl_keyword(
     page = 1
     MAX_RETRIES = 3
     # 人工锁定字段（审核通过纠错 + 管理端直接编辑）只查一次，整轮复用。
-    protected_fields = _protected_fields(db, category)
+    # 查询失败时是 fail-closed 哨兵：每条数据仍走一遍 _merge_item 记 skipped 明细，
+    # 同时在 errors 里留一条可见原因，避免「0 条新增 = 成功」的静默假象。
+    protected_fields = _resolve_protected_fields(db, category)
+    if protected_fields is PROTECTION_UNAVAILABLE:
+        errors.append(PROTECTION_UNAVAILABLE_REASON)
     # 高德分页结果存在重复 POI；若同一事务里 add 两次相同 poi_id，
     # commit 时批量 INSERT 会撞唯一约束。用内存集合在本次任务内去重。
     seen_ids: set[str] = set()
@@ -716,17 +720,21 @@ _PRICE_FIELDS = {
     "built_year", "price_origin", "price_as_of", "price_ref_url",
     "price_sample_count",
 }
-# 名称归一化：先去「括号及其内容」，再去空白 / 标点（全角经 NFKC 已转半角）。
-_BRACKET_CONTENT_RE = re.compile(r"[（(\[【][^）)\]】]*[）)\]】]")
-_PUNCT_RE = re.compile(r"[\s（）()\[\]【】·・\-—_、,，。.:：'\"“”]")
 
 
 def _normalize_name(name) -> str:
-    """名称归一化：全半角统一 → 去括号内容 → 去空白标点 → 小写。"""
-    text = unicodedata.normalize("NFKC", str(name or ""))
-    text = _BRACKET_CONTENT_RE.sub("", text)
-    text = _PUNCT_RE.sub("", text)
-    return text.lower()
+    """名称归一化（薄包装）：唯一实现在 ``app/core/text.py``，本处取**宽松档**。
+
+    去重场景刻意用宽松档（连括号内容一起剥掉）：「万科城（一期）」「万科城(南门)」
+    与「万科城」大概率是同一实体的不同表述，各建一行会让列表/地图/统计里出现
+    三个万科城。价格匹配侧则用严格档（保留括号内容），因为一期与二期是两个小区、
+    价格可差数千元——一侧合并、一侧精确，是有意的业务分歧，理由写在 core/text.py。
+
+    保留函数名而不是把调用点全部改名：``_find_cross_source`` 等调用点分布较广，
+    改名只会放大改动面。与历史行为唯一的差异是**非字符串**（None / 数字 / Mock）
+    统一返回空串而不是 ``str(x)``，避免替身对象产生「看起来像名字」的假值被误判同名。
+    """
+    return normalize_poi_name_loose(name)
 
 
 def _distance_m(lng1, lat1, lng2, lat2) -> float:
@@ -786,13 +794,25 @@ def _find_cross_source(db, model, item: dict):
     return None
 
 
-def _protected_fields(db, category: str = "bank") -> dict:
+#: 哨兵：人工字段保护表不可用（查询异常）。写入路径见到它必须 fail-closed ——
+#: 宁可不写，也不能把人工核实过的字段静默覆盖掉。
+PROTECTION_UNAVAILABLE = object()
+#: fail-closed 时写进 CrawlItem.detail.reason / 任务 error 的中文原因。
+PROTECTION_UNAVAILABLE_REASON = "字段保护表不可用，为避免覆盖人工核实数据已跳过"
+
+
+def _protected_fields(db, category: str = "bank") -> dict | None:
     """人工锁定字段：Correction(approved) + DataEdit(管理端直接编辑/录入) 改过的字段。
 
-    返回 {target_id: {field, ...}}，结构与 _approved_bank_fields 一致。此前只认
-    审核通过的纠错，管理端「直接编辑」过的字段会在下一次重抓被悄悄覆盖；这里把
-    DataEdit.changes_json 里的字段名一并纳入保护。两段查询各自 try/except：
-    任一查询异常（含单测里的 MagicMock）都退化为「仅另一来源」，绝不拖垮抓取。
+    返回 ``{target_id: {field, ...}}``，结构与 _approved_bank_fields 一致。此前只
+    认审核通过的纠错，管理端「直接编辑」过的字段会在下一次重抓被悄悄覆盖；这里把
+    ``DataEdit.changes_json`` 里的字段名一并纳入保护。
+
+    **fail-closed**：任一查询异常时返回 ``None``（而不是空 dict），由调用方跳过
+    整条写入。旧实现是 ``except: pass`` 退化成「空保护集」，一次数据库抖动就会让
+    下一轮抓取把人工核实过的电话 / 名称 / 均价全部覆盖——这类损失不可逆、也没有
+    任何日志，是比「少抓一轮」严重得多的故障。空 dict 的语义仍然保留给「查询成功
+    且确实没有需要保护的字段」。
     """
     result: dict = {}
     try:
@@ -804,8 +824,10 @@ def _protected_fields(db, category: str = "bank") -> dict:
             if tid is None or field is None:
                 continue
             result.setdefault(int(tid), set()).add(str(field))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        logger.error("读取人工纠错保护字段失败，本轮抓取将不写入任何字段: %s",
+                     _safe_error(e))
+        return None
     try:
         rows = (db.query(DataEdit.target_id, DataEdit.changes_json)
                 .filter(DataEdit.target_type == category).all())
@@ -824,9 +846,23 @@ def _protected_fields(db, category: str = "bank") -> dict:
                 field = change.get("field")
                 if field:
                     result.setdefault(int(tid), set()).add(str(field))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        logger.error("读取管理端编辑保护字段失败，本轮抓取将不写入任何字段: %s",
+                     _safe_error(e))
+        return None
     return result
+
+
+def _resolve_protected_fields(db, category: str):
+    """取人工保护字段，并把「不可用」显式转成 fail-closed 哨兵。
+
+    ``_protected_fields`` 用 ``None`` 表示「保护信息不可用」，而 ``_merge_item``
+    的 ``None`` 表示「调用方未启用保护」（历史直连调用 / 单测路径，保持旧行为）。
+    两种语义必须在边界上转换一次，否则「不可用」会被当成「没有需要保护的字段」，
+    fail-closed 就退化成了 fail-open。
+    """
+    protected = _protected_fields(db, category)
+    return PROTECTION_UNAVAILABLE if protected is None else protected
 
 
 def _clip(value, limit: int = 500) -> str:
@@ -901,6 +937,10 @@ def _merge_item(db, item: dict, category: str, protected_fields=None) -> dict:
       非空且不同时 setattr，记录 changed 并更新 updated_at）；
     - 停用行、因人工锁定 / 价格保护而零改动的条目记 skipped，脏数据记 invalid；
     - 结果含 action / changes / reason / existing_id，并同步累加线程内动作计数。
+
+    ``protected_fields`` 语义：``None`` = 调用方未启用保护（历史直连调用，保持
+    旧行为）；dict = 逐字段保护；``PROTECTION_UNAVAILABLE`` 哨兵 = 保护表不可用，
+    此时 fail-closed 整条跳过、一个字都不写。
     """
     model = Bank if category == "bank" else Community
     pid = item.get("poi_id")
@@ -908,6 +948,14 @@ def _merge_item(db, item: dict, category: str, protected_fields=None) -> dict:
         result = {"action": "invalid", "changes": [], "existing_id": None,
                   "reason": "缺少 poi_id，清洗后无法识别该条目"}
         _item_stats()["invalid"] += 1
+        return result
+
+    if protected_fields is PROTECTION_UNAVAILABLE:
+        # 保护表查询失败：既不能用空集（会覆盖人工核实值），也不能照旧新增
+        # （缺少保护信息时跨源去重不可信，可能重复插入同一点位）。整条跳过。
+        result = {"action": "skipped", "changes": [], "existing_id": None,
+                  "reason": PROTECTION_UNAVAILABLE_REASON}
+        _item_stats()["skipped"] += 1
         return result
 
     existing = None
@@ -987,17 +1035,32 @@ def _merge_item(db, item: dict, category: str, protected_fields=None) -> dict:
     return result
 
 
-def _upsert_bank(db: Session, item: dict, protected_fields=None) -> bool:
+#: 哨兵：调用方根本没传保护集（历史直连调用 / 单测），与「保护表不可用」区分开。
+_UNSET_PROTECTION = object()
+
+
+def _upsert_bank(db: Session, item: dict, protected_fields=_UNSET_PROTECTION) -> bool:
     """增量更新银行：按 poi_id / 跨源同名去重，已存在则字段级融合。返回是否新增。
 
     保留旧签名与 bool 返回值（True=新增，False=未新增），内部委托 _merge_item，
     这样既有调用方 / 回归测试零改动，同时获得人工锁定、停用保护与明细分录。
+
+    保护集语义：**不传** = 未启用保护（旧行为）；**显式传 None** = 保护表不可用
+    → fail-closed 跳过写入；传 dict = 逐字段保护。
     """
+    if protected_fields is _UNSET_PROTECTION:
+        protected_fields = None
+    elif protected_fields is None:
+        protected_fields = PROTECTION_UNAVAILABLE
     return _merge_item(db, item, "bank", protected_fields)["action"] == "inserted"
 
 
-def _upsert_community(db: Session, item: dict, protected_fields=None) -> bool:
-    """增量更新小区：与银行对称的字段级融合，返回是否新增。"""
+def _upsert_community(db: Session, item: dict, protected_fields=_UNSET_PROTECTION) -> bool:
+    """增量更新小区：与银行对称的字段级融合，返回是否新增（保护集语义同 _upsert_bank）。"""
+    if protected_fields is _UNSET_PROTECTION:
+        protected_fields = None
+    elif protected_fields is None:
+        protected_fields = PROTECTION_UNAVAILABLE
     return _merge_item(db, item, "community", protected_fields)["action"] == "inserted"
 
 
@@ -1011,7 +1074,8 @@ async def _crawl_web(db: Session, cfg: CrawlConfig,
     total = 0
     new = 0
     seen_ids: set[str] = set()
-    protected_fields = _protected_fields(db, cfg.category)
+    # 失败时拿到的不是空集而是 fail-closed 哨兵：逐条仍写 skipped 明细并写明原因。
+    protected_fields = _resolve_protected_fields(db, cfg.category)
     task_id = _current_task_id()
 
     def on_page(page, meta):
@@ -1072,6 +1136,10 @@ async def _crawl_web(db: Session, cfg: CrawlConfig,
         )
 
     _, err = await web_crawler.crawl_web_pages(cfg, on_page, progress)
+    if protected_fields is PROTECTION_UNAVAILABLE:
+        # 本轮一条都没写进去，必须让运营在任务 error 里看见原因，而不是以为
+        # 「今天的公开页没有数据」。
+        err = (err + " | " if err else "") + PROTECTION_UNAVAILABLE_REASON
     return total, new, err
 
 

@@ -424,3 +424,110 @@ def test_inactive_existing_row_writes_skipped_crawl_item(monkeypatch):
     finally:
         db.close()
     engine.dispose()
+
+
+# ============ 人工字段保护 fail-closed（保护表不可用就不写）============
+# 旧实现：Correction / DataEdit 两段查询各包一个 ``except: pass``，查询一失败就
+# 退化成「空保护集」，下一轮抓取把人工核实过的字段静默覆盖。这类损失不可逆且
+# 无任何日志，因此改为 fail-closed：拿不到保护信息，就不写任何字段。
+def test_protected_fields_returns_none_when_query_raises():
+    """任一查询异常都必须返回 None（不是空 dict），让上层能区分「不可用」。"""
+    from unittest.mock import MagicMock
+
+    boom = MagicMock()
+    boom.query.side_effect = RuntimeError("db down")
+    assert crawler._protected_fields(boom, "bank") is None
+
+    # 只让第二段（DataEdit）查询失败，同样必须返回 None：半份保护信息等于没有
+    half = MagicMock()
+    corr_rows = [(1, "phone")]
+    half.query.return_value.filter.return_value.all.side_effect = [
+        corr_rows, RuntimeError("db down"),
+    ]
+    assert crawler._protected_fields(half, "bank") is None
+
+
+def test_upsert_does_not_write_when_protection_unavailable(db_factory):
+    """保护集为 None（不可用）：已有点位一个字都不写，新点位也不插入。"""
+    db = db_factory()
+    bid = _add_bank(db, poi_id="B-FC", phone="人工核实电话", address="人工核实地址")
+    item = _bank_item(poi_id="B-FC", name="抓取改名", phone="抓取电话",
+                      address="抓取地址")
+    # 显式传 None = 保护表不可用（不传则保持旧行为，见 test_poi.py）
+    assert crawler._upsert_bank(db, item, None) is False
+    row = db.get(Bank, bid)
+    assert row.phone == "人工核实电话"
+    assert row.address == "人工核实地址"
+    assert row.name == "科技园支行"
+
+    # 保护信息缺失时跨源去重不可信：新增也要放弃，避免重复插入同一点位
+    assert crawler._upsert_bank(db, _bank_item(poi_id="B-FC-NEW"), None) is False
+    assert db.query(Bank).filter(Bank.poi_id == "B-FC-NEW").count() == 0
+
+    # 小区侧对称
+    cid = _add_community(db, poi_id="C-FC", address="人工核实地址")
+    assert crawler._upsert_community(
+        db, _community_item(poi_id="C-FC", address="抓取地址"), None) is False
+    assert db.get(Community, cid).address == "人工核实地址"
+    db.close()
+
+
+def test_merge_item_skips_with_reason_when_protection_unavailable(db_factory):
+    """明细里必须写明原因，运营才能看懂「为什么一条都没更新」。"""
+    db = db_factory()
+    bid = _add_bank(db, poi_id="B-FC2", phone="人工核实电话")
+    item = _bank_item(poi_id="B-FC2", phone="抓取电话")
+    result = crawler._merge_item(db, item, "bank", crawler.PROTECTION_UNAVAILABLE)
+    assert result["action"] == "skipped"
+    assert result["changes"] == []
+    assert "字段保护表不可用" in result["reason"]
+    assert db.get(Bank, bid).phone == "人工核实电话"
+    db.close()
+
+
+def test_web_crawl_skips_everything_and_records_reason(monkeypatch):
+    """真实网页采集：保护表不可用时逐条写 skipped 明细，且一条都不落库。"""
+    engine = create_engine(
+        "sqlite+pysqlite://", connect_args={"check_same_thread": False},
+        poolclass=StaticPool, future=True,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, future=True, expire_on_commit=False)
+    monkeypatch.setattr(crawler, "SessionLocal", factory)
+    monkeypatch.setattr(crawler, "threading", type(
+        "shim", (), {"Thread": _InlineThread, "Lock": threading.Lock}
+    ))
+    # 模拟保护表查询失败：_protected_fields 返回 None → 上层 fail-closed
+    monkeypatch.setattr(crawler, "_protected_fields",
+                        lambda db, category="bank": None)
+
+    async def _noop(_delay):
+        return None
+    monkeypatch.setattr(wc.asyncio, "sleep", _noop)
+
+    db = factory()
+    db.add(Bank(poi_id="WEB-B-001", name="招商银行深圳科技园支行",
+                address="", province="", city="深圳市", district="南山区",
+                lng=113.9468, lat=22.5406, phone="人工核实电话",
+                is_active=True, source="manual"))
+    db.commit()
+    db.close()
+
+    task_id = crawler.run_crawl("bank", source="web", max_pages=5, interval_ms=0)
+
+    db = factory()
+    try:
+        rows = (db.query(CrawlItem)
+                .filter(CrawlItem.task_id == task_id).all())
+        assert rows  # 每条都留了明细，运营能看见原因
+        assert all(r.action == "skipped" for r in rows)
+        assert all("字段保护表不可用" in json.loads(r.detail)["reason"] for r in rows)
+        # 一条都没写：既有行的电话没被覆盖，也没有新增行
+        assert db.query(Bank).count() == 1
+        assert db.query(Bank).filter(Bank.poi_id == "WEB-B-001").one().phone == \
+            "人工核实电话"
+        # 任务 error 里也要有可见原因，避免「0 条新增 = 成功」的静默假象
+        assert "字段保护表不可用" in (db.get(CrawlTask, task_id).error or "")
+    finally:
+        db.close()
+    engine.dispose()

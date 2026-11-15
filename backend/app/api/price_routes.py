@@ -129,7 +129,9 @@ def list_price_quotes(
     district: str | None = Query(None, max_length=64),
     as_of: str | None = Query(None, max_length=32, description="数据期，如 2026-10"),
     matched: bool | None = Query(None, description="是否匹配到主表小区"),
-    page: int = Query(1, ge=1),
+    # 与 /poi/banks、/poi/communities 同一口径：page 有上限，避免超大 OFFSET
+    # 让 PG 排序跳过整个过滤集（凭证表是全量增长的，这条更重要）。
+    page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
 ):

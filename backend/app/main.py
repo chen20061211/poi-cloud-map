@@ -1,9 +1,11 @@
 """FastAPI 应用入口：建表 / 幂等迁移 / 定时调度 / 健康检查 / 路由装配。"""
 import asyncio
+import contextvars
 import logging
+import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -23,7 +25,43 @@ from app.core.schema import (
     migrate_text_columns,
 )
 
-logging.basicConfig(level=logging.INFO)
+# ============ 日志：带 request id，便于把一次 HTTP 请求与它触发的动作串起来 ============
+# request id 存在 contextvars 里：async 任务中上下文随 await 传递，中间件 set
+# 一次，同一请求链路上任何 logger 都能读到，不必给每个函数加参数。
+# 状态挂在 logging 模块而不是本模块：测试会重新 import main（切到内存库），
+# 若每次新建 contextvar，先前安装的 LogRecord 工厂闭包仍指向旧对象，日志里的
+# request id 会永远显示 "-"。
+_request_id_var = getattr(logging, "_poi_request_id_var", None)
+if _request_id_var is None:
+    _request_id_var = contextvars.ContextVar("poi_request_id", default="-")
+    logging._poi_request_id_var = _request_id_var
+
+
+def _install_request_id_log_factory() -> None:
+    """给每条 LogRecord 补 ``request_id`` 字段，供格式串 ``%(request_id)s`` 使用。
+
+    用 LogRecord 工厂而不是 Filter：Filter 只作用于挂了它的那个 handler，而
+    uvicorn / pytest 各有自己的 handler；工厂在记录创建时就写入字段，谁格式化
+    都能取到，不在请求上下文时取默认值 ``-``。
+    """
+    base = logging.getLogRecordFactory()
+    if getattr(base, "_poi_request_id", False):
+        return  # 幂等：重复 import main 不重复包装
+
+    def factory(*args, **kwargs):
+        record = base(*args, **kwargs)
+        record.request_id = _request_id_var.get()
+        return record
+
+    factory._poi_request_id = True
+    logging.setLogRecordFactory(factory)
+
+
+_install_request_id_log_factory()
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s",
+)
 logger = logging.getLogger("main")
 
 
@@ -187,6 +225,29 @@ async def _scheduled_price_crawl_loop():
         await asyncio.sleep(60)
 
 
+async def _scheduled_retention_loop():
+    """数据保留期清理：启动后延迟 5 分钟跑一次，之后每 24 小时一次。
+
+    为什么是 5 分钟：避开启动瞬间的建表 / 迁移 / 密钥清洗，那时数据库正忙，
+    清理的 DELETE 没必要去抢锁；5 分钟后进程已稳定，清理也只是一次性小事务。
+
+    **必须用 ``asyncio.to_thread``**：``run_daily_retention`` 内部是同步
+    SQLAlchemy I/O，直接在这里 await 会把事件循环卡住，长事务时所有 HTTP
+    请求一起停摆。异常在该函数内部已吞掉（只记日志），这里再兜一层，保证
+    循环永不因单次失败而退出——否则进程跑满一天后就不再清理了。
+    """
+    from app.services import retention
+
+    await asyncio.sleep(5 * 60)
+    while True:
+        try:
+            stats = await asyncio.to_thread(retention.run_daily_retention)
+            logger.info("保留期清理本轮结果: %s", stats)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("保留期清理异常（不影响服务）: %s", e)
+        await asyncio.sleep(24 * 3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 两个调度器都常驻，是否真正执行由库内开关决定；运营页可随时开启 / 关闭，
@@ -194,12 +255,15 @@ async def lifespan(app: FastAPI):
     # 同时充当部署级硬闸门（HA 备副本关停，避免双副本重复采集）。
     task = asyncio.create_task(_scheduled_crawl_loop())
     price_task = asyncio.create_task(_scheduled_price_crawl_loop())
+    # 保留期清理与抓取调度独立：抓取被关闭时清理仍要跑，否则日志照样涨。
+    retention_task = asyncio.create_task(_scheduled_retention_loop())
     logger.info("定时抓取调度器已启动（POI 默认 %s / 房价默认 %s，均以运营页开关为准）",
                 "开启" if settings.SCHEDULE_CRAWL_ENABLED else "关闭",
                 "开启" if getattr(settings, "PRICE_SCHEDULE_ENABLED", False) else "关闭")
     yield
     task.cancel()
     price_task.cancel()
+    retention_task.cancel()
 
 
 # 文档路径放在 /api/ 下，才能经前端 nginx 的 /api/ 反代从外部访问
@@ -239,6 +303,40 @@ app.add_middleware(
 # gzip 响应压缩：/poi/map 全量点位（约 3900 点、1MB JSON）压缩后约 200KB，
 # 首屏加载提速数倍。>=1000 字节才压缩，小响应不浪费 CPU。
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+# ============ 请求追踪：X-Request-ID ============
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    """为每个请求分配 / 透传 ``X-Request-ID``，并写进日志上下文。
+
+    - 上游（nginx / 网关 / 调用方）已带该头时原样复用，跨服务排障能对上同一条
+      链路；只做「去空白 + 截断 + 过滤非可打印字符」，防止把畸形值写回响应头；
+    - 未带则生成 ``uuid4().hex[:12]``（12 位十六进制，日志里短、碰撞概率足够低）；
+    - **只增加响应头，不改变任何接口的响应体**；
+    - 未捕获异常用 ``logger.exception`` 打全栈，并连同 request id 返回给调用方，
+      便于用户报错时直接给出一个可检索的编号。
+    """
+    raw = (request.headers.get("x-request-id") or "").strip()
+    request_id = "".join(ch for ch in raw if " " <= ch <= "~")[:64] or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    token = _request_id_var.set(request_id)
+    try:
+        response = await call_next(request)
+    except Exception:  # noqa: BLE001
+        logger.exception("请求未捕获异常（request_id=%s %s %s）",
+                         request_id, request.method, request.url.path)
+        failed = JSONResponse(
+            status_code=500,
+            content={"detail": "Internal Server Error", "request_id": request_id},
+        )
+        failed.headers["X-Request-ID"] = request_id
+        return failed
+    finally:
+        _request_id_var.reset(token)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
 
 app.include_router(poi_router, prefix="/api")
 app.include_router(price_router, prefix="/api")

@@ -135,3 +135,82 @@ def test_migrations_never_raise(runner):
     except Exception as exc:  # noqa: BLE001
         pytest.fail(f"{runner.__name__} 抛出了异常，会让服务启动中断：{exc}")
     assert result in (True, False, None)
+
+
+def _capture_pg_sql(monkeypatch, existing_columns):
+    """假 PG bind：捕获 ensure_columns 发出的 DDL 文本，不连任何数据库。
+
+    ``existing_columns`` 用来模拟「列已存在」的旧库；缺失的列会走进 ALTER 分支。
+    """
+    from app.core import schema as schema_module
+
+    executed: list[str] = []
+
+    class _FakeResult:
+        def fetchall(self):
+            return []
+
+    class _FakeConn:
+        def execute(self, statement, *args, **kwargs):
+            executed.append(str(statement))
+            return _FakeResult()
+
+    class _FakeBegin:
+        def __enter__(self):
+            return _FakeConn()
+
+        def __exit__(self, *exc_info):
+            return False
+
+    class _FakeBind:
+        class dialect:
+            name = "postgresql"
+
+        def begin(self):
+            return _FakeBegin()
+
+    class _FakeInspector:
+        def get_table_names(self):
+            return list(COLUMN_PATCHES)
+
+        def get_columns(self, table):
+            return [{"name": name} for name in existing_columns]
+
+    monkeypatch.setattr(schema_module, "inspect", lambda conn: _FakeInspector())
+    return _FakeBind(), executed
+
+
+def test_postgres_add_column_uses_if_not_exists(monkeypatch):
+    """PG 分支的补列 SQL 必须带 IF NOT EXISTS。
+
+    HA 双副本同时启动时，两边都可能先查到「列不存在」，后执行的 ``ADD COLUMN``
+    会抛 DuplicateColumn，被 main.py 吞成 warning 并把 schema_ok 置 False。
+    IF NOT EXISTS 让判存与加列在服务端原子完成，这个竞态才真正消失。
+    """
+    bind, executed = _capture_pg_sql(monkeypatch, existing_columns={"id"})
+    assert ensure_columns(bind) is True
+
+    add_column = [sql for sql in executed if "ADD COLUMN" in sql]
+    assert add_column, "缺列时应发出 ALTER TABLE ... ADD COLUMN"
+    assert all("ADD COLUMN IF NOT EXISTS" in sql for sql in add_column), (
+        "PG 上每一条补列都必须幂等：" + "; ".join(add_column)
+    )
+
+
+def test_postgres_skips_ddl_for_existing_columns(monkeypatch):
+    """列已就位的正常启动不应再发 ALTER——避免无谓地取表级排他锁。"""
+    every_column = {column for patches in COLUMN_PATCHES.values() for column, _ in patches}
+    bind, executed = _capture_pg_sql(monkeypatch, existing_columns=every_column | {"id"})
+    assert ensure_columns(bind) is True
+    assert not [sql for sql in executed if "ALTER TABLE" in sql]
+
+
+def test_sqlite_ensure_columns_stays_idempotent():
+    """SQLite 不支持 IF NOT EXISTS，必须继续靠「先查后改」保证幂等。
+
+    重复执行两次：都返回 True，列只有一份（``ALTER`` 不会被发第二次）。
+    """
+    eng = _full_engine()
+    assert ensure_columns(eng) is True
+    assert ensure_columns(eng) is True
+    assert "ai_suggestion" in _columns(eng, "corrections")

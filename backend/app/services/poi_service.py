@@ -6,6 +6,7 @@
 - 组合关联查询（小区周边银行 / 银行服务范围内小区）
 - 统计图表数据（银行密度、小区价格分布）
 """
+import hashlib
 import logging
 import math
 import queue
@@ -192,64 +193,72 @@ def iso_utc(dt) -> str | None:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-def _bank_to_dict(b: Bank) -> dict:
-    """显式序列化银行 POI。
+# ============ 声明式序列化表 ============
+# 四套结构（列表详情 / 地图轻量）此前是四个手写 dict 字面量，字段清单靠人工
+# 同步：加一个字段要改四处，漏一处就是「列表有、地图没有」的静默不一致。
+# 这里把「输出哪些字段、按什么顺序、哪些要转换」拆成两张表，四个函数共用同一
+# 套投影逻辑，api/schemas.py 里手抄的第三份也能直接对着这张表核对。
+#
+# 顺序会体现在 JSON 文本里（前端快照 / 文档对照），所以与旧实现逐字保持一致；
+# 值的类型也完全不变：JSONB 兜底成 []、时间统一 iso_utc、可空字段原样透传。
+BANK_FIELDS = (
+    "id", "poi_id", "name", "address", "province", "city",
+    "district", "lng", "lat", "bank_type", "service_type",
+    "business_hours", "phone", "tags", "source", "version_id", "is_active",
+    # 乐观锁版本号：编辑抽屉提交时回传 expected_revision，防两人并发改互相覆盖
+    "revision", "created_at", "updated_at",
+)
+BANK_CONVERTERS = {
+    "tags": lambda v: v or [],
+    # 兜底 1：兼容旧库补列前的对象与单测里的轻量桩对象（缺列时取到 None）
+    "revision": lambda v: v or 1,
+    "created_at": iso_utc,
+    "updated_at": iso_utc,
+}
 
-    必须先把 ORM 对象转成普通 dict 再记录查询日志：_log_query 内的
-    db.commit() 会按 expire_on_commit=True 使 Session 中所有实例过期，
-    若直接返回 ORM 对象，FastAPI 序列化时字段已被清空，接口会返回 [{},{}]
-    （前端列表页表现为空白行）。显式序列化同时可控制字段、避免暴露内部状态。
-    """
-    return {
-        "id": b.id, "poi_id": b.poi_id, "name": b.name,
-        "address": b.address, "province": b.province, "city": b.city,
-        "district": b.district, "lng": b.lng, "lat": b.lat,
-        "bank_type": b.bank_type, "service_type": b.service_type,
-        "business_hours": b.business_hours, "phone": b.phone,
-        "tags": b.tags or [], "source": b.source,
-        "version_id": b.version_id, "is_active": b.is_active,
-        # 乐观锁版本号：编辑抽屉提交时回传 expected_revision，防两人并发改互相覆盖。
-        # getattr 兜底兼容旧库补列前的对象与单测轻量桩对象。
-        "revision": getattr(b, "revision", 1) or 1,
-        "created_at": iso_utc(b.created_at),
-        "updated_at": iso_utc(b.updated_at),
-    }
+COMMUNITY_FIELDS = (
+    "id", "poi_id", "name", "address", "province", "city",
+    "district", "lng", "lat", "built_year", "avg_price",
+    # 估价区间与可信度：estimated 行有值，user_verified 真值行为 NULL
+    "price_low", "price_high", "confidence",
+    "property_fee", "facilities", "source",
+    # 房价来源追溯：实采价带数据期 / 来源页 / 样本数，估算与人工核实行为空
+    "price_origin", "price_as_of", "price_ref_url", "price_sample_count",
+    "version_id", "is_active", "revision", "created_at", "updated_at",
+)
+COMMUNITY_CONVERTERS = {
+    "facilities": lambda v: v or [],
+    "price_origin": lambda v: v or "",
+    "price_as_of": lambda v: v or "",
+    "price_ref_url": lambda v: v or "",
+    "price_sample_count": lambda v: v or 0,
+    "revision": lambda v: v or 1,
+    "created_at": iso_utc,
+    "updated_at": iso_utc,
+}
 
+# 地图/框选用轻量结构（含弹窗需要的服务类型与营业时间）
+MAP_BANK_FIELDS = (
+    "id", "name", "lng", "lat",
+    "bank_type", "address", "district", "phone",
+    "service_type", "business_hours",
+)
+MAP_BANK_CONVERTERS = {}
 
-def _community_to_dict(c: Community) -> dict:
-    """显式序列化小区 POI（原因同 _bank_to_dict）。"""
-    return {
-        "id": c.id, "poi_id": c.poi_id, "name": c.name,
-        "address": c.address, "province": c.province, "city": c.city,
-        "district": c.district, "lng": c.lng, "lat": c.lat,
-        "built_year": c.built_year, "avg_price": c.avg_price,
-        # 估价区间与可信度：estimated 行有值，user_verified 真值行为 NULL
-        "price_low": c.price_low, "price_high": c.price_high,
-        "confidence": c.confidence,
-        "property_fee": c.property_fee, "facilities": c.facilities or [],
-        "source": c.source,
-        # 房价来源追溯：实采价带数据期 / 来源页 / 样本数，估算与人工核实行为空。
-        # getattr 兜底是为了兼容旧库补列前的对象与单测里的轻量桩对象。
-        "price_origin": getattr(c, "price_origin", "") or "",
-        "price_as_of": getattr(c, "price_as_of", "") or "",
-        "price_ref_url": getattr(c, "price_ref_url", "") or "",
-        "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
-        "version_id": c.version_id,
-        "is_active": c.is_active,
-        "revision": getattr(c, "revision", 1) or 1,
-        "created_at": iso_utc(c.created_at),
-        "updated_at": iso_utc(c.updated_at),
-    }
-
-
-def _map_bank(b: Bank) -> dict:
-    """地图/框选用轻量银行结构（含弹窗需要的服务类型与营业时间）。"""
-    return {
-        "id": b.id, "name": b.name, "lng": b.lng, "lat": b.lat,
-        "bank_type": b.bank_type, "address": b.address,
-        "district": b.district, "phone": b.phone,
-        "service_type": b.service_type, "business_hours": b.business_hours,
-    }
+# 地图轻量小区（含弹窗需要的均价、估价区间、年代、物业费、配套类别）
+MAP_COMMUNITY_FIELDS = (
+    "id", "name", "lng", "lat",
+    "avg_price", "built_year",
+    "price_low", "price_high", "confidence",
+    "property_fee", "facility_types", "district", "address", "source",
+    "price_origin", "price_as_of", "price_ref_url", "price_sample_count",
+)
+MAP_COMMUNITY_CONVERTERS = {
+    "price_origin": lambda v: v or "",
+    "price_as_of": lambda v: v or "",
+    "price_ref_url": lambda v: v or "",
+    "price_sample_count": lambda v: v or 0,
+}
 
 
 def _facility_types(c: Community) -> list[str]:
@@ -267,21 +276,56 @@ def _facility_types(c: Community) -> list[str]:
     return sorted(types)
 
 
+# 由对象本身算出来的派生字段（不是 getattr 能拿到的列），仍按声明顺序插入，
+# 避免像 facility_types 这样的字段因为「有特殊处理」被挪到字典末尾。
+MAP_COMMUNITY_DERIVED = {
+    "facility_types": _facility_types,
+}
+
+
+def _project(obj, fields: tuple[str, ...], converters: dict,
+             derived: dict | None = None) -> dict:
+    """按字段表把 ORM 对象投影成普通 dict。
+
+    缺失属性统一取 None（不用 getattr 的 default 参数逐字段兜底），
+    转换函数负责把 None 还原成该字段的历史默认值（[] / "" / 0 / 1）。
+    """
+    out = {}
+    for key in fields:
+        if derived and key in derived:
+            value = derived[key](obj)
+        else:
+            value = getattr(obj, key, None)
+        conv = converters.get(key)
+        out[key] = conv(value) if conv else value
+    return out
+
+
+def _bank_to_dict(b: Bank) -> dict:
+    """显式序列化银行 POI。
+
+    必须先把 ORM 对象转成普通 dict 再记录查询日志：_log_query 内的
+    db.commit() 会按 expire_on_commit=True 使 Session 中所有实例过期，
+    若直接返回 ORM 对象，FastAPI 序列化时字段已被清空，接口会返回 [{},{}]
+    （前端列表页表现为空白行）。显式序列化同时可控制字段、避免暴露内部状态。
+    """
+    return _project(b, BANK_FIELDS, BANK_CONVERTERS)
+
+
+def _community_to_dict(c: Community) -> dict:
+    """显式序列化小区 POI（原因同 _bank_to_dict）。"""
+    return _project(c, COMMUNITY_FIELDS, COMMUNITY_CONVERTERS)
+
+
+def _map_bank(b: Bank) -> dict:
+    """地图/框选用轻量银行结构（字段表见 MAP_BANK_FIELDS）。"""
+    return _project(b, MAP_BANK_FIELDS, MAP_BANK_CONVERTERS)
+
+
 def _map_community(c: Community) -> dict:
-    """地图/框选用轻量小区结构（含弹窗需要的均价、估价区间、年代、物业费、配套类别）。"""
-    return {
-        "id": c.id, "name": c.name, "lng": c.lng, "lat": c.lat,
-        "avg_price": c.avg_price, "built_year": c.built_year,
-        # 估价区间与可信度：弹窗渲染价格区间条；estimated 行有值，真值行为 NULL
-        "price_low": c.price_low, "price_high": c.price_high,
-        "confidence": c.confidence,
-        "property_fee": c.property_fee, "facility_types": _facility_types(c),
-        "district": c.district, "address": c.address, "source": c.source,
-        "price_origin": getattr(c, "price_origin", "") or "",
-        "price_as_of": getattr(c, "price_as_of", "") or "",
-        "price_ref_url": getattr(c, "price_ref_url", "") or "",
-        "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
-    }
+    """地图/框选用轻量小区结构（字段表见 MAP_COMMUNITY_FIELDS）。"""
+    return _project(c, MAP_COMMUNITY_FIELDS, MAP_COMMUNITY_CONVERTERS,
+                    MAP_COMMUNITY_DERIVED)
 
 
 def _enrich_nearby(db: Session, model, serializer, items: list[dict]) -> list[dict]:
@@ -372,26 +416,82 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
-def map_points(db: Session, city: str | None = None, district: str | None = None,
-               layers: list[str] | None = None,
-               min_lng: float | None = None, min_lat: float | None = None,
-               max_lng: float | None = None, max_lat: float | None = None,
-               limit: int | None = None,
-               per_district: int | None = None) -> dict:
-    """地图查询：返回银行/小区的坐标点，供前端标注。
+def map_payload_fingerprint(city: str | None = None, district: str | None = None,
+                            layers: list[str] | tuple[str, ...] | None = None,
+                            limit: int | None = None,
+                            per_district: int | None = None,
+                            version_id: int = 0, *,
+                            min_lng: float | None = None,
+                            min_lat: float | None = None,
+                            max_lng: float | None = None,
+                            max_lat: float | None = None) -> str:
+    """地图响应的**载荷指纹**：只由「数据版本 + 查询维度 + 硬限制」算出。
 
-    支持「视野裁剪 + 重要度抽稀」，用于低缩放级别下避免一次性渲染成千上万个
-    Marker 导致卡顿：
-    - 传 min_lng/min_lat/max_lng/max_lat 时只返回落在该矩形视野内的点；
-    - 传 per_district 时，按「区县(district)」分组，每组只取重要度最高的前 N 个，
-      参考高德地图「市级视图每区只露几个代表点」的设计；
-    - 传 limit 时作为每类返回条数的硬上限兜底。
-    重要度：小区按均价降序（价格高=大/高端小区优先），银行按网点层级
-    （总行>分行>支行>ATM）优先。未传任何裁剪参数时保持原有全量返回行为。
+    为什么用版本号而不是 payload 摘要：
+    - 全量地图响应约 1.3MB / 3900+ 点，``sha256(json.dumps(payload))`` 每次
+      请求都要把整棵 dict 重新序列化一遍，官方量级 2~6ms、GC 压力更大；
+      而 ETag 只需要「内容变了就变」，不需要知道内容长什么样。
+    - 所有会改变点位集合的写路径（抓取入库、审核回写、房产预估、人工编辑、
+      房价采集）都会往 ``data_versions`` 写一条新记录，且写完后主动
+      ``map_cache.invalidate_map_cache()``。因此「最新版本 id」是这些写入的
+      单调计数器：版本变了，数据必然可能变了。
+    - 查询参数（city / district / layers / 视野 / limit / per_district）与
+      硬限制 ``MAP_HARD_LIMIT``、种子模式开关都会改变结果集，必须进指纹，
+      否则不同图层的响应会共用同一个 ETag（历史上就出过「点了小区图层
+      一个点都不显示」的缓存串用事故）。
 
-    缓存策略：全量模式（无视野裁剪/抽稀）命中进程内缓存，指纹为 data_versions
-    最新 id —— 抓取/审核/预估都会写该表，变更即失效；命中后跳过查询与序列化，
-    3900+ 点的全量响应由「首次查库 + 序列化」降为「内存直接返回」。
+    取舍：版本号只保证「有写入就会变」，不保证「没写入就一定没变」——
+    但本项目所有主表变更都经上述服务并写 data_versions，没有绕过版本号的
+    直写路径；这是用极小的计算量换来「陈旧窗口 = 0」的合理折中。
+
+    返回 32 位十六进制短串（128 bit），碰撞概率可忽略且足够短。
+    """
+    parts = [
+        f"v{int(version_id or 0)}",
+        f"seed{int(bool(settings.SEED_CRAWL_MODE))}",
+        city or "", district or "",
+        ",".join(sorted(layers or ("bank", "community"))),
+        str(MAP_HARD_LIMIT),
+        *(("-" if v is None else f"{v:.6f}" if isinstance(v, float) else str(v))
+          for v in (min_lng, min_lat, max_lng, max_lat, limit, per_district)),
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
+
+
+def map_points_fingerprint(db: Session, city: str | None = None,
+                           district: str | None = None,
+                           layers: list[str] | None = None,
+                           min_lng: float | None = None,
+                           min_lat: float | None = None,
+                           max_lng: float | None = None,
+                           max_lat: float | None = None,
+                           limit: int | None = None,
+                           per_district: int | None = None) -> str:
+    """只取地图指纹、不取全量载荷：一次 ``max(id)`` 标量查询，不查点位。
+
+    供 ETag / If-None-Match 比对用：调用方可以先拿指纹判 304，命中就不必
+    再去构造（或反序列化）1MB 级的 payload。
+    """
+    return map_payload_fingerprint(
+        city, district, layers, limit, per_district, _latest_version_id(db),
+        min_lng=min_lng, min_lat=min_lat, max_lng=max_lng, max_lat=max_lat,
+    )
+
+
+def map_points_with_fingerprint(db: Session, city: str | None = None,
+                                district: str | None = None,
+                                layers: list[str] | None = None,
+                                min_lng: float | None = None,
+                                min_lat: float | None = None,
+                                max_lng: float | None = None,
+                                max_lat: float | None = None,
+                                limit: int | None = None,
+                                per_district: int | None = None
+                                ) -> tuple[str, dict]:
+    """返回 ``(fingerprint, payload)``：一次调用同时拿到载荷与它对应的指纹。
+
+    全量模式命中进程内缓存时，指纹随缓存键一起存取（见下方 cache_key 末位），
+    因此命中路径不查库、不序列化，直接返回内存里的 dict。
     """
     layers = layers or ["bank", "community"]
     has_bounds = all(v is not None for v in (min_lng, min_lat, max_lng, max_lat))
@@ -402,14 +502,21 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
     # 缓存键必须包含查询维度：早期只用版本号，导致先请求 layers=bank 的结果
     # （communities 为空）被随后 layers=community 命中，表现为「点了小区图层
     # 却一个点都不出现」。city 同样参与区分，避免跨城市结果串用。
+    # 末位是新加的载荷指纹：缓存条目因此自带「这份 payload 对应哪个 ETag」，
+    # 命中后调用方无需再算摘要就能直接比对 If-None-Match。
+    version = _latest_version_id(db)
+    fingerprint = map_payload_fingerprint(
+        city, district, layers, limit, per_district, version,
+        min_lng=min_lng, min_lat=min_lat, max_lng=max_lng, max_lat=max_lat,
+    )
     cache_key = None
     if is_full:
         from app.services import map_cache
-        cache_key = (_latest_version_id(db), city or "", tuple(sorted(layers)),
-                     bool(settings.SEED_CRAWL_MODE))
+        cache_key = (version, city or "", tuple(sorted(layers)),
+                     bool(settings.SEED_CRAWL_MODE), fingerprint)
         cached = map_cache.get_map_cache(cache_key)
         if cached is not None:
-            return cached
+            return fingerprint, cached
 
     if "bank" in layers:
         q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
@@ -455,7 +562,38 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
         from app.services import map_cache
         map_cache.set_map_cache(cache_key, result)
 
-    return result
+    return fingerprint, result
+
+
+def map_points(db: Session, city: str | None = None, district: str | None = None,
+               layers: list[str] | None = None,
+               min_lng: float | None = None, min_lat: float | None = None,
+               max_lng: float | None = None, max_lat: float | None = None,
+               limit: int | None = None,
+               per_district: int | None = None) -> dict:
+    """地图查询：返回银行/小区的坐标点，供前端标注。
+
+    支持「视野裁剪 + 重要度抽稀」，用于低缩放级别下避免一次性渲染成千上万个
+    Marker 导致卡顿：
+    - 传 min_lng/min_lat/max_lng/max_lat 时只返回落在该矩形视野内的点；
+    - 传 per_district 时，按「区县(district)」分组，每组只取重要度最高的前 N 个，
+      参考高德地图「市级视图每区只露几个代表点」的设计；
+    - 传 limit 时作为每类返回条数的硬上限兜底。
+    重要度：小区按均价降序（价格高=大/高端小区优先），银行按网点层级
+    （总行>分行>支行>ATM）优先。未传任何裁剪参数时保持原有全量返回行为。
+
+    缓存策略：全量模式（无视野裁剪/抽稀）命中进程内缓存，键为 data_versions
+    最新 id —— 抓取/审核/预估都会写该表，变更即失效；命中后跳过查询与序列化，
+    3900+ 点的全量响应由「首次查库 + 序列化」降为「内存直接返回」。
+
+    签名与返回结构保持不变（调用方仍拿 ``{"banks": [...], "communities": [...]}``）；
+    需要同时拿 ETag 指纹时改用 :func:`map_points_with_fingerprint`。
+    """
+    _fingerprint, payload = map_points_with_fingerprint(
+        db, city, district, layers, min_lng, min_lat, max_lng, max_lat,
+        limit, per_district,
+    )
+    return payload
 
 
 def _latest_version_id(db: Session) -> int:
@@ -650,27 +788,44 @@ def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
     return [{"district": d or "未知", "count": c} for d, c in rows]
 
 
+# 均价分桶：档位是公开报道里常用的分段，不随数据漂移；空桶也要返回 0，
+# 否则前端环形图的五段颜色会随数据缺失而错位。
+PRICE_BUCKETS = (
+    ("<2万", 0, 20000), ("2-3万", 20000, 30000), ("3-5万", 30000, 50000),
+    ("5-8万", 50000, 80000), (">8万", 80000, None),
+)
+
+
 def price_distribution(db: Session, city: str | None = None) -> list[dict]:
-    """统计：小区价格分布（按区间分组）。"""
-    q = _visible(db.query(Community.avg_price).filter(
-        Community.is_active.is_(True), Community.avg_price.isnot(None)
-    ), Community)
+    """统计：小区价格分布（按区间分组）。
+
+    区间计数下沉成一条 ``CASE ... GROUP BY`` 聚合：原实现把全部 avg_price
+    拉回内存后对 5 个桶各遍历一遍（O(5×行数)），现在只回传 ≤5 行计数。
+
+    口径与内存版逐字一致：只统计 is_active 且 avg_price 非空的记录，
+    区间为 ``lo <= price < hi``（最后一桶 ``>= 80000``）。负数均价在旧实现里
+    不属于任何桶，这里用 ``avg_price >= 0`` 显式排除，保证总数不变。
+    """
+    price = Community.avg_price
+    bucket = case(
+        # 顺序即优先级：命中第一个为真的 WHEN 即停，等价于「落在唯一区间」
+        *[(price < hi, label) for label, _lo, hi in PRICE_BUCKETS if hi is not None],
+        else_=PRICE_BUCKETS[-1][0],
+    )
+    q = db.query(bucket.label("bucket"), func.count().label("cnt")).filter(
+        Community.is_active.is_(True),
+        price.isnot(None),
+        price >= PRICE_BUCKETS[0][1],
+    )
+    q = _visible(q, Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
-    prices = [p for (p,) in q.all() if p is not None]
 
-    buckets = [
-        ("<2万", 0, 20000), ("2-3万", 20000, 30000), ("3-5万", 30000, 50000),
-        ("5-8万", 50000, 80000), (">8万", 80000, None),
-    ]
-    result = []
-    for label, lo, hi in buckets:
-        if hi is None:
-            cnt = sum(1 for p in prices if p >= lo)
-        else:
-            cnt = sum(1 for p in prices if lo <= p < hi)
-        result.append({"range": label, "count": cnt})
-    return result
+    counts = {label: 0 for label, _lo, _hi in PRICE_BUCKETS}
+    for label, cnt in q.group_by(bucket).all():
+        if label in counts:
+            counts[label] = int(cnt or 0)
+    return [{"range": label, "count": counts[label]} for label, _lo, _hi in PRICE_BUCKETS]
 
 
 def list_data_versions(db: Session, limit: int = 20) -> list[dict]:

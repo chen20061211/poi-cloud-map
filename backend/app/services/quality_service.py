@@ -20,9 +20,12 @@
 - 离线种子（``source=seed``）的任务与数据一律不计入新鲜度，避免演示数据
   把指标刷成「刚更新过」。
 
-实现上只用 ORM 查询 + Python 聚合，不依赖 PostGIS / 数据库专有函数，
-因此同一份代码在 PostgreSQL 与 SQLite 单测里结果一致。数据量约 4 千行 POI，
-单次统计为 O(行数)，只读接口可按需加缓存，当前不做以免指标滞后。
+实现上把「按区县分组的计数 / 完整率 / 价格来源占比」全部下沉为 SQL 聚合
+（``count(*)`` + ``sum(case(...))``），只回传每个区县几行计数，不再把 4 千行
+ORM 实例化到内存；用到的都是 ``CASE`` / ``count`` / ``trim`` 这类通用函数，
+没有方言专有函数，因此 PostgreSQL 与 SQLite 单测结果一致。仅剩
+``data_versions``（近 14 天）与 ``corrections``（审核队列）两张小表仍取行，
+因为它们要按「日期 / 审核时长」逐条判定，聚合化收益为零。
 """
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.poi import (
@@ -62,32 +65,101 @@ def _expected_districts() -> tuple[str, ...]:
         return ()
 
 
-def _filled(value) -> bool:
-    """字段是否算「已填充」：None / 空串 / 空列表 / 字面量 '[]' 都算缺失。"""
-    if value is None:
-        return False
-    if isinstance(value, (list, tuple, dict, set)):
-        return len(value) > 0
-    return str(value).strip() not in ("", "[]", "{}", "None", "null")
+def _filled_expr(column):
+    """「字段已填充」的 SQL 判定，口径与原 Python 版 ``_filled`` 逐条对齐。
+
+    - NULL 一律算缺失（数值列 ``count(col)`` 天然跳过 NULL，这里用
+      ``sum(case(...))`` 是为了把「非 NULL 但等于空串」也算进去）；
+    - 文本列（``Text`` 是 ``String`` 的子类）额外排除 ``''`` / ``'[]'`` /
+      ``'{}'`` / ``'None'`` / ``'null'`` 这些「有值等于没填」的空壳值，
+      并用 ``trim`` 复现 Python 侧 ``str(value).strip()`` 的语义；
+    - 数值列（built_year / avg_price / property_fee）只可能是 NULL 缺失，
+      0 与 0.0 在 Python 侧都算已填充，因此不做空串判断。
+    """
+    if isinstance(column.type, String):
+        return func.trim(column).notin_(("", "[]", "{}", "None", "null"))
+    return column.isnot(None)
 
 
-def _completeness(rows: list, fields: tuple[str, ...]) -> tuple[float, dict[str, int]]:
-    """返回 (完整率 0~1, 各字段缺失条数)。空数据集返回 0.0 与全零计数。"""
-    missing = {f: 0 for f in fields}
-    cells = len(rows) * len(fields)
-    if not cells:
-        return 0.0, missing
-    filled = 0
-    for row in rows:
-        for field in fields:
-            if _filled(getattr(row, field, None)):
-                filled += 1
-            else:
-                missing[field] += 1
-    return round(filled / cells, 4), missing
+def _empty_stat(fields: tuple[str, ...]) -> dict:
+    """单个区县的聚合中间态；价格三计数只对社区有意义，银行侧恒为 0。"""
+    return {
+        "total": 0,
+        "updated_7d": 0,
+        "filled": {f: 0 for f in fields},
+        "priced": 0,
+        "verified": 0,
+        "crawled": 0,
+    }
 
 
-def _price_ratios(communities: list) -> dict:
+def _grouped_stats(db: Session, model, fields: tuple[str, ...],
+                   city_names: tuple[str, ...], since: datetime) -> dict[str, dict]:
+    """一次分组聚合拿到「每区县记录数 + 各关键字段已填数 + 近 7 天更新数」。
+
+    旧实现是 ``.all()`` 取回全部行再逐行 ``getattr`` 统计，复杂度
+    O(行数 × 字段数) 且要把整表实例化成 ORM 对象；这里交给数据库做，
+    回传行数等于区县数（≤10）。
+    """
+    columns = [
+        model.district,
+        func.count(),
+        func.sum(case((model.updated_at >= since, 1), else_=0)),
+    ]
+    columns += [
+        func.sum(case((_filled_expr(getattr(model, f)), 1), else_=0)).label(f"filled_{f}")
+        for f in fields
+    ]
+    q = db.query(*columns).filter(model.is_active.is_(True))
+    q = _visible(q, model)
+    if city_names:
+        q = q.filter(model.city.in_(city_names))
+
+    out: dict[str, dict] = {}
+    for row in q.group_by(model.district).all():
+        # 与旧实现一致：district 为空归入「未知」，并去掉两端空白后再分组，
+        # 避免「南山区」与「南山区 」被算成两个区县。
+        key = (row[0] or "").strip() or "未知"
+        stat = out.setdefault(key, _empty_stat(fields))
+        stat["total"] += int(row[1] or 0)
+        stat["updated_7d"] += int(row[2] or 0)
+        for f, value in zip(fields, row[3:]):
+            stat["filled"][f] += int(value or 0)
+    return out
+
+
+def _grouped_price_counts(db: Session, city_names: tuple[str, ...]) -> dict[str, dict]:
+    """每区县「有均价 / 用户核实价 / 公开实采价」三条计数，一次查询取回。
+
+    口径与原 ``_price_ratios`` 完全一致：分母只看 avg_price 非空的小区；
+    ``user_verified`` 是人工核实真值，``crawled``（来源或 price_origin 命中）
+    是合规实采价，剩下的才算 estimated 兜底估算。
+    """
+    priced = Community.avg_price.isnot(None)
+    verified = and_(priced, Community.source == "user_verified")
+    crawled = and_(priced, or_(Community.price_origin == "crawled",
+                               Community.source == "crawled"))
+    q = db.query(
+        Community.district,
+        func.sum(case((priced, 1), else_=0)),
+        func.sum(case((verified, 1), else_=0)),
+        func.sum(case((crawled, 1), else_=0)),
+    ).filter(Community.is_active.is_(True))
+    q = _visible(q, Community)
+    if city_names:
+        q = q.filter(Community.city.in_(city_names))
+
+    out: dict[str, dict] = {}
+    for district, n, v, cr in q.group_by(Community.district).all():
+        key = (district or "").strip() or "未知"
+        stat = out.setdefault(key, _empty_stat(COMMUNITY_FIELDS))
+        stat["priced"] += int(n or 0)
+        stat["verified"] += int(v or 0)
+        stat["crawled"] += int(cr or 0)
+    return out
+
+
+def _price_ratios_from_counts(priced: int, verified: int, crawled: int) -> dict:
     """真实价 / 估算价占比。分母只取有均价的小区，未估价的区不参与。
 
     房价升级为三层后，「真实价」包含两类：用户纠错审核通过（user_verified）
@@ -95,12 +167,7 @@ def _price_ratios(communities: list) -> dict:
     才是 estimated 兜底估算，否则会把实采价误报成估算、拉低数据质量分。
     旧字段 verified_* / estimated_* 保持兼容，新增 crawled_* / real_* 口径。
     """
-    priced = [c for c in communities if c.avg_price is not None]
-    verified = [c for c in priced if (c.source or "") == "user_verified"]
-    crawled = [c for c in priced
-               if (getattr(c, "price_origin", "") or "") == "crawled"
-               or (c.source or "") == "crawled"]
-    n, v, cr = len(priced), len(verified), len(crawled)
+    n, v, cr = int(priced), int(verified), int(crawled)
     est = max(0, n - v - cr)
     return {
         "priced_count": n,
@@ -115,11 +182,45 @@ def _price_ratios(communities: list) -> dict:
     }
 
 
+def _price_ratios_from_stats(groups) -> dict:
+    """把若干区县的计数相加后算占比（整体口径用的是同一个函数）。"""
+    n = v = cr = 0
+    for g in groups:
+        n += g["priced"]
+        v += g["verified"]
+        cr += g["crawled"]
+    return _price_ratios_from_counts(n, v, cr)
+
+
+def _group_completeness(stat: dict, fields: tuple[str, ...]) -> tuple[float, dict[str, int]]:
+    """返回 (该区县完整率 0~1, 各字段缺失条数)。无记录时 0.0 与全零计数。"""
+    total = stat["total"]
+    cells = total * len(fields)
+    if not cells:
+        return 0.0, {f: 0 for f in fields}
+    filled_total = sum(stat["filled"][f] for f in fields)
+    return round(filled_total / cells, 4), {f: total - stat["filled"][f] for f in fields}
+
+
+def _completeness_from_stats(groups, fields: tuple[str, ...]
+                             ) -> tuple[float, dict[str, int]]:
+    """整体完整率：先把各区县计数相加再除，等价于旧实现「全量行一起算」。
+
+    逐区县四舍五入后再平均会引入舍入漂移，这里保持「总已填格数 / 总格数」。
+    """
+    groups = list(groups)
+    total = sum(g["total"] for g in groups)
+    cells = total * len(fields)
+    if not cells:
+        return 0.0, {f: 0 for f in fields}
+    filled = {f: sum(g["filled"][f] for g in groups) for f in fields}
+    return round(sum(filled.values()) / cells, 4), {f: total - filled[f] for f in fields}
+
+
 def _collect(db: Session, city: str | None, now: datetime) -> dict:
-    """一次查库收齐所有信号，供新鲜度快照与调度优先级共用。"""
+    """一次查库收齐所有信号（全部为聚合计数，不实例化主表行）。"""
     city_names = _city_names(city) if city else ()
-    bank_q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
-    com_q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
+    since = now - timedelta(days=STALE_DAYS)
     task_q = db.query(CrawlTask).filter(
         CrawlTask.status == "done",
         CrawlTask.category.in_(("bank", "community")),
@@ -127,12 +228,10 @@ def _collect(db: Session, city: str | None, now: datetime) -> dict:
         CrawlTask.finished_at.isnot(None),
     )
     log_q = db.query(QueryLog.district, func.count(QueryLog.id)).filter(
-        QueryLog.created_at >= now - timedelta(days=STALE_DAYS),
+        QueryLog.created_at >= since,
         QueryLog.district != "",
     )
     if city_names:
-        bank_q = bank_q.filter(Bank.city.in_(city_names))
-        com_q = com_q.filter(Community.city.in_(city_names))
         task_q = task_q.filter(CrawlTask.city.in_(city_names))
         # 查询日志**不按 city 过滤**：地图 / 框选 / 周边等查询写入时 city 为空，
         # 但它们同样是真实用户行为。系统当前只有深圳一个城市，按 district
@@ -155,9 +254,19 @@ def _collect(db: Session, city: str | None, now: datetime) -> dict:
             last_by_district[key] = finished
 
     query_7d = {d or "": int(c) for d, c in log_q.group_by(QueryLog.district).all()}
+
+    communities = _grouped_stats(db, Community, COMMUNITY_FIELDS, city_names, since)
+    # 价格来源计数与前一条聚合同一分组键，合并进同一份区县中间态，
+    # 保证 _signals 只读一次就能拿到「记录数 / 完整率 / 价格占比」。
+    for key, price in _grouped_price_counts(db, city_names).items():
+        stat = communities.setdefault(key, _empty_stat(COMMUNITY_FIELDS))
+        stat["priced"] = price["priced"]
+        stat["verified"] = price["verified"]
+        stat["crawled"] = price["crawled"]
+
     return {
-        "banks": bank_q.all(),
-        "communities": com_q.all(),
+        "banks": _grouped_stats(db, Bank, BANK_FIELDS, city_names, since),
+        "communities": communities,
         "last_by_district": last_by_district,
         "citywide_last": citywide_last,
         "query_7d": query_7d,
@@ -167,22 +276,21 @@ def _collect(db: Session, city: str | None, now: datetime) -> dict:
 
 def _signals(data: dict, now: datetime) -> list[dict]:
     """把中间态组装成按区县的指标行（含 0 记录的待覆盖区县）。"""
-    banks_by: dict[str, list] = {}
-    coms_by: dict[str, list] = {}
-    for b in data["banks"]:
-        banks_by.setdefault((b.district or "").strip() or "未知", []).append(b)
-    for c in data["communities"]:
-        coms_by.setdefault((c.district or "").strip() or "未知", []).append(c)
+    banks_by: dict[str, dict] = data["banks"]
+    coms_by: dict[str, dict] = data["communities"]
 
     names = set(banks_by) | set(coms_by) | set(data["expected"])
     names |= set(data["last_by_district"]) | set(k for k in data["query_7d"] if k)
 
+    blank_bank, blank_com = _empty_stat(BANK_FIELDS), _empty_stat(COMMUNITY_FIELDS)
     rows: list[dict] = []
     for name in names:
-        banks, coms = banks_by.get(name, []), coms_by.get(name, [])
-        b_score, b_missing = _completeness(banks, BANK_FIELDS)
-        c_score, c_missing = _completeness(coms, COMMUNITY_FIELDS)
-        b_cells, c_cells = len(banks) * len(BANK_FIELDS), len(coms) * len(COMMUNITY_FIELDS)
+        banks = banks_by.get(name) or blank_bank
+        coms = coms_by.get(name) or blank_com
+        b_score, b_missing = _group_completeness(banks, BANK_FIELDS)
+        c_score, c_missing = _group_completeness(coms, COMMUNITY_FIELDS)
+        b_cells = banks["total"] * len(BANK_FIELDS)
+        c_cells = coms["total"] * len(COMMUNITY_FIELDS)
         completeness = round(
             (b_score * b_cells + c_score * c_cells) / (b_cells + c_cells), 4
         ) if (b_cells + c_cells) else 0.0
@@ -196,15 +304,16 @@ def _signals(data: dict, now: datetime) -> list[dict]:
         stale_days = round((now - last).total_seconds() / 86400, 2) if last else None
         rows.append({
             "district": name,
-            "bank_count": len(banks),
-            "community_count": len(coms),
-            "record_count": len(banks) + len(coms),
+            "bank_count": banks["total"],
+            "community_count": coms["total"],
+            "record_count": banks["total"] + coms["total"],
             "last_success_at": iso_utc(last),
             "stale_days": stale_days,
             "stale": stale_days is None or stale_days > STALE_DAYS,
             "completeness": completeness,
             "missing_fields": missing,
-            "price": _price_ratios(coms),
+            "price": _price_ratios_from_counts(
+                coms["priced"], coms["verified"], coms["crawled"]),
             "query_count_7d": int(data["query_7d"].get(name, 0)),
         })
     return rows
@@ -268,13 +377,17 @@ def _trend(db: Session, now: datetime) -> list[dict]:
     return list(buckets.values())
 
 
-def _updated_ratio(rows: list, now: datetime) -> float:
-    """7 天内字段被实际 UPDATE 过的 POI 占比（与「扫描覆盖」口径区分）。"""
-    if not rows:
+def _updated_ratio(groups, now: datetime) -> float:
+    """7 天内字段被实际 UPDATE 过的 POI 占比（与「扫描覆盖」口径区分）。
+
+    分子分母都来自聚合查询（``updated_7d`` / ``total``），不再逐行比较时间。
+    """
+    groups = list(groups)
+    total = sum(g["total"] for g in groups)
+    if not total:
         return 0.0
-    since = now - timedelta(days=STALE_DAYS)
-    hit = sum(1 for r in rows if r.updated_at and r.updated_at >= since)
-    return round(hit / len(rows), 4)
+    hit = sum(g["updated_7d"] for g in groups)
+    return round(hit / total, 4)
 
 
 def freshness_snapshot(db: Session, city: str | None = None,
@@ -284,10 +397,11 @@ def freshness_snapshot(db: Session, city: str | None = None,
     data = _collect(db, city, now)
     rows = _attach_priority(_signals(data, now))
     banks, coms = data["banks"], data["communities"]
-    total = len(banks) + len(coms)
-    b_score, b_missing = _completeness(banks, BANK_FIELDS)
-    c_score, c_missing = _completeness(coms, COMMUNITY_FIELDS)
-    b_cells, c_cells = len(banks) * len(BANK_FIELDS), len(coms) * len(COMMUNITY_FIELDS)
+    total = sum(g["total"] for g in banks.values()) + sum(g["total"] for g in coms.values())
+    b_score, b_missing = _completeness_from_stats(banks.values(), BANK_FIELDS)
+    c_score, c_missing = _completeness_from_stats(coms.values(), COMMUNITY_FIELDS)
+    b_cells = sum(g["total"] for g in banks.values()) * len(BANK_FIELDS)
+    c_cells = sum(g["total"] for g in coms.values()) * len(COMMUNITY_FIELDS)
     overall_score = round(
         (b_score * b_cells + c_score * c_cells) / (b_cells + c_cells), 4
     ) if (b_cells + c_cells) else 0.0
@@ -300,12 +414,12 @@ def freshness_snapshot(db: Session, city: str | None = None,
     covered = [d for d in expected if any(
         r["district"] == d and r["record_count"] > 0 for r in rows)]
     all_last = [r["last_success_at"] for r in rows if r["last_success_at"]]
-    price = _price_ratios(coms)
+    price = _price_ratios_from_stats(coms.values())
     summary = {
         "generated_at": iso_utc(now),
         "city": city or "全部",
-        "bank_count": len(banks),
-        "community_count": len(coms),
+        "bank_count": sum(g["total"] for g in banks.values()),
+        "community_count": sum(g["total"] for g in coms.values()),
         "record_count": total,
         "district_count": len([r for r in rows if r["record_count"] > 0]),
         "expected_district_count": len(expected),
@@ -316,7 +430,8 @@ def freshness_snapshot(db: Session, city: str | None = None,
         "estimated_price_ratio": price["estimated_price_ratio"],
         "verified_price_ratio": price["verified_price_ratio"],
         "freshness_score": round(fresh_records / total, 4) if total else 0.0,
-        "updated_within_7d_ratio": _updated_ratio(banks + coms, now),
+        "updated_within_7d_ratio": _updated_ratio(
+            list(banks.values()) + list(coms.values()), now),
         "stale_district_count": sum(1 for r in rows if r["stale"]),
         "last_success_at": max(all_last) if all_last else None,
         "stale_threshold_days": STALE_DAYS,
@@ -341,7 +456,16 @@ def freshness_snapshot(db: Session, city: str | None = None,
 
 
 def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
-    """闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据。"""
+    """闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据。
+
+    往返次数：原实现先 ``Community.all()`` 全量取行算价格占比，再分别发
+    ``data_versions`` / ``query_logs`` / ``distinct district`` 三次 count，
+    共 7 条 SQL。现在价格占比走一条分组聚合，三个计数合并成一条「标量子查询」
+    语句（``SELECT (SELECT ...), (SELECT ...), (SELECT ...)``，PostgreSQL 与
+    SQLite 都支持），降到 5 条；且不再把几千个小区实例化到内存。
+    纠错队列仍取整表：要算「平均 / 中位审核时长」必须逐条看时间差，
+    聚合化只能上窗口函数或分位数函数（方言差异大），收益为零。
+    """
     now = now or _utcnow()
     corrections = db.query(Correction).all()
     status = Counter((c.status or "pending").lower() for c in corrections)
@@ -354,8 +478,17 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
         if c.created_at and c.reviewed_at and c.reviewed_at >= c.created_at:
             durations.append((c.reviewed_at - c.created_at).total_seconds() / 60)
 
-    coms = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community).all()
-    price = _price_ratios(coms)
+    # 小区总量 + 价格三层来源计数：一条聚合，不再 .all() 全量取行
+    priced = Community.avg_price.isnot(None)
+    com_row = _visible(db.query(
+        func.count(),
+        func.sum(case((priced, 1), else_=0)),
+        func.sum(case((and_(priced, Community.source == "user_verified"), 1), else_=0)),
+        func.sum(case((and_(priced, or_(Community.price_origin == "crawled",
+                                        Community.source == "crawled")), 1), else_=0)),
+    ).filter(Community.is_active.is_(True)), Community).one()
+    community_count = int(com_row[0] or 0)
+    price = _price_ratios_from_counts(com_row[1] or 0, com_row[2] or 0, com_row[3] or 0)
 
     scheduled = (
         db.query(CrawlTask.district, func.count(CrawlTask.id))
@@ -367,10 +500,13 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
         .filter(CrawlTask.trigger_type == "scheduled", CrawlTask.district != "")
         .order_by(CrawlTask.id.desc()).first()
     )
-    version_count = db.query(func.count(DataVersion.id)).scalar() or 0
-    query_count = db.query(func.count(QueryLog.id)).scalar() or 0
-    hot_count = len(set(d for (d,) in (
-        db.query(QueryLog.district).filter(QueryLog.district != "").distinct().all())))
+    # 三个「全表计数」合成一条语句：省两次往返，且同一个快照内读数一致。
+    version_count, query_count, hot_count = db.query(
+        select(func.count(DataVersion.id)).scalar_subquery(),
+        select(func.count(QueryLog.id)).scalar_subquery(),
+        select(func.count(func.distinct(QueryLog.district)))
+        .where(QueryLog.district != "").scalar_subquery(),
+    ).one()
 
     return {
         "generated_at": iso_utc(now),
@@ -389,12 +525,12 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
             "timed_count": len(durations),
         },
         "data": {
-            "community_count": len(coms),
+            "community_count": community_count,
             **price,
         },
         "feedback_loop": {
-            "query_log_count": query_count,
-            "hot_district_count": hot_count,
+            "query_log_count": int(query_count or 0),
+            "hot_district_count": int(hot_count or 0),
             "scheduled_district_crawl_count": sum(int(c) for _, c in scheduled),
             "scheduled_by_district": [
                 {"district": d, "count": int(c)} for d, c in
@@ -403,7 +539,7 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
             "last_scheduled_district": last_scheduled[0] if last_scheduled else None,
             "last_scheduled_at": iso_utc(last_scheduled[1]) if last_scheduled else None,
         },
-        "provenance": {"data_version_count": int(version_count)},
+        "provenance": {"data_version_count": int(version_count or 0)},
         "definitions": {
             "review_acceptance_rate": "审核通过数 / 已审核数（approved + rejected）",
             "adoption_rate": "审核通过数 / 全部提交数（含 pending）",

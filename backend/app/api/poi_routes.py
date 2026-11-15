@@ -12,7 +12,6 @@
 - 写操作支持三态鉴权：配置 ADMIN_TOKEN 后校验令牌；未配置且
   ALLOW_ANONYMOUS_ADMIN=false（现行默认）时 fail-closed，仅本地演示可显式打开。
 """
-import hashlib
 import hmac
 import json
 from typing import Literal
@@ -427,7 +426,9 @@ def cancel_crawl_task(task_id: int, body: CancelIn | None = None,
             dependencies=[Depends(require_admin)])
 def list_crawl_items(
     task_id: int,
-    page: int = Query(1, ge=1, description="页码"),
+    # page 上限 10000：超大页码会生成巨大 OFFSET，PostgreSQL 仍要把过滤集
+    # 排序后跳过前 N 行，等于让一次「翻到最后一页」的请求扫全表。
+    page: int = Query(1, ge=1, le=10000, description="页码，最大 10000"),
     page_size: int = Query(20, ge=1, le=100, description="每页条数，最大 100"),
     action: str | None = Query(None, description="按动作筛选：inserted/updated/skipped/invalid"),
     page_no: int | None = Query(None, description="按抓取页号筛选"),
@@ -596,7 +597,10 @@ def get_banks(
     district: str | None = Query(None, max_length=64),
     bank_type: str | None = Query(None, max_length=64, description="如「招商银行」，模糊匹配"),
     keyword: str | None = Query(None, max_length=100, description="按名称模糊搜索"),
-    page: int = Query(1, ge=1),
+    # page 上限 10000：page=10_000_000 会生成巨大 OFFSET，PostgreSQL 仍要扫描
+    # 并排序整个过滤集，公开接口不能放任任意大页码（每页 20 条也有 20 万条结果，
+    # 远超实际数据量，真需要更多请走 CSV 导出）。
+    page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/bank_type/created_at/updated_at"),
     order: Literal["asc", "desc"] = Query("asc"),
@@ -621,7 +625,7 @@ def get_communities(
     year_min: int | None = Query(None, ge=1900, le=2100),
     year_max: int | None = Query(None, ge=1900, le=2100),
     keyword: str | None = Query(None, max_length=100),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/built_year/avg_price/property_fee/created_at/updated_at"),
     order: Literal["asc", "desc"] = Query("asc"),
@@ -716,33 +720,6 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
-def _map_etag(version_id: int, city: str | None, district: str | None,
-              layer_list: list[str] | None,
-              min_lng: float | None, min_lat: float | None,
-              max_lng: float | None, max_lat: float | None,
-              limit: int | None, per_district: int | None,
-              payload=None) -> str:
-    """生成 /poi/map 的 ETag：响应内容摘要 + 全部影响响应的查询维度。
-
-    payload 用 sha256(json.dumps(..., sort_keys, 紧凑分隔, default=str)) 做
-    内容摘要：数据一变 ETag 立即变，不依赖 data_versions 最新 id，避免
-    「内容变了版本号没变」的陈旧缓存。version_id 与全部查询维度仍保留在
-    指纹中（兼容旧调用/旧测试）；payload 默认 None 时摘要为固定常量。
-    """
-    content = json.dumps(payload, sort_keys=True, separators=(',', ':'),
-                         ensure_ascii=False, default=str)
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    fingerprint = "|".join([
-        str(version_id),
-        city or "", district or "",
-        ",".join(sorted(layer_list or ["bank", "community"])),
-        *(str(v) if v is not None else ""
-          for v in (min_lng, min_lat, max_lng, max_lat, limit, per_district)),
-        digest,
-    ])
-    return '"' + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest() + '"'
-
-
 # ============ 地图查询 ============
 @router.get("/map", summary="地图点位（按图层返回经纬度，支持视野裁剪+重要度抽稀）",
             response_model=MapPointsOut)
@@ -764,9 +741,10 @@ def get_map_points(
     传 min_lng/min_lat/max_lng/max_lat 时按视野裁剪；传 per_district 时按区县
     抽稀（每区只留重要度最高的几个，参考高德市级视图设计）；传 limit 作硬上限。
 
-    响应内容 + 查询维度 ETag：用实际响应内容的 sha256 摘要叠加全部查询维度
-    生成，不再依赖最新版本号；数据未变化时返回 304 只省传输、不省校验请求，
-    内容一变 ETag 立即变，因此抓取 / 审核 / 预估后地图能立即反映最新数据。
+    响应内容 + 查询维度 ETag：指纹由「data_versions 最新 id + 全部查询维度 +
+    硬限制 + 种子模式开关」在 SQL 侧算出（一次 ``max(id)`` 标量查询），不再把
+    1MB 级 payload 反序列化一遍做摘要；数据未变化时返回 304 只省传输、不省
+    校验请求，内容一变 ETag 立即变，因此抓取 / 审核 / 预估后地图能立即反映最新数据。
 
     说明：本接口声明了 ``response_model`` 只为让 Swagger 有字段级契约；实际
     返回的是自己构造的 ``JSONResponse``（要挂 ETag / Cache-Control 并支持
@@ -780,17 +758,13 @@ def get_map_points(
     if any(v is not None for v in bounds) and not all(v is not None for v in bounds):
         raise HTTPException(status_code=400, detail="视野边界需同时提供 min_lng/min_lat/max_lng/max_lat")
     
-    result = poi_service.map_points(
+    # 一次调用同时拿到「载荷」与「它对应的指纹」：指纹与载荷出自同一次版本号读取，
+    # 不存在「先取指纹、后被别的写入改数据」导致的错配。
+    fingerprint, result = poi_service.map_points_with_fingerprint(
         db, city, district, layer_list,
         min_lng, min_lat, max_lng, max_lat, limit, per_district,
     )
-    
-    # ETag 由实际响应内容 + 查询维度决定；不再二次查询最新版本号。
-    etag = _map_etag(
-        version_id=0, city=city, district=district, layer_list=layer_list,
-        min_lng=min_lng, min_lat=min_lat, max_lng=max_lng, max_lat=max_lat,
-        limit=limit, per_district=per_district, payload=result,
-    )
+    etag = '"' + fingerprint + '"'
     cache_headers = {
         "ETag": etag,
         # no-cache：每次都回源校验（配合 ETag 只省传输、不省请求），保证抓取 /

@@ -56,7 +56,9 @@ x-backend: &backend-common
     ALLOW_ANONYMOUS_ADMIN: ${ALLOW_ANONYMOUS_ADMIN:-false}
     ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     CORS_ORIGINS: ${CORS_ORIGINS:-*}
-    # 边缘 nginx 覆盖 XFF（见 frontend/nginx.conf），按真实客户端 IP 限流
+    # 边缘 nginx 覆盖（不是追加）X-Forwarded-For，见 deploy/nginx/ha.conf；
+    # 单副本部署对应 frontend/nginx.conf，两处口径必须一致，否则「客户端自带
+    # 一个伪造 XFF 就能每次换限流桶」。
     TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
     LLM_API_KEY: ${LLM_API_KEY:-}
     LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}

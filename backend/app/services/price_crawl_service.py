@@ -8,6 +8,17 @@
 → 写 ``data_versions`` 留痕 → 失效地图缓存。每一步的进度、当前页面、
 抓到的小区与价格、合规日志实时回写 ``crawl_tasks``，前端轮询即可看见。
 
+与 POI 抓取的关系（两道闸门，缺一不可）
+----------------------------------------
+1. ``crawler._crawl_slots``（有界信号量，1 执行 + 1 等待）：限制进程内任务
+   并发上限，满了就抛 ``CrawlBusy`` → 409，不堆积线程；
+2. ``crawler._crawl_lock``（全局串行锁）：真正保证「同一时刻只有一个任务在
+   写库」。此前只共用信号量、不进锁，1 个 POI + 1 个房价仍可并行，两者都写
+   ``communities``（房价写 avg_price / price_origin / source，POI 写普通字段
+   也会重写 source），``source`` 会被互相覆盖，三层优先级的判断随之失真。
+   加锁顺序固定为「先槽位、后锁」，与 ``crawler.run_crawl`` 完全一致，不会
+   形成锁序倒置。
+
 三层优先级（**绝不互相覆盖**）
 --------------------------------
 1. ``user_verified`` 用户纠错 + 人工审核通过 —— 爬虫遇到即跳过，只留凭证
@@ -32,6 +43,7 @@ from sqlalchemy import func
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
+from app.core.text import normalize_poi_name
 from app.models.poi import Community, CrawlTask, DataVersion, PriceQuote, SystemState
 from app.services import crawler
 from app.services.crawler import CrawlBusy, CrawlProgress
@@ -41,7 +53,8 @@ from app.services.sources import price_crawler
 logger = logging.getLogger("poi-price-service")
 
 SOURCE_LABEL = "公开房价汇总页（合规爬虫）"
-#: 与 POI 抓取共用进程内有界槽位，避免两类任务同时写库 / 抢资源
+#: 与 POI 抓取共用进程内有界槽位：限制并发任务数（1 执行 + 1 等待），
+#: 防线程堆积；「同时只有一个任务写库」由 crawler._crawl_lock 保证，二者分工不同。
 _SLOTS = crawler._crawl_slots
 #: 自动采集开关存 system_state，界面切换跨重启生效
 PRICE_SCHEDULE_KEY = "price_schedule_enabled"
@@ -90,12 +103,20 @@ def set_price_schedule_enabled(enabled: bool) -> bool:
     finally:
         db.close()
 
-_NAME_STRIP_RE = re.compile(r"[\s（）()\[\]【】·・\-—_、,，。.:：'\"“”]")
-
 
 def normalize_name(name: str | None) -> str:
-    """小区名归一化：去空白 / 括号 / 标点、统一小写，用于稳健匹配。"""
-    return _NAME_STRIP_RE.sub("", (name or "")).lower()
+    """小区名归一化（薄包装）：唯一实现在 ``app/core/text.py``，本处取**严格档**。
+
+    与历史行为一致：NFKC 全半角统一 → 去括号字符但**保留内容** → 去标点空白 → 小写。
+    所以「万科城（一期）」与「万科城 一期」同键（都是 ``万科城一期``），但与
+    「万科城」**不同键**——这是刻意的：一期和二期是两个小区、价格可差数千元，
+    把一期的凭证写到二期头上就是「房价张冠李戴」，比匹配不上更糟。
+
+    去重侧用的是宽松档（连括号内容一起剥），两档的分工与理由见 ``core/text.py``。
+    历史缺陷是两侧各写一份正则：房价侧没做 NFKC，全角/半角写法会漏配，
+    凭证长期 ``matched=false``、主表均价停在估算值上。
+    """
+    return normalize_poi_name(name)
 
 
 def build_community_index(communities: list) -> dict[str, list]:
@@ -253,7 +274,11 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
     """创建房价采集任务并在后台线程执行，立即返回 ``crawl_tasks.id``。
 
     与 POI 抓取共用有界槽位（1 执行 + 1 等待），槽位满时抛 ``CrawlBusy``
-    由接口转 409；后台线程在 finally 里释放，不堆积线程。
+    由接口转 409；后台线程在 finally 里释放，不堆积线程。槽位**只有**两种
+    归宿：转交给后台线程（由它释放），或本函数在启动失败时立即归还 —— 绝不
+    出现「既不执行也不归还」的路径，否则槽位永久泄漏，此后所有 POI 与房价
+    采集都会 409，只能重启进程。后台执行体还会取 ``crawler._crawl_lock``，
+    与 POI 抓取串行写库（见模块头部说明）。
     """
     if not getattr(settings, "PRICE_CRAWL_ENABLED", True):
         raise CrawlBusy("房价采集已被 PRICE_CRAWL_ENABLED=false 禁用")
@@ -295,63 +320,72 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
         total_raw = 0
         err_text = ""
         try:
-            session = SessionLocal()
-            progress = CrawlProgress(task_id, cfg, source_label=SOURCE_LABEL)
-            communities = session.query(Community).filter(
-                Community.is_active.is_(True)).all()
-            index = build_community_index(communities)
-            progress.update(log=f"已载入 {len(communities)} 个在库小区用于名称匹配；"
-                                "房价只采小区级公开汇总字段，不解析任何个人信息")
+            # 与 POI 抓取共用同一把全局串行锁：两类任务都会写 communities ——
+            # 房价写 avg_price / price_origin / price_as_of / source='crawled'，
+            # POI 抓取写名称地址等普通字段且会重写 source。此前只共用槽位信号量
+            # （允许 1 个 POI + 1 个房价并行），source 会来回覆盖：房价刚写成
+            # crawled，POI 一抓又变回 amap，三层优先级的判断随之失效，还能把
+            # 刚写入的实采价误判成「可被估算覆盖」。加锁顺序与 crawler.run_crawl
+            # 一致（先取槽位、后取锁），不会形成锁序倒置；槽位已在外层持有，
+            # 这里只取锁、不再碰槽位。
+            with crawler._crawl_lock:
+                session = SessionLocal()
+                progress = CrawlProgress(task_id, cfg, source_label=SOURCE_LABEL)
+                communities = session.query(Community).filter(
+                    Community.is_active.is_(True)).all()
+                index = build_community_index(communities)
+                progress.update(log=f"已载入 {len(communities)} 个在库小区用于名称匹配；"
+                                    "房价只采小区级公开汇总字段，不解析任何个人信息")
 
-            def on_page(page, meta):
-                nonlocal total_raw
-                total_raw += len(page.quotes)
-                return _persist_page(session, page, meta, task_id, index, stats)
+                def on_page(page, meta):
+                    nonlocal total_raw
+                    total_raw += len(page.quotes)
+                    return _persist_page(session, page, meta, task_id, index, stats)
 
-            def on_progress(payload):
-                # 逐页日志里带「剔除异常」等合规信息，直接透传给 CrawlProgress
-                progress.update(**payload)
+                def on_progress(payload):
+                    # 逐页日志里带「剔除异常」等合规信息，直接透传给 CrawlProgress
+                    progress.update(**payload)
 
-            _, crawl_err = asyncio.run(
-                price_crawler.crawl_price_pages(cfg, on_page, on_progress))
-            err_text = crawl_err
-            stats.raw = total_raw
+                _, crawl_err = asyncio.run(
+                    price_crawler.crawl_price_pages(cfg, on_page, on_progress))
+                err_text = crawl_err
+                stats.raw = total_raw
 
-            version = DataVersion(
-                source="crawled", category="price", city=cfg.city,
-                keyword=("房价合规采集：" + (cfg.keyword or cfg.district or "全量公开汇总页")),
-                record_count=stats.applied, status="done",
-                detail={
-                    "method": "compliant_web_crawler + price_quotes_voucher",
-                    "priority": ["user_verified", "crawled", "estimated"],
-                    **stats.as_dict(),
-                    "config": cfg.as_dict(),
-                    "note": "实采价为公开汇总参考均价，非成交价；历史期只留凭证不回写；"
-                            "用户核实价永不覆盖；异常单价与重复条目已剔除",
-                },
-            )
-            session.add(version)
-            session.commit()
-            version_id = version.id
-
-            # 先让进度记录器写完最后一帧：它每次 update 都会回写
-            # total_count / new_count，若放在任务定稿之后会把累计数覆盖成
-            # 「最后一页的新增数」（实测 15 被写成 5）。
-            progress.update(total=total_raw, new=stats.quotes_new,
-                            log=("采集完成：" + json.dumps(stats.as_dict(), ensure_ascii=False)))
-            progress.finish("done" if not crawl_err else "failed", crawl_err)
-
-            task = session.get(CrawlTask, task_id)
-            if task:
-                task.status = "done" if not crawl_err else "failed"
-                task.total_count = total_raw
-                task.new_count = stats.quotes_new
-                task.error = redact_text(crawl_err)[:2000]
-                task.version_id = version_id
-                task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                version = DataVersion(
+                    source="crawled", category="price", city=cfg.city,
+                    keyword=("房价合规采集：" + (cfg.keyword or cfg.district or "全量公开汇总页")),
+                    record_count=stats.applied, status="done",
+                    detail={
+                        "method": "compliant_web_crawler + price_quotes_voucher",
+                        "priority": ["user_verified", "crawled", "estimated"],
+                        **stats.as_dict(),
+                        "config": cfg.as_dict(),
+                        "note": "实采价为公开汇总参考均价，非成交价；历史期只留凭证不回写；"
+                                "用户核实价永不覆盖；异常单价与重复条目已剔除",
+                    },
+                )
+                session.add(version)
                 session.commit()
-            from app.services import map_cache
-            map_cache.invalidate_map_cache()
+                version_id = version.id
+
+                # 先让进度记录器写完最后一帧：它每次 update 都会回写
+                # total_count / new_count，若放在任务定稿之后会把累计数覆盖成
+                # 「最后一页的新增数」（实测 15 被写成 5）。
+                progress.update(total=total_raw, new=stats.quotes_new,
+                                log=("采集完成：" + json.dumps(stats.as_dict(), ensure_ascii=False)))
+                progress.finish("done" if not crawl_err else "failed", crawl_err)
+
+                task = session.get(CrawlTask, task_id)
+                if task:
+                    task.status = "done" if not crawl_err else "failed"
+                    task.total_count = total_raw
+                    task.new_count = stats.quotes_new
+                    task.error = redact_text(crawl_err)[:2000]
+                    task.version_id = version_id
+                    task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                    session.commit()
+                from app.services import map_cache
+                map_cache.invalidate_map_cache()
         except Exception as exc:  # noqa: BLE001
             logger.exception("房价采集任务异常: %s", exc)
             err_text = f"{type(exc).__name__}: {exc}"[:500]
@@ -386,7 +420,24 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
                 pass
             _SLOTS.release()
 
-    threading.Thread(target=_execute, daemon=True, name="price-crawl").start()
+    # 槽位是否已转交给后台线程：成功时由 _execute().finally 释放，本函数绝不能
+    # 再释放一次（BoundedSemaphore 重复 release 会 ValueError）。
+    # 先置 True：测试里的内联 Thread 会在 start() 内同步跑完整个任务并已释放槽位，
+    # 若此时仍判成「未转交」就会二次释放。start() 失败时再改回 False 并及时归还，
+    # 否则槽位永久泄漏 —— 之后所有 POI / 房价采集都会 409，只能重启进程。
+    slot_transferred = True
+    try:
+        threading.Thread(target=_execute, daemon=True, name="price-crawl").start()
+    except Exception as exc:  # noqa: BLE001
+        # 线程资源耗尽（can't start new thread）：本次任务无法执行，把槽位还回去，
+        # 原始异常继续上抛，语义与 crawler.run_crawl 的启动失败路径保持一致。
+        slot_transferred = False
+        logger.error("房价采集线程启动失败，已归还抓取槽位: %s",
+                     crawler._safe_error(exc))
+        raise
+    finally:
+        if not slot_transferred:
+            _SLOTS.release()
     return task_id
 
 
