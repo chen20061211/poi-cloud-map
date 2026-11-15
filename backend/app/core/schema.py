@@ -101,20 +101,27 @@ def migrate_text_columns(bind):
 
 
 def ensure_columns(bind):
-    """补齐后加的列；返回 True 表示目标列全部就位（缺一列即 False）。
+    """补齐后加的列；返回 True 表示目标列全部就位（缺一列或整表缺失即 False）。
 
     幂等靠「先查存在性」而不是「先执行再吃报错」：``inspect`` 拿到的列清单是
     当前库的事实，列已存在时直接跳过，因此重复启动不会产生任何报错日志，
     ``schema_ok`` 也只在真的缺列时才为 False。
+
+    「表本身不存在」与「列已存在」必须区分：前者说明库结构不完整（例如连
+    ``create_all`` 都没跑成、或用了错库），此时补列无从谈起，如实返回 False
+    并告警；后者是正常幂等，静默跳过。早期实现把两者都当成功，``schema_ok``
+    对空库也报 true，等于把「写接口必 500」的故障藏起来。
     """
+    missing_tables: list[str] = []
     try:
         with bind.begin() as conn:
             inspector = inspect(conn)
             tables = set(inspector.get_table_names())
             for table, patches in COLUMN_PATCHES.items():
                 if table not in tables:
-                    # 表还没建（例如裁剪过的测试库）时直接跳过，
-                    # 不让 inspect 抛「表不存在」拖垮整个启动迁移。
+                    # 表还没建（例如裁剪过的测试库）时跳过补列，但记下来——
+                    # 整表缺失是「库结构不完整」，不能当成功。
+                    missing_tables.append(table)
                     continue
                 existing = {c["name"] for c in inspector.get_columns(table)}
                 for column, ddl_type in patches:
@@ -128,6 +135,10 @@ def ensure_columns(bind):
         # 列缺失会让对应写入接口 500，属于需要人处理的异常，用 warning 而非
         # debug 留痕；/api/health 的 schema_ok 字段同时显式暴露该状态。
         logger.warning("启动补列未完成（需人工处理）: %s", exc)
+        return False
+    if missing_tables:
+        logger.warning("启动补列未完成：以下表不存在，库结构不完整（需人工处理）: %s",
+                       ", ".join(missing_tables))
         return False
     return True
 

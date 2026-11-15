@@ -10,7 +10,6 @@ import asyncio
 import json
 import os
 import sys
-import threading
 
 import pytest
 from sqlalchemy import create_engine
@@ -331,3 +330,36 @@ def test_price_sources_payload_declares_priority_and_compliance():
     web = next(x for x in payload["items"] if x["key"] == "price_web")
     assert any("robots" in c for c in web["compliance"])
     assert any("个人信息" in c for c in web["compliance"])
+
+
+def test_quotes_keep_raw_snippet_and_page_fingerprint(db_factory):
+    """凭证必须能逐条复核：原始片段（页面原文）+ 整页 SHA256 一起落库。
+
+    「页面上的数字 → 清洗后的入库值」如果没有原文可对照，留痕就只是自说自话。
+    """
+    _seed_communities(db_factory)
+    svc.run_price_crawl(max_pages=6, interval_ms=0)
+    db = db_factory()
+    quotes = db.query(PriceQuote).all()
+    assert quotes, "端到端采集应产生凭证"
+
+    for q in quotes:
+        assert q.raw_snippet, f"{q.name} 缺少原始片段"
+        assert len(q.raw_snippet) <= pc.RAW_SNIPPET_LIMIT
+        # 片段里必须能读到该条的页面属性，而不是空壳
+        assert "data-name=" in q.raw_snippet
+        assert "data-price=" in q.raw_snippet
+        # 整页指纹：64 位十六进制，同一页的多条凭证必须同指纹
+        assert len(q.page_sha256) == 64
+        int(q.page_sha256, 16)
+        assert q.name in q.raw_snippet
+
+    by_page = {}
+    for q in quotes:
+        by_page.setdefault(q.source_url, set()).add(q.page_sha256)
+    # 同一来源页的多条凭证指纹一致（本项目每个来源页各自一份 HTML）
+    assert all(len(v) == 1 for v in by_page.values())
+
+    listed = svc.list_quotes(db, page=1, page_size=200)["items"]
+    assert all(item["raw_snippet"] and item["page_sha256"] for item in listed)
+    db.close()

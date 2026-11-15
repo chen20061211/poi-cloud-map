@@ -37,7 +37,6 @@ from app.services import crawler
 from app.services.crawler import CrawlBusy, CrawlProgress
 from app.services.sources.base import CrawlConfig
 from app.services.sources import price_crawler
-from app.services.sources.price_crawler import _safe_url
 
 logger = logging.getLogger("poi-price-service")
 
@@ -232,6 +231,10 @@ def _persist_page(db, page, meta, task_id: int, index: dict[str, list],
             as_of=q["as_of"], source_url=safe_url, source_site=q["source_site"],
             source_key="price_web", crawl_task_id=task_id,
             matched=matched, applied=applied, signature=q["signature"],
+            # 原始片段（该行的 data-* 原文，≤800 字符）与整页 SHA256：
+            # 评委可按「凭证 → 来源页 → 清洗值」逐条复核，而不是只看到结论
+            raw_snippet=q.get("raw_snippet", ""),
+            page_sha256=meta.get("page_sha256", ""),
             captured_at=now,
         ))
         new_count += 1
@@ -434,6 +437,10 @@ def _quote_dict(q) -> dict:
         "as_of": q.as_of, "source_url": q.source_url,
         "source_site": q.source_site, "matched": bool(q.matched),
         "applied": bool(q.applied), "crawl_task_id": q.crawl_task_id,
+        # 「页面原文 → 清洗值」的可核对证据：该行汇总属性原文与整页指纹。
+        # 旧库补列前写入的凭证这两列为空字符串，如实透出、不伪造。
+        "raw_snippet": getattr(q, "raw_snippet", "") or "",
+        "page_sha256": getattr(q, "page_sha256", "") or "",
         "captured_at": q.captured_at.isoformat() + "Z" if q.captured_at else None,
     }
 

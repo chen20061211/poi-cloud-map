@@ -255,11 +255,14 @@ def export_price_quotes(
     rows = q.order_by(PriceQuote.as_of.desc(), PriceQuote.id.desc()).limit(EXPORT_LIMIT).all()
     header = ["id", "小区", "城市", "区县", "均价(元/㎡)", "价格下沿", "价格上沿",
               "挂牌套数", "建成年代", "价格口径", "数据期", "来源页", "来源站",
-              "匹配主表", "已回写", "任务id", "采集时间"]
+              "匹配主表", "已回写", "任务id", "采集时间",
+              # 逐条复核用：整页指纹 + 该行原文，离线也能拿 CSV 对上页面
+              "页面指纹", "原始片段"]
     data = [[
         p.id, p.name, p.city, p.district, p.avg_price, p.price_low, p.price_high,
         p.listing_count, p.built_year, p.price_kind, p.as_of, p.source_url,
         p.source_site, int(bool(p.matched)), int(bool(p.applied)),
         p.crawl_task_id, p.captured_at.isoformat() if p.captured_at else "",
+        getattr(p, "page_sha256", "") or "", getattr(p, "raw_snippet", "") or "",
     ] for p in rows]
     return _csv_response(header, data, "price-quotes.csv")

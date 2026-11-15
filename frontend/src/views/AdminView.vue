@@ -52,7 +52,7 @@
       </div>
       <p class="hint">
         触发方式：<strong>{{ scheduleEnabled ? '自动抓取已开启' : '自动抓取已关闭' }}</strong>
-        · 每 6 小时按数据新鲜度与查询热点定向增量重抓；也可随时手动触发。{{ scheduleNote }}
+        · 每 {{ scheduleIntervalHours }} 小时按数据新鲜度与查询热点定向增量重抓（周期可在下方「全局采集配置」里改，改完下一轮即生效）；也可随时手动触发。{{ scheduleNote }}
       </p>
 
       <!-- 当前数据源说明 + 逐条合规护栏，直接回应「数据从哪来、抓取是否合规」 -->
@@ -80,6 +80,47 @@
         <label class="cfg-item cfg-wide"><span>目标页面 URL（分号分隔；留空使用内置离线演示镜像）</span><input v-model="crawlTargets" class="inp" placeholder="留空 = 随仓库分发的离线镜像，无需外网" aria-label="目标页面" /></label>
       </div>
       <p class="hint">合规旋钮只能调得更保守：实际间隔取 robots.txt 的 Crawl-delay 与服务端下限的较大者，页数与体积均有上限，禁止暴力抓取。</p>
+
+      <!-- 全局采集配置（落库 · 热更新）：改完下一次抓取 / 下一轮定时调度即生效 -->
+      <div class="global-cfg">
+        <div class="gc-head">
+          <h5>全局采集配置（落库 · 热更新）</h5>
+          <span v-if="cfgUpdatedAt" class="gc-stamp">上次更新 {{ fmtStamp(cfgUpdatedAt) }}</span>
+          <button class="btn btn-ghost" :disabled="cfgLoading" title="重新从服务端读取当前生效值" @click="loadCrawlConfig">
+            {{ cfgLoading ? '读取中…' : '重新读取' }}
+          </button>
+          <button class="btn btn-primary" :disabled="cfgSaving || !cfgFieldKeys.length" title="写入数据库，下一次抓取即生效，无需重启容器" @click="saveCrawlConfig">
+            {{ cfgSaving ? '保存中…' : '保存并生效' }}
+          </button>
+        </div>
+        <p class="hint">
+          这些是<strong>全站生效</strong>的护栏与周期，写入数据库后<strong>下一次抓取 / 下一轮定时调度立即生效</strong>，不需要重启容器。
+          接口只能把护栏调得<strong>更保守</strong>：白名单只能收窄，间隔只能更慢，页数 / 体积 / 超时只能更小。
+        </p>
+        <div v-if="cfgFieldKeys.length" class="crawl-config">
+          <label v-for="key in cfgFieldKeys" :key="key" class="cfg-item" :class="{ 'cfg-wide': cfgFields[key].type === 'str' }">
+            <span>{{ cfgFields[key].label }}<template v-if="cfgFields[key].unit">（{{ cfgFields[key].unit }}）</template></span>
+            <input
+              v-model="cfgDraft[key]"
+              :type="cfgFields[key].type === 'str' ? 'text' : 'number'"
+              :step="cfgFields[key].type === 'float' ? 'any' : 1"
+              :min="cfgFields[key].min != null ? cfgFields[key].min : undefined"
+              :max="cfgFields[key].max != null ? cfgFields[key].max : undefined"
+              class="inp"
+              :aria-label="cfgFields[key].label"
+              :title="cfgFields[key].description || ''"
+            />
+          </label>
+        </div>
+        <p v-else-if="!cfgLoading" class="state-line empty">配置字段加载失败或为空，可用「重新读取」重试。</p>
+        <ul v-if="cfgRejected.length" class="gc-rejected" role="alert">
+          <li v-for="(item, i) in cfgRejected" :key="i"><strong>{{ item.key }}</strong>：{{ item.reason }}</li>
+        </ul>
+        <details v-if="cfgLockCount" class="source-compliance">
+          <summary>部署级锁定项（{{ cfgLockCount }} 项，只能在 .env 改并重启）</summary>
+          <ul><li v-for="lock in cfgLocks" :key="lock.key"><strong>{{ lock.key }}</strong>：{{ lock.reason }}</li></ul>
+        </details>
+      </div>
 
       <!-- 实时进度 + 抓取内容 + 逐页日志 -->
       <div v-if="activeTask" class="crawl-live">
@@ -322,6 +363,7 @@ import {
   fetchCorrections, reviewCorrection, submitCorrection,
   fetchDataVersions, setAdminToken, getAdminToken, fetchEdits,
   retryCrawlTask, fetchInactive, setPoiActive, downloadEditsCsv,
+  getCrawlConfig, updateCrawlConfig,
 } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
@@ -337,6 +379,18 @@ const crawlTargets = ref('')
 const scheduleEnabled = ref(false)
 const scheduleLoading = ref(false)
 const scheduleNote = ref('')
+// 调度周期（小时）：来自 GET /poi/crawl/schedule，随全局配置热更新变化
+const scheduleIntervalHours = ref(6)
+// 全局采集配置（落库热更新）：fields 是服务端下发的字段元信息，前端不抄规则
+const cfgFields = ref({})
+const cfgDraft = ref({})
+const cfgLocks = ref([])
+const cfgRejected = ref([])
+const cfgUpdatedAt = ref('')
+const cfgLoading = ref(false)
+const cfgSaving = ref(false)
+const cfgFieldKeys = computed(() => Object.keys(cfgFields.value || {}))
+const cfgLockCount = computed(() => cfgLocks.value.length)
 const activeSource = computed(() => sources.value.find((s) => s.key === selectedSource.value) || null)
 // 当前任务的实时详情：进度、当前步骤、抓到的 POI 名称、逐页合规日志、配置
 const activeTask = ref(null)
@@ -395,6 +449,7 @@ let toastTimer = null
 onMounted(() => {
   loadSources()
   loadSchedule()
+  loadCrawlConfig()
   loadTasks()
   loadCorrections()
   loadVersions()
@@ -442,6 +497,7 @@ async function loadSchedule() {
     const res = await getCrawlSchedule()
     scheduleEnabled.value = !!res.enabled
     scheduleNote.value = res.note ? String(res.note) : ''
+    if (res.interval_hours != null) scheduleIntervalHours.value = res.interval_hours
   } catch {
     // 开关读取失败不影响其它面板，保留默认「关闭」显示即可
     scheduleNote.value = ''
@@ -465,6 +521,71 @@ async function toggleSchedule() {
 function onSourceChange() {
   if (selectedSource.value !== 'web' && crawlTargets.value.trim()) {
     showToast('info', '目标页面 URL 仅对网页爬虫源生效，已保留但不会下发')
+  }
+}
+
+// ============ 全局采集配置（落库热更新）============
+// 字段、上下界、单位全部来自服务端 /poi/crawl/config 的 fields，
+// 前端只负责渲染与回填；真正的校验仍在后端，非法项会在 rejected 里说明原因。
+function fmtStamp(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString()
+}
+
+async function loadCrawlConfig() {
+  if (cfgLoading.value) return
+  cfgLoading.value = true
+  try {
+    const res = await getCrawlConfig()
+    cfgFields.value = res.fields || {}
+    const next = {}
+    for (const key of Object.keys(cfgFields.value)) {
+      next[key] = (res.config && res.config[key] != null) ? res.config[key] : ''
+    }
+    cfgDraft.value = next
+    cfgLocks.value = Object.entries(res.deploy_locks || {}).map(([key, reason]) => ({ key, reason }))
+    cfgUpdatedAt.value = res.updated_at || ''
+    cfgRejected.value = []
+  } catch (e) {
+    showToast('error', '全局配置读取失败：' + describeError(e))
+  } finally {
+    cfgLoading.value = false
+  }
+}
+
+async function saveCrawlConfig() {
+  if (cfgSaving.value) return
+  cfgSaving.value = true
+  cfgRejected.value = []
+  try {
+    // 数值项按字段类型转型：空字符串不提交（留空 = 不改），避免把 '' 写成 0
+    const payload = {}
+    for (const key of cfgFieldKeys.value) {
+      const meta = cfgFields.value[key]
+      const raw = cfgDraft.value[key]
+      if (raw === '' || raw == null) continue
+      payload[key] = meta.type === 'str' ? String(raw) : Number(raw)
+    }
+    const res = await updateCrawlConfig(payload)
+    cfgRejected.value = res.rejected || []
+    const next = {}
+    for (const key of Object.keys(cfgFields.value)) {
+      next[key] = (res.config && res.config[key] != null) ? res.config[key] : ''
+    }
+    cfgDraft.value = next
+    cfgUpdatedAt.value = res.updated_at || ''
+    if (cfgRejected.value.length) {
+      showToast('error', `${cfgRejected.value.length} 项未生效（原因见下方红色清单），其余已保存并生效`)
+    } else {
+      showToast('success', '全局配置已保存，下一次抓取 / 下一轮调度即生效（无需重启）')
+    }
+    // 周期与护栏可能已变，顺手刷新调度显示
+    loadSchedule()
+  } catch (e) {
+    showToast('error', adminErrText(e, '全局配置保存失败'))
+  } finally {
+    cfgSaving.value = false
   }
 }
 
@@ -856,6 +977,24 @@ function fmtTime(iso) {
 .cfg-item { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--t3); min-width: 0; }
 .cfg-item .inp { width: 100%; box-sizing: border-box; }
 .cfg-wide { grid-column: 1 / -1; }
+
+/* 全局采集配置：落库热更新面板（与「本次任务配置」区分开，避免混淆） */
+.global-cfg {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+.gc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gc-head h5 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--t2); }
+.gc-stamp { font-size: 11px; color: var(--t3); }
+.gc-head .btn { margin-left: auto; }
+.gc-head .btn + .btn { margin-left: 0; }
+.gc-rejected {
+  margin: 10px 0 0; padding: 9px 12px; list-style: none;
+  border: 1px solid var(--danger-border, #e6b7b7); border-radius: var(--radius-sm);
+  background: var(--danger-bg, #fdf2f2); color: var(--danger, #b3261e);
+  font-size: 12px; display: flex; flex-direction: column; gap: 4px;
+}
 
 /* 实时进度 / 抓取内容 / 合规日志 */
 .crawl-live { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }

@@ -1,6 +1,6 @@
 # POI 云图 · 银行 / 小区信息采集与查询系统（赛题四）
 
-> **本仓库为「智能应用创新开发大赛 · 赛题四（银行 / 小区信息采集与查询系统）」的全部参赛代码**——业务表（banks / communities / corrections / data_versions / crawl_tasks / query_logs）与全部业务代码均为赛题四新建。仓库名 `message-hub` 与数据库名 `messagehub` 只是沿用了本账号早期练习仓库的命名，与赛题 A「多平台消息」无关，未复用早期系统任何业务代码。
+> **本仓库为「智能应用创新开发大赛 · 赛题四（银行 / 小区信息采集与查询系统）」的全部参赛代码**——业务表（banks / communities / corrections / data_versions / crawl_tasks / crawl_items / price_quotes / data_edits / query_logs / system_state 共 10 张）与全部业务代码均为赛题四新建。仓库名 `message-hub` 与数据库名 `messagehub` 只是沿用了本账号早期练习仓库的命名，与赛题 A「多平台消息」无关，未复用早期系统任何业务代码。
 >
 > 自动抓取银行、小区 POI 信息，提供地图式 + 列表式多维度查询，形成
 > **「抓取 → 清洗存储 → 查询展示 → 用户反馈 → 审核回写 → 触发更新」** 的完整业务闭环。
@@ -14,13 +14,14 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`，**已公开**，2026-11-08 起可匿名 clone；公开前已完成全历史密钥扫描） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | 后端 pytest 自动化测试 + 前端 Node 内置测试（本地回归，见 `docs/项目文档.md` 4.1） |
+| 测试 | 后端 `pytest` **469 项全部通过**（含采集配置校验、SSRF 防护、反代限流、房价护栏与凭证指纹专项用例）+ `ruff check app tests` 全清；前端 `eslint` 通过、`vite build` 成功、`node --test` **65 项通过**；详见 `docs/改进工作进度.md` §18 |
 
 ---
 
 ## 一、核心能力
 
 - **数据抓取（四源）**：高德「搜索 POI」API + 合规网页爬虫 + 离线镜像 + 人工录入；定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库；支持**协作式取消**（已入库保留）、**抓取内容明细**逐条动作/清洗对照、跨源同名去重、人工编辑字段锁定不被覆盖
+- **抓取可视化与热更新**：运营页「数据采集控制台」可按数据源 / 类别 / 城市·区县·关键词 / 最大页数 / 页间间隔 / 目标页面逐项配置，手动触发或定时自动抓取；任务详情给出进度、当前步骤、**本次抓取内容（条名逐条）**、**逐页日志与合规检查**，支持**协作式停止**（下一页前收尾、已入库不回滚）与**失败任务按原配置一键重跑**；「全局采集配置」把 9 项护栏与两个调度周期落到 `system_state`（`cfg:` 前缀）并**热更新**——改完下一次抓取 / 下一轮调度即生效，不必改 `.env` 或重启容器，但接口**只允许把护栏改得更保守**（白名单只能收窄、间隔只能更慢、页数/体积/超时只能更小），是否允许本地地址、端口白名单与各链路总开关属部署级锁定项，界面只读不可改
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **周边联动**：地图信息卡里的「查看周边小区 / 周边银行」列出按距离升序的结果，**点任意一条名称即弹出该点位的完整信息卡**（均价区间、可信度、物业费、配套、营业时间等），当前项高亮；换点即换卡、同时只保留一张，点地图空白处 / `Esc` / 关闭按钮即收起。周边接口会一次补齐弹窗字段（`_enrich_nearby`），图层未开启时点名称同样能看到完整卡片，并在地图上临时标出点位位置
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
@@ -52,6 +53,24 @@
 
 > 主文档控制在官方 15 页上限内；排障、演示、答辩材料独立成篇，避免「冗余堆叠」扣分。
 
+### 初赛提交材料（按 2026-11-14 版《初赛提交资料要求》重做，当前唯一提交件）
+
+官方 11-14 更新了初赛资料要求（五份 Word + 一份 Excel 清单），据此在 `初赛重做/` 目录重建了一套提交件，**与当前代码逐条对齐**（10 张表 / 51 条路由 · 57 个操作 / 469 项后端回归 / 真实运行截图）：
+
+| # | 官方要求 | 提交件（`初赛重做/`） |
+|---|---------|----------------------|
+| 1 | 提交清单（Excel） | `00_提交清单.xlsx`（7 行，内容简介与正文一致） |
+| 2 | 需求分析（Word） | `01_需求分析.docx`：四类数据来源与合规边界、功能清单 23 项、新增功能 14 项、四张流程图 |
+| 3 | 原型设计（Word） | `02_原型设计.docx`：7 行界面清单（含全局采集配置、房价采集控制台）、界面内容与 4 张设计图 |
+| 4 | 数据库设计（Word） | `03_数据库设计.docx`：10 张表清单+字段说明+建表 SQL（含 crawl_items / price_quotes / data_edits） |
+| 5 | 接口设计（Word） | `04_接口设计.docx`：57 个接口操作的清单与逐条契约，与运行期 OpenAPI 对应 |
+| 6 | 初步验证（Word） | `05_初步验证.docx`：技术选型、12 项验证清单、**10 张真实运行截图**（`初赛重做/shots/`） |
+| 7 | 其他 | `06_其他.docx`：仓库、部署、线上环境、质量证据、演示视频说明 |
+
+生成与复现：`初赛重做/build_docx.py`（六份 Word）、`gen_xlsx.py`（清单）、`gen_figures.py`（设计图）、`seed_demo.py`（自洽演示库）、`capture_shots.py`（Playwright 截图）。提交前需替换封面队伍名称 / 报名序号、AI 专项对话链接，并在 Word 中对目录域执行一次「更新域」。
+
+> 早期的 `docs/初赛设计文档精简版.*`、`docs/可行性分析.md`、`docs/evidence/` 属上一版要求下的产物，**不再作为本次提交件**，仅作备查与答辩素材。
+
 ### 初赛提交定稿（11-20，按此四件交，不分叉）
 
 | # | 官方要求 | 最终提交件 |
@@ -71,8 +90,8 @@
 ├── backend/
 │   ├── app/
 │   │   ├── main.py               # 入口：建表/幂等迁移/定时调度/健康检查/CORS
-│   │   ├── core/                 # config.py 配置、database.py 会话
-│   │   ├── models/poi.py         # 六张表模型
+│   │   ├── core/                 # config.py 配置、database.py 会话、schema.py 幂等补列
+│   │   ├── models/poi.py         # 十张表模型
 │   │   ├── services/
 │   │   │   ├── crawler.py        # 高德抓取引擎（限频/去重/失败可观测）
 │   │   │   ├── poi_service.py    # 查询、PostGIS 空间关联（Haversine 降级兜底）
@@ -82,8 +101,9 @@
 │   │   │   ├── map_cache.py      # /poi/map 全量结果内存缓存（版本指纹失效）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
 │   │   ├── api/poi_routes.py     # POI / 采集控制 / 明细接口（四源抓取 + 取消 + 内容明细）
+│   │   ├── api/crawl_config_routes.py # 爬虫治理配置 GET/PUT（公开只读 + 管理端热更新，只可更保守）
 │   │   ├── api/price_routes.py    # 真实房价采集 / 凭证溯源 / 覆盖率 / 导出（/poi/prices/*）
-│   │   └── api/edit_routes.py     # 人工录入 / 直接编辑 / 字段级审计 / 批量导入 / 停用恢复（/poi/edit/*）
+│   │   └── api/edit_routes.py     # 人工录入 / 直接编辑 / 字段级审计 / 批量导入 / 停用恢复（/poi/banks、/poi/communities、/poi/edits、/poi/import/*）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
 │   ├── tests/test_poi.py         # 后端自动化测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
@@ -207,7 +227,7 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 
 ---
 
-## 五、API 概览（约 54 个路径，分 POI / 房价 / 编辑 / 采集控制 / 配置五组；完整定义见 Swagger `/api/docs`）
+## 五、API 概览（运行期 **51 条路由 / 57 个 OpenAPI 操作**，分 POI / 房价 / 编辑 / 采集控制 / 配置五组；完整定义见 Swagger `/api/docs`）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -238,13 +258,18 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 | GET | `/api/poi/prices/quotes` | 分页查询房价原始采集凭证 |
 | GET | `/api/poi/community/{id}/price-trace` | 单小区房价完整溯源 |
 | GET | `/api/poi/stats/price-coverage` | 房价三层来源覆盖率 |
-| POST | `/api/poi/edit/banks` · `/communities` | 人工录入一条银行 / 小区 |
-| PUT | `/api/poi/edit/banks/{id}` · `/communities/{id}` | 直接编辑一条记录（乐观锁 + 字段级审计） |
-| POST | `/api/poi/edit/import/{target_type}` | CSV 批量人工录入（逐行校验 / 错误行报告） |
-| GET | `/api/poi/edit/edits` | 字段级变更记录（data_edits 审计） |
-| GET | `/api/poi/edit/export/data-edits.csv` | 导出字段级变更审计 |
+| POST | `/api/poi/banks` · `/api/poi/communities` | 人工录入一条银行 / 小区（写 `data_edits`，source=manual） |
+| PUT | `/api/poi/banks/{bank_id}` · `/api/poi/communities/{community_id}` | 直接编辑一条记录（乐观锁 + 字段级审计） |
+| GET | `/api/poi/edit-fields` | 可编辑字段清单（前端表单与后端白名单同源） |
+| POST | `/api/poi/import/{target_type}` | CSV 批量人工录入（逐行校验 / 错误行报告） |
+| GET | `/api/poi/import/template` | 下载导入模板（列与可编辑字段同源） |
+| GET | `/api/poi/edits` · `/api/poi/edits/{target_type}/{target_id}` | 字段级变更记录（data_edits 审计）与单条记录完整变更历史 |
+| POST | `/api/poi/active/{target_type}/{target_id}` | 停用 / 恢复一条记录（软停用，进审计） |
+| GET | `/api/poi/export/data-edits.csv` | 导出字段级变更审计 |
 
-> 上表为代表性接口；**完整约 54 路径以 Swagger `/api/docs` 为准**。另有「爬虫治理配置热更新」接口 `GET/PUT /api/poi/crawl/config` 与对应 `crawl_config_routes.py` 当前在研（分支 `wip/round3-upgrade`，尚未接线，见 `docs/改进工作进度.md` §17）。
+> 上表为代表性接口；**完整 51 条路由 / 57 个操作以 Swagger `/api/docs` 为准**。爬虫治理配置热更新已接线：
+> `GET /api/poi/crawl/config`（公开只读：生效值 / 部署默认值 / 字段元信息 / 部署级锁定项）与
+> `PUT /api/poi/crawl/config`（管理端 + 10 次/60 秒限流；非法项逐条进 `rejected`，整体仍 200），实现见 `backend/app/api/crawl_config_routes.py`。
 
 完整参数、响应模型与错误码见 Swagger；字段级表结构见 `docs/项目文档.md` §2.3。
 

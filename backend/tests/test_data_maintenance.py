@@ -30,7 +30,7 @@ from app.api.poi_routes import router as poi_router  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, get_db  # noqa: E402
 from app.models.poi import Bank, Community, CrawlTask, DataEdit, DataVersion  # noqa: E402
-from app.services import edit_service, import_service  # noqa: E402
+from app.services import edit_service  # noqa: E402
 
 import app.models.poi  # noqa: E402,F401
 

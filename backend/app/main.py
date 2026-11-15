@@ -9,6 +9,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.crawl_config_routes import router as config_router
 from app.api.edit_routes import router as edit_router
 from app.api.poi_routes import router as poi_router
 from app.api.price_routes import router as price_router
@@ -16,6 +17,7 @@ from app.core.config import settings
 from app.core.database import Base, engine
 from app.core.schema import (
     ensure_columns,
+    ensure_indexes,
     ensure_postgis,
     ensure_trgm_index,
     migrate_text_columns,
@@ -28,8 +30,11 @@ logger = logging.getLogger("main")
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
 Base.metadata.create_all(bind=engine)
 _schema_ok = True
-for _migration in (migrate_text_columns, ensure_columns, ensure_trgm_index,
-                   ensure_postgis):
+# 顺序有讲究：先补列（写接口依赖新列），再补索引（只影响性能），最后才是
+# 扩展类迁移（pg_trgm / PostGIS，失败即降级）。ensure_indexes 只影响查询性能，
+# 返回值不参与 schema_ok，避免「索引没建成」被误判成「写接口会 500」。
+for _migration in (migrate_text_columns, ensure_columns, ensure_indexes,
+                   ensure_trgm_index, ensure_postgis):
     try:
         _result = _migration(engine)
         if _migration is ensure_columns and _result is False:
@@ -73,29 +78,39 @@ async def _scheduled_crawl_loop():
 
     自动 / 手动两种触发都在界面可控：开关存 system_state，由
     ``crawler.get_schedule_enabled()`` 每轮读取，运营页 PUT 后 60 秒内生效，
-    无需改 .env 或重启。因此这里常驻 60s 轻量轮询，只在开关打开且距上次
-    执行满 6 小时才真正跑一轮。
+    无需改 .env 或重启。周期同样落库（``cfg:schedule_interval_hours``），
+    每轮经 ``crawl_config_service.get_schedule_interval_hours()`` 热读取，
+    因此这里常驻 60s 轻量轮询，只在开关打开且距上次执行满「当前配置的
+    周期」才真正跑一轮。
     """
     import time
 
     from app.services import crawler
+    from app.services import crawl_config_service
     from app.services import feedback_service
     from app.services import quality_service
     from app.core.database import SessionLocal
 
     await asyncio.sleep(10 * 60)
     last_run: float | None = None
-    interval_seconds = 6 * 3600
     while True:
         try:
             if not crawler.get_schedule_enabled():
                 logger.debug("定时抓取已在运营页关闭，跳过本轮")
                 await asyncio.sleep(60)
                 continue
+            # 周期热读取：运营页改「POI 定时抓取周期」后下一轮即按新值判定，
+            # 不重启容器；读库异常时 service 内部回退部署默认值 6 小时。
+            interval_seconds = int(
+                crawl_config_service.get_schedule_interval_hours() * 3600)
             if last_run is not None and (time.monotonic() - last_run) < interval_seconds:
                 await asyncio.sleep(60)
                 continue
             last_run = time.monotonic()
+            logger.info("定时抓取启动（周期 %s 小时，下一轮预计 %s）",
+                        round(interval_seconds / 3600, 2),
+                        time.strftime("%Y-%m-%d %H:%M",
+                                      time.localtime(time.time() + interval_seconds)))
             db = SessionLocal()
             try:
                 try:
@@ -144,23 +159,26 @@ async def _scheduled_price_crawl_loop():
     import time
 
     from app.services import crawler
+    from app.services import crawl_config_service
     from app.services import price_crawl_service as price_service
 
     await asyncio.sleep(12 * 60)
     last_run: float | None = None
-    interval_seconds = max(1, int(getattr(
-        settings, "PRICE_SCHEDULE_INTERVAL_HOURS", 24))) * 3600
     while True:
         try:
             if not price_service.get_price_schedule_enabled():
                 await asyncio.sleep(60)
                 continue
+            # 周期热读取（``cfg:price_schedule_interval_hours``）：运营页改完
+            # 下一轮即生效；读库异常回退 PRICE_SCHEDULE_INTERVAL_HOURS。
+            interval_seconds = int(
+                crawl_config_service.get_price_schedule_interval_hours() * 3600)
             if last_run is not None and (time.monotonic() - last_run) < interval_seconds:
                 await asyncio.sleep(60)
                 continue
             last_run = time.monotonic()
             logger.info("定时房价采集：按运营页配置启动（间隔 %s 小时）",
-                        interval_seconds // 3600)
+                        round(interval_seconds / 3600, 2))
             price_service.run_price_crawl(trigger_type="scheduled")
         except crawler.CrawlBusy as e:
             logger.info("定时房价采集跳过（抓取槽位被占用）: %s", e)
@@ -225,6 +243,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.include_router(poi_router, prefix="/api")
 app.include_router(price_router, prefix="/api")
 app.include_router(edit_router, prefix="/api")
+# 爬虫内容配置热更新：GET 公开只读（评委无令牌也能核对护栏），PUT 需令牌
+app.include_router(config_router, prefix="/api")
 
 
 def _health_response() -> JSONResponse:

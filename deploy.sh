@@ -89,6 +89,22 @@ for K in ALLOW_ANONYMOUS_ADMIN ADMIN_TOKEN SECRET_KEY CORS_ORIGINS \
   fi
 done
 
+# 合规爬虫的数值 / 布尔旋钮：显式传入时写回根目录 .env。
+# 只处理「无空格、无分号」的标量项；WEB_CRAWL_TARGETS / *_ALLOWED_DOMAINS /
+# WEB_CRAWL_USER_AGENT 是自由文本（含分号、括号、空格），不做 sed 回写，
+# 需要时直接在 .env 里改，或由 shell 环境透传给 docker compose。
+for K in WEB_CRAWL_ENABLED WEB_CRAWL_MIN_INTERVAL_MS WEB_CRAWL_MAX_PAGES \
+         WEB_CRAWL_MAX_BYTES WEB_CRAWL_TIMEOUT WEB_CRAWL_ALLOW_LOCAL \
+         WEB_CRAWL_ALLOWED_PORTS PRICE_CRAWL_ENABLED PRICE_CRAWL_MIN_INTERVAL_MS \
+         PRICE_CRAWL_MAX_PAGES PRICE_SCHEDULE_ENABLED PRICE_SCHEDULE_INTERVAL_HOURS \
+         SEED_CRAWL_MODE SCHEDULE_CRAWL_ENABLED TRUST_PROXY_HEADERS; do
+  V="${!K:-}"
+  if [ -n "$V" ]; then
+    set_kv .env "$K" "$V"
+    echo "✅ 已写入抓取配置 $K"
+  fi
+done
+
 # ---- 3.1 评审令牌与写接口默认收紧（fail-closed）----
 # 未显式传 ADMIN_TOKEN 且 .env 里也没有时自动生成一个：即使忘记配置，
 # 写接口（审核 / 抓取 / 房产重估）也不会匿名裸奔。

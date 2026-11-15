@@ -5,7 +5,6 @@
 数据、注销事件、不泄漏槽位的完整链路。内存 SQLite + 把后台线程内联执行，
 不连 PostgreSQL、不发起任何真实网络请求。
 """
-import json
 import os
 import sys
 import threading
@@ -236,6 +235,26 @@ def crawl_db(monkeypatch):
     ))
     yield factory
     engine.dispose()
+
+
+def test_task_list_and_detail_share_the_same_category_scope(client):
+    """列表只列 POI 任务，详情也只认 POI 任务——两者口径必须一致。
+
+    早期列表把 category=price 的任务一并返回，而详情接口按类别拒绝房价任务，
+    结果是运营页任务历史里点任何一条房价任务都 404（只能靠价格面板自救）。
+    """
+    c, factory = client
+    poi_id = _task(factory, status="done", category="bank")
+    price_id = _task(factory, status="done", category="price")
+
+    ids = [item["id"] for item in c.get("/api/poi/crawl/tasks").json()["items"]]
+    assert poi_id in ids
+    assert price_id not in ids, "房价任务应在 GET /poi/prices/tasks 里，不混进 POI 列表"
+
+    # 直接按 id 查房价任务仍如实拒绝，且提示里给的是可直接用的路径
+    r = c.get(f"/api/poi/crawl/tasks/{price_id}")
+    assert r.status_code == 404
+    assert "/api/poi/prices/tasks/{id}" in r.json()["detail"]
 
 
 def test_run_crawl_cancellation_writes_cancelled_keeps_data_and_unregisters(

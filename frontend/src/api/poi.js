@@ -128,6 +128,18 @@ export function setCrawlSchedule(enabled) {
   return http.put('/poi/crawl/schedule', { enabled }).then((r) => r.data)
 }
 
+// 全局采集配置（落库热更新）：GET 公开只读，返回 config / defaults / editable /
+// fields（字段元信息，前端据 type/min/max 渲染，不硬编码规则）/ deploy_locks。
+export function getCrawlConfig() {
+  return http.get('/poi/crawl/config').then((r) => r.data)
+}
+
+// PUT 属写方法，拦截器自动附带 X-Admin-Token；非法项不会整体报错，
+// 而是逐条进 rejected，前端据此提示「哪一项没生效、为什么」。
+export function updateCrawlConfig(payload = {}) {
+  return http.put('/poi/crawl/config', payload).then((r) => r.data)
+}
+
 // ============ 房价合规采集（三类来源 / 原始凭证 / 溯源 / 统计）============
 export function listPriceSources() {
   return http.get('/poi/prices/sources').then((r) => r.data)

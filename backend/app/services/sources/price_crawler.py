@@ -44,9 +44,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from html.parser import HTMLParser
-from pathlib import Path
-from urllib.parse import urljoin, urlsplit
-from urllib.request import url2pathname
+from urllib.parse import urljoin
 
 import httpx
 
@@ -73,6 +71,10 @@ PRICE_FIELDS = (
     "listing_count", "built_year", "as_of", "kind", "site",
     "lng", "lat",
 )
+
+#: 单条凭证保留的原始片段上限（字符）。够放一条汇总行的全部 data-* 原文，
+#: 又不至于把整页 HTML 写进表里（凭证表要能长期留存、导出与逐条核对）。
+RAW_SNIPPET_LIMIT = 800
 
 _AS_OF_RE = re.compile(r"^\d{4}-\d{2}(-\d{2})?$")
 
@@ -111,10 +113,19 @@ class PriceHtmlParser(HTMLParser):
     def handle_starttag(self, tag, attrs):  # noqa: D102
         data = {str(k).lower(): (v or "") for k, v in attrs}
         if "data-price" in data and "data-name" in data:
-            self.rows.append({
+            row = {
                 key: html.unescape(data.get(f"data-{key.replace('_', '-')}", "").strip())
                 for key in PRICE_FIELDS
-            })
+            }
+            # 原始片段：只回填白名单字段对应的 data-* 属性原文，供「页面上的
+            # 数字 → 清洗后入库值」逐条对照。刻意不含其它属性（页面里可能混入
+            # 与房价无关的个人信息，白名单之外一律不落到凭证表）。
+            raw = " ".join(
+                f'data-{key.replace("_", "-")}="{html.escape(row[key])}"'
+                for key in PRICE_FIELDS if row.get(key)
+            )
+            row["_raw"] = raw[:RAW_SNIPPET_LIMIT]
+            self.rows.append(row)
         if tag == "a" and "next" in data.get("rel", "").lower().split() and data.get("href"):
             self.next_url = html.unescape(data["href"].strip())
 
@@ -178,6 +189,9 @@ def clean_quote(row: dict) -> tuple[dict | None, str]:
     site = (row.get("site") or "").strip()
     sig_raw = "|".join([name, city, district, f"{price:.0f}", as_of, kind])
     signature = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:32]
+    # 原始片段：解析阶段由 PriceHtmlParser 回填；手工构造 row 的调用方没有这段
+    # 也不影响清洗结果，凭证表里该列为空即可（不伪造原文）。
+    raw_snippet = str(row.get("_raw") or "")[:RAW_SNIPPET_LIMIT]
 
     return {
         "name": name,
@@ -194,6 +208,7 @@ def clean_quote(row: dict) -> tuple[dict | None, str]:
         "lng": _as_float(row.get("lng")),
         "lat": _as_float(row.get("lat")),
         "signature": signature,
+        "raw_snippet": raw_snippet,
     }, ""
 
 
@@ -220,23 +235,68 @@ def parse_price_page(html_text: str, base_url: str) -> PricePage:
 
 
 class PriceComplianceGuard(ComplianceGuard):
-    """房价采集的合规上下文：沿用通用护栏，读取 PRICE_CRAWL_* 专属配置。"""
+    """房价采集的合规上下文：沿用通用护栏，读取 PRICE_CRAWL_* 专属配置。
+
+    与 ``ComplianceGuard`` 一样接受**库内热更新覆盖**：每个旋钮都取
+    「单次任务参数 cfg」「部署 settings（PRICE_* 与共用的 WEB_*）」「库内
+    覆盖值」三者中最保守的一个，因此运营页把间隔调慢 / 页数调少会立即生效，
+    而任何试图放宽护栏的写入都被 service 层拒绝、这里再兜一层 max/min。
+    """
 
     def __init__(self, cfg: CrawlConfig):
         super().__init__(cfg)
-        domains = (getattr(settings, "PRICE_CRAWL_ALLOWED_DOMAINS", "")
-                   or settings.WEB_CRAWL_ALLOWED_DOMAINS or "")
-        self.allowed_domains = {d.strip().lower().rstrip(".")
-                                for d in domains.split(",") if d.strip()}
+        # 热更新覆盖：内部不抛异常，失败返回 {}（离线镜像演示照常可跑）
+        try:
+            from app.services.crawl_config_service import effective_guard_overrides
+            ov = effective_guard_overrides() or {}
+        except Exception:  # noqa: BLE001
+            ov = {}
+
+        # --- 域名白名单：价格专属白名单 → 库内价格白名单 → 库内 POI 白名单
+        #     → 部署价格白名单 → 部署 POI 白名单；部署级非空时仍只允许子集 ---
+        deploy_domains = {
+            d.strip().lower().rstrip(".")
+            for d in (getattr(settings, "PRICE_CRAWL_ALLOWED_DOMAINS", "")
+                      or settings.WEB_CRAWL_ALLOWED_DOMAINS or "").split(",") if d.strip()
+        }
+        ov_price = ov.get("price_allowed_domains")
+        ov_web = ov.get("web_allowed_domains")
+        candidate_raw = ""
+        for part in (ov_price, ov_web):
+            if isinstance(part, str) and part.strip():
+                candidate_raw = part
+                break
+        candidate = ({d.strip().lower().rstrip(".")
+                      for d in candidate_raw.split(",") if d.strip()}
+                     if candidate_raw else set(deploy_domains))
+        if deploy_domains:
+            # 部署级白名单非空：只保留部署允许的子集；收窄到空集时回退部署值
+            self.allowed_domains = {
+                d for d in candidate
+                if any(d == item or d.endswith("." + item.lstrip("."))
+                       for item in deploy_domains)
+            } or set(deploy_domains)
+        else:
+            self.allowed_domains = candidate
+
+        # --- 数值护栏：cfg / 部署 / 库内覆盖三者取最保守 + 绝对 clamp ---
+        # 间隔越大越保守；页数越小越保守。max_bytes / timeout / UA / 端口由
+        # 基类按「部署 + 覆盖」算好，价格爬虫与 POI 爬虫共用同一口径。
+        ov_min = ov.get("min_interval_ms")
+        ov_pages = ov.get("max_pages")
         self.min_interval_ms = max(
             int(cfg.interval_ms),
             int(getattr(settings, "PRICE_CRAWL_MIN_INTERVAL_MS", 1000)),
-            int(settings.WEB_CRAWL_MIN_INTERVAL_MS), 500,
+            int(settings.WEB_CRAWL_MIN_INTERVAL_MS),
+            int(ov_min) if isinstance(ov_min, int) and not isinstance(ov_min, bool) else 0,
+            500,
         )
         self.max_pages = max(1, min(
             int(cfg.max_pages),
             int(getattr(settings, "PRICE_CRAWL_MAX_PAGES", 20)),
-            int(settings.WEB_CRAWL_MAX_PAGES), 100,
+            int(settings.WEB_CRAWL_MAX_PAGES),
+            int(ov_pages) if isinstance(ov_pages, int) and not isinstance(ov_pages, bool) else 10_000,
+            100,
         ))
 
 
@@ -288,6 +348,11 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
                         raise ComplianceError(f"robots.txt 禁止抓取该路径（{robots_note}）")
                     effective_interval = max(guard.min_interval_ms, delay_ms)
                     html_text = await guard.fetch(url, client)
+                    # 整页指纹：同一页 HTML 的 SHA256，写进每条凭证的
+                    # page_sha256，配合 raw_snippet 实现「页面原文 → 清洗值」
+                    # 的双重可核对性（复核时抓同一页即可验指纹是否一致）。
+                    page_sha = hashlib.sha256(
+                        html_text.encode("utf-8", errors="replace")).hexdigest()
                     page = parse_price_page(html_text, url)
                     page.page_no = pages
                     meta = {
@@ -297,6 +362,7 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
                         "interval_ms": int(effective_interval),
                         "robots_note": robots_note, "is_demo": is_demo,
                         "user_agent": guard.user_agent, "url": safe,
+                        "page_sha256": page_sha,
                     }
                     new_count, samples = on_page(page, meta)
                     total += len(page.quotes)

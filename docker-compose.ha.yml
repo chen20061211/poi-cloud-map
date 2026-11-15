@@ -43,6 +43,7 @@ x-backend: &backend-common
     WEB_CRAWL_MAX_BYTES: ${WEB_CRAWL_MAX_BYTES:-2000000}
     WEB_CRAWL_TIMEOUT: ${WEB_CRAWL_TIMEOUT:-10.0}
     WEB_CRAWL_ALLOW_LOCAL: ${WEB_CRAWL_ALLOW_LOCAL:-false}
+    WEB_CRAWL_ALLOWED_PORTS: ${WEB_CRAWL_ALLOWED_PORTS:-80,443}
     # 房价合规采集（两个副本共用同一套配置与同一个库；采集为手动触发，
     # 无定时任务，故不存在双副本重复调度问题；signature 唯一索引兜底去重）
     PRICE_CRAWL_ENABLED: ${PRICE_CRAWL_ENABLED:-true}
@@ -55,6 +56,8 @@ x-backend: &backend-common
     ALLOW_ANONYMOUS_ADMIN: ${ALLOW_ANONYMOUS_ADMIN:-false}
     ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    # 边缘 nginx 覆盖 XFF（见 frontend/nginx.conf），按真实客户端 IP 限流
+    TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
     LLM_API_KEY: ${LLM_API_KEY:-}
     LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
     LLM_MODEL: ${LLM_MODEL:-deepseek-flash}

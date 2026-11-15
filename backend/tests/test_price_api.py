@@ -19,7 +19,6 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 import app.api.poi_routes as poi_routes  # noqa: E402
-import app.api.price_routes as price_routes  # noqa: E402
 from app.api.price_routes import router  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, get_db  # noqa: E402

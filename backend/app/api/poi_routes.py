@@ -245,12 +245,18 @@ def list_crawl_sources():
 
 @router.get("/crawl/schedule", summary="查询定时自动抓取开关")
 def get_crawl_schedule():
-    """自动抓取状态：开关落库（system_state），重启不丢失。"""
+    """自动抓取状态：开关与周期均落库（system_state），重启不丢失。
+
+    周期不再写死 6 小时：``GET/PUT /poi/crawl/config`` 的
+    ``schedule_interval_hours`` 改完后，调度循环下一轮按新值判定。
+    """
+    from app.services import crawl_config_service
+
     return {
         "enabled": crawler.get_schedule_enabled(),
-        "interval_hours": 6,
-        "note": "定时调度每 6 小时按数据新鲜度与查询热点选择区县增量重抓；"
-                "开关可在运营页即时切换，60 秒内生效。",
+        "interval_hours": crawl_config_service.get_schedule_interval_hours(),
+        "note": "定时调度按「数据新鲜度 + 查询热点」选区县增量重抓；开关与周期"
+                "都可在运营页即时修改，60 秒内生效，无需重启容器。",
     }
 
 
@@ -263,9 +269,11 @@ class ScheduleIn(BaseModel):
 @router.put("/crawl/schedule", summary="开启或关闭定时自动抓取")
 def update_crawl_schedule(body: ScheduleIn, _: None = Depends(require_admin)):
     """把手动 / 自动两种触发方式都做成界面可控，而不是只写死在 .env。"""
+    from app.services import crawl_config_service
+
     return {
         "enabled": crawler.set_schedule_enabled(body.enabled),
-        "interval_hours": 6,
+        "interval_hours": crawl_config_service.get_schedule_interval_hours(),
     }
 
 
@@ -326,10 +334,17 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
 
     管理端数据（含触发人、失败原因、抓取范围），与审核写接口同一套三态鉴权。
     source 字段区分 amap / web / seed，绝不把离线数据伪装成真实抓取。
+
+    只列 POI 抓取任务：房价采集在 ``GET /prices/tasks`` 与运营页「房价采集
+    控制台」里自成一套。早期这里把 ``category == price`` 的任务一并列出，
+    而 ``GET /crawl/tasks/{id}`` 又按类别拒绝房价任务，结果是列表里点一条
+    房价任务必报 404 —— 列表与详情必须同一口径。
     """
     from app.models.poi import CrawlTask
 
-    tasks = db.query(CrawlTask).order_by(CrawlTask.id.desc()).limit(20).all()
+    tasks = (db.query(CrawlTask)
+             .filter((CrawlTask.category != "price") | (CrawlTask.category.is_(None)))
+             .order_by(CrawlTask.id.desc()).limit(20).all())
     return {"items": [_task_payload(t) for t in tasks]}
 
 
@@ -352,7 +367,7 @@ def get_crawl_task(task_id: int, db: Session = Depends(get_db)):
     if (task.category or "") == "price":
         raise HTTPException(
             status_code=404,
-            detail="该任务属于房价采集，请用 GET /api/prices/tasks/{id} 查询",
+            detail="该任务属于房价采集，请用 GET /api/poi/prices/tasks/{id} 查询",
         )
     payload = _task_payload(task, detail=True)
     # 从 crawl_items 聚合四种动作条数，供界面逐条核对「抓了什么、跳过了什么」
