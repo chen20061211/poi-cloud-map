@@ -93,22 +93,44 @@ const statusOpen = ref(false)
 
 const views = [
   { key: 'map', name: '地图', desc: '地图式查询：标注银行与小区，支持图层切换与关联查询' },
-  { key: 'list', name: '列表', desc: '列表式查询：按区域、类型、价格筛选，支持排序分页' },
-  { key: 'stats', name: '统计', desc: '银行密度、小区价格分布、查询热点等数据洞察' },
-  { key: 'admin', name: '运营', desc: '抓取触发、纠错审核、查询热点驱动的数据更新' },
+  { key: 'list', name: '列表', desc: '列表式查询：筛选排序分页、CSV 导出，每条可直接编辑或提交纠错' },
+  { key: 'stats', name: '统计', desc: '银行密度、小区价格分布与来源构成、查询热点等数据洞察' },
+  { key: 'admin', name: '运营', desc: '多源采集触发、房价采集、纠错审核、人工录入与编辑留痕' },
 ]
 
-// 数据源状态如实标注合规策略：房产字段不爬房产网站，以双期公开月报锚点
-// 校准 2024 公开报道整理的板块相对结构，用户纠错审核通过后替换为真实值
-const dataSources = computed(() => [
-  { key: 'amap', name: '高德官方 API', color: '#2563eb', state: '已接入', tone: 'ok' },
-  { key: 'estate', name: '房产字段', color: '#0d9488', state: '公开锚点校准', tone: 'muted' },
-  { key: 'correction', name: '用户纠错', color: '#16a34a', state: '已接入', tone: 'ok' },
-  {
-    key: 'ai', name: 'AI 审核', color: '#7c3aed',
-    state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
-  },
-])
+// 数据源状态如实反映当前系统四类来源（官方 API / 合规网页爬虫 / 离线种子 /
+// 人工录入与纠错）。状态取自 /api/health 的实时字段，不写死「已接入」，
+// 评委点开状态灯即可核对该能力是否真的上线；房价现价来自合规网页采集，
+// 公开基准只作无真实数据时的兜底预估，不再把整套房产字段说成「锚点校准」。
+const healthInfo = ref(null)
+const dataSources = computed(() => {
+  const crawl = healthInfo.value?.crawl || {}
+  const manual = healthInfo.value?.manual_edit || {}
+  const on = (v) => (v ? 'ok' : 'muted')
+  return [
+    { key: 'amap', name: '高德官方 API', color: '#2563eb', state: '已接入', tone: 'ok' },
+    {
+      key: 'web', name: 'POI 合规网页爬虫', color: '#0d9488',
+      state: crawl.web_crawler_enabled ? '已启用 · robots 合规' : '已关闭',
+      tone: on(crawl.web_crawler_enabled),
+    },
+    {
+      key: 'price', name: '房价合规采集', color: '#d97706',
+      state: crawl.price_crawler_enabled ? '实采价 · 逐条凭证' : '已关闭',
+      tone: on(crawl.price_crawler_enabled),
+    },
+    {
+      key: 'manual', name: '人工录入 / 直接编辑', color: '#16a34a',
+      state: manual.enabled ? '已启用 · 字段级留痕' : '不可用',
+      tone: on(manual.enabled),
+    },
+    { key: 'correction', name: '用户纠错审核', color: '#0891b2', state: '已接入', tone: 'ok' },
+    {
+      key: 'ai', name: 'AI 审核', color: '#7c3aed',
+      state: aiMode.value === 'llm' ? '大模型' : '规则引擎', tone: 'ok',
+    },
+  ]
+})
 
 const current = computed(() => views.find((v) => v.key === active.value))
 
@@ -139,6 +161,7 @@ async function probeHealth() {
     healthy.value = r.status === 'ok'
     version.value = r.version || version.value
     aiMode.value = r.ai || 'rules'
+    healthInfo.value = r
   } catch {
     if (seq !== healthSeq) return
     healthy.value = false
@@ -346,6 +369,9 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-2);
   padding: 14px;
   z-index: 50;
+  /* 六类数据源全部列出后浮层变高，小屏也能完整滚动查看 */
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
 }
 
 .pop-title {

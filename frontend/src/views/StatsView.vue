@@ -211,6 +211,47 @@
         </template>
         <p v-else class="empty">闭环指标暂不可用（需新版后端）</p>
       </div>
+
+      <!-- 房价数据来源构成 + 实采价格趋势：让「房价从哪来」可量化、可复核 -->
+      <div class="stat-card" role="region" aria-label="房价数据来源构成与实采趋势">
+        <h4>房价数据来源构成</h4>
+        <div v-if="priceMetaLoading" class="state-bar" role="status" aria-live="polite">正在读取房价来源统计…</div>
+        <p v-else-if="priceMetaError" class="empty">{{ priceMetaError }}</p>
+        <template v-else-if="priceCoverage">
+          <div class="chart-sum">
+            <span>合计 <b>{{ priceCoverage.total }}</b> 个小区</span>
+            <span class="chip">原始采集凭证 {{ priceCoverage.quotes }} 条</span>
+            <span class="chip">真实价占比 {{ pctRatio(priceCoverage.real_price_ratio) }}</span>
+          </div>
+          <div class="bar-chart" role="list" aria-label="房价来源分布">
+            <div v-for="b in coverageBars" :key="b.key" class="bar-row" role="listitem">
+              <span class="bar-label">{{ b.label }}</span>
+              <div class="bar-track"><div class="bar-fill" :style="{ width: b.pct + '%', background: b.color }"></div></div>
+              <span class="bar-val" :title="`${b.label}：${b.count} 个小区`">{{ b.count }}<em>{{ b.pct }}%</em></span>
+            </div>
+          </div>
+          <div v-if="priceTrendRows.length" class="quality-table-wrap">
+            <table class="quality-table">
+              <thead><tr><th>数据期</th><th>样本数</th><th>均价</th><th>最低</th><th>最高</th><th>环比</th></tr></thead>
+              <tbody>
+                <tr v-for="r in priceTrendRows" :key="r.as_of">
+                  <td class="mono">{{ r.as_of }}</td>
+                  <td class="mono">{{ r.count }}</td>
+                  <td class="mono">{{ (r.avg / 10000).toFixed(2) }} 万</td>
+                  <td class="mono">{{ (r.min / 10000).toFixed(2) }} 万</td>
+                  <td class="mono">{{ (r.max / 10000).toFixed(2) }} 万</td>
+                  <td class="mono">{{ r.mom_pct == null ? '—' : (r.mom_pct > 0 ? '+' : '') + r.mom_pct + '%' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">
+            三层优先级：人工核实 &gt; 合规网页实采 &gt; 公开基准预估。实采价来自公开汇总页并逐条留存来源页与数据期，
+            是参考均价而非成交价；点列表页价格旁的「实采价」徽章可查看原始凭证。
+          </p>
+        </template>
+        <p v-else class="empty">尚无房价来源统计，到「运营」触发一次房价采集即可查看</p>
+      </div>
     </div>
   </div>
 </template>
@@ -219,7 +260,7 @@
 import { computed, ref, onMounted } from 'vue'
 import {
   fetchBankDensity, fetchPriceDistribution, fetchHotRegions,
-  fetchFreshness, fetchClosedLoop,
+  fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend,
 } from '../api/poi.js'
 import {
   pctRatio, fmtTime, freshLabel, topDistricts,
@@ -241,9 +282,53 @@ const loop = ref(null)
 const qualityLoading = ref(false)
 const qualityError = ref('')
 
+// 房价来源构成与实采趋势也是独立请求：旧版后端没有这两个接口时，
+// 上面几张图照常可用，不让整个统计页一起报错。
+const priceCoverage = ref(null)
+const priceTrendRows = ref([])
+const priceMetaLoading = ref(false)
+const priceMetaError = ref('')
+
+const PRICE_COLORS = {
+  user_verified: '#7c5cff', crawled: '#0d9488', estimated: '#e0a33e', none: '#94a3b8',
+}
+const PRICE_LABELS = {
+  user_verified: '人工核实', crawled: '合规实采', estimated: '公开基准预估', none: '尚无均价',
+}
+const coverageBars = computed(() => {
+  const c = priceCoverage.value
+  if (!c) return []
+  return Object.keys(PRICE_LABELS).map((key) => {
+    const count = c.buckets?.[key] || 0
+    return {
+      key, count, label: PRICE_LABELS[key], color: PRICE_COLORS[key],
+      pct: c.total ? Math.round(count / c.total * 100) : 0,
+    }
+  })
+})
+
+async function loadPriceMeta() {
+  priceMetaLoading.value = true
+  priceMetaError.value = ''
+  try {
+    const [coverage, trendData] = await Promise.all([
+      fetchPriceCoverage('深圳'), fetchPriceTrend('深圳'),
+    ])
+    priceCoverage.value = coverage
+    priceTrendRows.value = trendData.items || []
+  } catch (e) {
+    priceMetaError.value = '房价来源统计加载失败：' + describeError(e)
+    priceCoverage.value = null
+    priceTrendRows.value = []
+  } finally {
+    priceMetaLoading.value = false
+  }
+}
+
 onMounted(() => {
   loadAll()
   loadQuality()
+  loadPriceMeta()
 })
 
 async function loadAll() {

@@ -188,6 +188,7 @@
         <p v-if="popup.data.business_hours"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>{{ popup.data.business_hours }}</p>
         <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
         <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
+        <button class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
       </template>
       <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
@@ -200,17 +201,23 @@
           <div class="price-main">
             <span class="price-num mono">{{ (popup.data.avg_price / 10000).toFixed(1) }}</span>
             <span class="price-unit">万/㎡</span>
-            <!-- 价格旁直接署名公开来源；点开可看双期锚点、来源清单与口径边界 -->
+            <!-- 三层来源署名：估算看公开锚点登记，实采 / 人工核实看原始凭证与来源页 -->
             <PriceSourceBadge v-if="popup.data.source === 'estimated'" compact />
+            <PriceOriginBadge v-else-if="popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'"
+                              :community-id="popup.data.id" :origin="popup.data.price_origin"
+                              :as-of="popup.data.price_as_of" compact />
           </div>
           <div v-if="popup.data.price_low && popup.data.price_high" class="price-band" :title="bandTitle">
             <div class="band-track"><div class="band-seg" :style="bandStyle"></div></div>
             <div class="band-label mono">{{ (popup.data.price_low / 10000).toFixed(1) }} ~ {{ (popup.data.price_high / 10000).toFixed(1) }} 万</div>
           </div>
           <div v-if="popup.data.confidence != null" class="conf-row"
-               title="启发式可信度评分，非统计置信度：基于板块基准匹配、配套完整度与真实标注插值">
+               :title="popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'
+                 ? '真实采集 / 人工核实价：非估算模型生成，故不套用启发式可信度评分；来源与凭证见价格旁徽章'
+                 : '启发式可信度评分，非统计置信度：基于板块基准匹配、配套完整度与真实标注插值'">
             <span class="conf-dots" aria-hidden="true"><i v-for="n in 5" :key="n" :class="{ on: n <= confDots }"></i></span>
-            <span class="conf-text">参考可信度 {{ Math.round(popup.data.confidence * 100) }}%</span>
+            <span class="conf-text">{{ popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'
+              ? '真实价 · 来源可查' : '参考可信度 ' + Math.round(popup.data.confidence * 100) + '%' }}</span>
           </div>
         </div>
         <!-- 价格构成：把均价拆成基准带 / 特征加成 / 波动带 / 可信度，点开才请求 -->
@@ -231,6 +238,7 @@
           <p v-if="popup.data.address" class="addr-line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         </div>
         <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
+        <button class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
       </template>
     </div>
 
@@ -335,13 +343,26 @@
       </div>
       <button class="zs-btn" title="缩小" aria-label="缩小" @click="zoomBy(-1)">−</button>
     </div>
+
+    <!-- 地图信息卡也能直接编辑：与列表页共用同一个元数据驱动的编辑抽屉 -->
+    <PoiEditDrawer
+      :open="edit.open"
+      mode="edit"
+      :target-type="edit.targetType"
+      :item="edit.item"
+      @close="edit.open = false"
+      @saved="onMapPoiSaved"
+    />
   </div>
 </template>
 <script setup>
 // 视图只负责「装配」：模板 + 样式 + 把逻辑模块导出的绑定解构出来。
 // 具体实现（地图生命周期 / 图层渲染 / 搜索 / 定位 / 信息卡 / 框选 / 热力图）见 ./map/useMapView.js
+import { ref } from 'vue'
 import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
+import PriceOriginBadge from '../components/PriceOriginBadge.vue'
+import PoiEditDrawer from '../components/PoiEditDrawer.vue'
 import { useMapView } from './map/useMapView.js'
 
 const bag = useMapView()
@@ -480,6 +501,19 @@ const {
   zoomPct,
   zoomToPct,
 } = bag
+
+// 地图信息卡的编辑入口：与列表页共用元数据驱动的抽屉，保存后重拉点位，
+// 让标注、价格、气泡立刻反映新值（后端已失效地图缓存并写了新版本号）。
+const edit = ref({ open: false, targetType: 'bank', item: {} })
+
+function openMapEdit(targetType, item) {
+  edit.value = { open: true, targetType, item }
+}
+
+function onMapPoiSaved() {
+  edit.value.open = false
+  loadPoints()
+}
 
 </script>
 

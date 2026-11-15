@@ -34,6 +34,42 @@ class Settings(BaseSettings):
     # 版本记录里显式标 source=seed，绝不伪装成线上真实抓取。
     SEED_CRAWL_MODE: bool = False
 
+    # ---- 合规网页爬虫（赛题四「爬虫策略」；全部可选，默认走离线演示镜像）----
+    # WEB_CRAWL_TARGETS：分号分隔的公开列表页 URL；留空则使用随仓库分发的
+    #   backend/db/seed/web_pages/ 离线镜像（file://），无外网也能完整演示。
+    # WEB_CRAWL_ALLOWED_DOMAINS：逗号分隔的域名白名单。任何 http(s) 目标都
+    #   必须显式列入，否则抓取前直接拒绝——这是「禁止暴力抓取」的第一道闸。
+    WEB_CRAWL_ENABLED: bool = True
+    WEB_CRAWL_TARGETS: str = ""
+    WEB_CRAWL_ALLOWED_DOMAINS: str = ""
+    WEB_CRAWL_USER_AGENT: str = (
+        "POIYuntuCrawler/1.0 (+educational-project; contact: poi-yuntu@example.com)"
+    )
+    # 合规下限：界面可以调得更慢，但不能低于这个值（毫秒）
+    WEB_CRAWL_MIN_INTERVAL_MS: int = 1000
+    WEB_CRAWL_MAX_PAGES: int = 20
+    WEB_CRAWL_MAX_BYTES: int = 2_000_000
+    WEB_CRAWL_TIMEOUT: float = 10.0
+    # 是否允许 http(s) 目标指向 127.0.0.1 / 内网（SSRF 防护，默认关闭）
+    WEB_CRAWL_ALLOW_LOCAL: bool = False
+
+    # ---- 房价采集（合规网页爬虫，独立于 POI 抓取）----
+    # 房价是高德接口不返回的字段，改由公开汇总页合规采集；未配置目标时使用
+    # db/seed/web_pages/prices/ 离线镜像，无外网也能完整演示。
+    # 白名单留空时沿用 WEB_CRAWL_ALLOWED_DOMAINS；其它护栏（robots / 字节上限 /
+    # 超时 / UA / SSRF）与 POI 爬虫共用，另有价格合理性闸门。
+    PRICE_CRAWL_ENABLED: bool = True
+    PRICE_CRAWL_TARGETS: str = ""
+    PRICE_CRAWL_ALLOWED_DOMAINS: str = ""
+    PRICE_CRAWL_MIN_INTERVAL_MS: int = 1000
+    PRICE_CRAWL_MAX_PAGES: int = 20
+    # 定时自动房价采集：运营页开关落库，本项同时是「首次默认值」与部署级
+    # 硬闸门（HA 备副本必须设 false，否则两个副本会同时跑定时采集）。
+    # 默认 false：避免未预期的周期性外部请求；评审现场在运营页一键开启即可
+    # 演示「手动 / 自动两种触发方式都有界面」。
+    PRICE_SCHEDULE_ENABLED: bool = False
+    PRICE_SCHEDULE_INTERVAL_HOURS: int = 24
+
     # ---- 安全配置 ----
     # 当前系统不使用 JWT / 签名会话，该值不参与任何加解密，仅为兼容保留；
     # 部署时由 deploy.sh 生成随机值写入 .env，避免弱默认密钥出现在生产配置里。

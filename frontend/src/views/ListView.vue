@@ -33,7 +33,20 @@
           {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
         </button>
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
+        <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV`">导出 CSV</a>
+        <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
       </div>
+    </div>
+
+    <!-- 列表式查询入口说明：老师追问「编辑入口在哪里、列表式查询入口在哪里」，
+         把两条路径直接写在列表上方，评委不用猜。管理端可直接编辑，用户侧走纠错审核。 -->
+    <div class="list-guide" role="note">
+      <span class="guide-tag">列表式查询</span>
+      <span>按上方条件筛选 / 排序 / 分页查看，或导出 CSV；每条记录均可</span>
+      <strong>直接编辑</strong>
+      <span>（管理端，逐字段留痕）或</span>
+      <strong>提交纠错</strong>
+      <span>（用户侧，进入审核队列）。数据来源在编辑抽屉中可查。</span>
     </div>
 
     <!-- 列表 -->
@@ -66,8 +79,11 @@
               {{ (item.avg_price / 10000).toFixed(1) }}<em>万/㎡</em>
               <!-- 经验波动带：来自板块级公开统计基准，非统计置信区间 -->
               <span v-if="item.price_low && item.price_high" class="c-band mono">{{ (item.price_low / 10000).toFixed(1) }}~{{ (item.price_high / 10000).toFixed(1) }}万</span>
-              <!-- 价格来源可追溯：点击展开双期公开锚点、8 条来源清单与口径边界 -->
+              <!-- 三层来源徽章：估算看公开锚点登记；实采 / 人工核实看原始凭证与来源页 -->
               <PriceSourceBadge v-if="item.source === 'estimated'" compact />
+              <PriceOriginBadge v-else-if="item.price_origin === 'crawled' || item.price_origin === 'user_verified'"
+                                :community-id="item.id" :origin="item.price_origin"
+                                :as-of="item.price_as_of" compact />
             </span>
           </div>
           <p class="c-addr" v-if="item.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ item.address }}</p>
@@ -80,6 +96,7 @@
           <div class="c-meta">
             <span v-if="type === 'bank' && item.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ item.phone }}</span>
             <span v-else-if="type === 'community' && item.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ item.built_year }}年</span>
+            <button class="link-btn" :title="`直接编辑「${item.name}」的字段（管理端，逐字段留痕）`" @click="openEdit(item)">编辑</button>
             <button class="link-btn" :title="`对「${item.name}」提交纠错或补充`" @click="openFeedback(item)">纠错 / 补充</button>
           </div>
           <!-- 价格构成：列表里也能就地拆开看（基准 / 特征 / 区间 / 可信度），
@@ -95,6 +112,16 @@
       <span class="page-info">{{ page }} / {{ Math.ceil(total / pageSize) }}（共 {{ total }} 条）</span>
       <button class="btn btn-ghost" :disabled="page >= Math.ceil(total / pageSize) || loading" title="下一页" @click="page++; load()">下一页</button>
     </div>
+
+    <!-- 人工录入 / 直接编辑抽屉：字段由后端 /poi/edit-fields 元数据驱动 -->
+    <PoiEditDrawer
+      :open="edit.open"
+      :mode="edit.mode"
+      :target-type="edit.targetType"
+      :item="edit.item"
+      @close="edit.open = false"
+      @saved="onPoiSaved"
+    />
 
     <!-- 反馈弹窗 -->
     <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
@@ -126,12 +153,14 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { fetchBanks, fetchCommunities, submitCorrection } from '../api/poi.js'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { fetchBanks, fetchCommunities, submitCorrection, exportUrl } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
+import PriceOriginBadge from '../components/PriceOriginBadge.vue'
+import PoiEditDrawer from '../components/PoiEditDrawer.vue'
 
 // load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
 const listGate = createRequestGate()
@@ -150,6 +179,12 @@ const yearMin = ref('')
 const yearMax = ref('')
 const sortBy = ref('')
 const order = ref('asc')
+
+// 导出与当前区县筛选保持一致；CSV 内含房价来源字段，便于线下核对
+const exportHref = computed(() => exportUrl(
+  type.value === 'bank' ? 'banks' : 'communities',
+  { district: district.value || undefined },
+))
 
 // 深圳市行政区划，与后端 district 字段取值保持一致
 const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区']
@@ -178,6 +213,33 @@ const toast = ref(null) // 页面内操作反馈：{ type: success/error, text }
 let toastTimer = null
 
 const feedback = ref({ visible: false, item: {}, targetType: '', field: 'name', newValue: '', note: '' })
+
+// 人工录入 / 直接编辑抽屉。targetType 在打开时快照，抽屉开着时切换列表
+// 的「银行 / 小区」标签也不会把一次编辑写到另一张表。
+const edit = ref({ open: false, mode: 'edit', targetType: 'bank', item: {} })
+
+function openEdit(item) {
+  edit.value = { open: true, mode: 'edit', targetType: type.value, item }
+}
+
+function openCreate() {
+  edit.value = { open: true, mode: 'create', targetType: type.value, item: {} }
+}
+
+function onPoiSaved({ mode, result }) {
+  edit.value.open = false
+  const changed = (result && result.changed) || []
+  if (mode === 'create') {
+    // 新建记录会被当前筛选条件挡住时，回到第 1 页最容易被看到
+    page.value = 1
+    showToast('success', `人工录入成功，已写入 ${changed.length} 个字段并留痕`)
+  } else if (!changed.length) {
+    showToast('success', '没有字段发生变化，未产生编辑留痕')
+  } else {
+    showToast('success', `已保存 ${changed.length} 个字段：${changed.join('、')}`)
+  }
+  load()
+}
 
 // 切回页面时重新拉一次列表：管理端审核通过的纠错直接改主表，
 // 不刷新的话用户回来看到的还是旧数据（业务闭环的最后一段）
@@ -337,6 +399,20 @@ async function submitFeedback() {
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.35);
 }
 .filters { display: flex; gap: 10px; flex-wrap: wrap; }
+/* 列表式查询 / 编辑入口说明：直接回应「编辑入口在哪里」的追问 */
+.list-guide {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+  margin: -6px 0 14px; padding: 8px 12px;
+  font-size: 11px; line-height: 1.6; color: var(--t2);
+  background: var(--surface-muted); border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.list-guide strong { color: var(--brand); font-weight: 600; }
+.guide-tag {
+  padding: 1px 8px; margin-right: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--brand-50); color: var(--brand); font-size: 10px;
+}
 .inp {
   padding: 8px 12px;
   border: 1px solid var(--border);

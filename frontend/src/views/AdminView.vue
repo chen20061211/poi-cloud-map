@@ -25,51 +25,117 @@
       <p v-if="tokenSaved" class="hint ok">已保存，当前会话生效。</p>
     </div>
 
-    <!-- 抓取控制 -->
+    <!-- 数据采集控制台：来源可配置 / 手动与自动触发 / 过程与内容可见 -->
     <div class="panel">
-      <h4>数据抓取</h4>
+      <h4>数据采集控制台</h4>
       <div class="crawl-controls">
-        <select v-model="crawlCategory" class="inp" aria-label="抓取类别">
+        <select v-model="selectedSource" class="inp sel" aria-label="数据源" @change="onSourceChange">
+          <option v-for="s in sources" :key="s.key" :value="s.key" :disabled="!s.available">
+            {{ s.label }}{{ s.available ? '' : '（不可用）' }}{{ s.default ? ' · 默认' : '' }}
+          </option>
+        </select>
+        <select v-model="crawlCategory" class="inp sel" aria-label="抓取类别">
           <option value="bank">银行网点</option>
-          <option value="community">小区</option>
+          <option value="community">住宅小区</option>
         </select>
         <button
           class="btn btn-primary"
-          :disabled="crawling || polling"
-          :title="crawling || polling ? '任务进行中，请稍候' : '手动触发抓取'"
+          :disabled="crawling || polling || !activeSource || !activeSource.available"
+          :title="crawling || polling ? '任务进行中，请稍候' : '按下方配置手动触发一次抓取'"
           @click="doCrawl"
         >
           {{ crawling ? '启动中…' : polling ? '抓取中…' : '手动触发抓取' }}
         </button>
+        <button class="btn btn-ghost" :disabled="scheduleLoading" title="切换定时自动抓取（60 秒内生效，重启不丢失）" @click="toggleSchedule">
+          {{ scheduleLoading ? '切换中…' : scheduleEnabled ? '关闭自动抓取' : '开启自动抓取' }}
+        </button>
       </div>
-      <p class="hint">定时自动抓取由后端调度器驱动，也支持此处手动触发。</p>
+      <p class="hint">
+        触发方式：<strong>{{ scheduleEnabled ? '自动抓取已开启' : '自动抓取已关闭' }}</strong>
+        · 每 6 小时按数据新鲜度与查询热点定向增量重抓；也可随时手动触发。{{ scheduleNote }}
+      </p>
 
-      <!-- 抓取任务进度（轻量轮询期间显示） -->
-      <div v-if="crawlProgress" class="progress-bar" role="status" aria-live="polite">
+      <!-- 当前数据源说明 + 逐条合规护栏，直接回应「数据从哪来、抓取是否合规」 -->
+      <div v-if="activeSource" class="source-card">
+        <div class="source-head">
+          <span class="source-kind">{{ kindText(activeSource.kind) }}</span>
+          <span class="source-name">{{ activeSource.label }}</span>
+          <span v-if="activeSource.requires_key" class="source-tag">需配置 Key</span>
+          <span v-if="!activeSource.available" class="source-tag warn">当前不可用</span>
+        </div>
+        <p class="source-desc">{{ activeSource.description }}</p>
+        <details class="source-compliance">
+          <summary>合规护栏（{{ activeSource.compliance.length }} 条，点击展开）</summary>
+          <ul><li v-for="(c, i) in activeSource.compliance" :key="i">{{ c }}</li></ul>
+        </details>
+      </div>
+
+      <!-- 抓取内容配置：逐项可改，全部写入任务 config_json 供核对 -->
+      <div class="crawl-config">
+        <label class="cfg-item"><span>城市</span><input v-model="crawlCity" class="inp" placeholder="默认 深圳" aria-label="城市" /></label>
+        <label class="cfg-item"><span>区县</span><input v-model="crawlDistrict" class="inp" placeholder="留空 = 全市" aria-label="区县" /></label>
+        <label class="cfg-item"><span>关键词</span><input v-model="crawlKeyword" class="inp" placeholder="留空 = 按类别全量" aria-label="关键词" /></label>
+        <label class="cfg-item"><span>最大页数</span><input v-model.number="maxPages" type="number" min="1" max="100" class="inp" aria-label="最大页数" /></label>
+        <label class="cfg-item"><span>页间间隔 (ms)</span><input v-model.number="intervalMs" type="number" min="500" max="60000" step="500" class="inp" aria-label="页间间隔" /></label>
+        <label class="cfg-item cfg-wide"><span>目标页面 URL（分号分隔；留空使用内置离线演示镜像）</span><input v-model="crawlTargets" class="inp" placeholder="留空 = 随仓库分发的离线镜像，无需外网" aria-label="目标页面" /></label>
+      </div>
+      <p class="hint">合规旋钮只能调得更保守：实际间隔取 robots.txt 的 Crawl-delay 与服务端下限的较大者，页数与体积均有上限，禁止暴力抓取。</p>
+
+      <!-- 实时进度 + 抓取内容 + 逐页日志 -->
+      <div v-if="activeTask" class="crawl-live">
+        <div class="live-head">
+          <span class="live-title">任务 #{{ activeTask.id }} · {{ activeTask.source_label || activeTask.source }}</span>
+          <span class="live-step">{{ activeTask.current_step || '准备中' }}</span>
+          <span class="live-count">新增 {{ activeTask.new_count }} / 共 {{ activeTask.total_count }}</span>
+          <strong class="live-pct">{{ activeTask.progress || 0 }}%</strong>
+        </div>
+        <div class="track" role="progressbar" :aria-valuenow="activeTask.progress || 0" aria-valuemin="0" aria-valuemax="100">
+          <div class="track-fill" :class="{ done: activeTask.status === 'done', failed: activeTask.status === 'failed' }" :style="{ width: (activeTask.progress || 0) + '%' }"></div>
+        </div>
+        <div class="live-grid">
+          <div class="live-col">
+            <h5>本次抓取内容（{{ taskItems.length }} 条）</h5>
+            <div class="item-chips"><span v-for="(n, i) in taskItems.slice(-12)" :key="i" class="item-chip">{{ n }}</span></div>
+            <p v-if="!taskItems.length" class="state-line empty">等待抓取到第一条数据…</p>
+          </div>
+          <div class="live-col">
+            <h5>逐页日志 / 合规检查</h5>
+            <div class="log-box"><div v-for="(l, i) in taskLogs" :key="i" class="log-line">{{ l }}</div></div>
+            <p v-if="!taskLogs.length" class="state-line empty">等待任务启动…</p>
+          </div>
+        </div>
+        <details v-if="taskConfig" class="cfg-echo">
+          <summary>本次任务配置（核对「爬了什么、怎么爬的」）</summary>
+          <pre>{{ JSON.stringify(taskConfig, null, 2) }}</pre>
+        </details>
+      </div>
+      <div v-else-if="crawlProgress" class="progress-bar" role="status" aria-live="polite">
         <span class="spinner"></span> {{ crawlProgress }}
       </div>
 
-      <!-- 抓取任务历史 -->
+      <!-- 抓取任务历史：来源徽章 + 运行中迷你进度，点击可查看过程 -->
       <div class="task-list" v-if="tasks.length" role="list" aria-label="抓取任务历史">
-        <div v-for="t in tasks" :key="t.id" class="task-row" role="listitem">
+        <div v-for="t in tasks" :key="t.id" class="task-row clickable" role="listitem"
+             title="点击查看该任务的进度、抓取内容与合规日志" @click="openTask(t.id)">
           <span class="t-cat">{{ t.category === 'bank' ? '银行' : '小区' }}</span>
           <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
-          <!-- seed 徽章：离线种子抓取（fixture）显式标注，不伪装成真实高德抓取 -->
-          <span v-if="t.source === 'seed'" class="t-seed" title="离线种子抓取（演示数据 fixture，非高德真实返回）">seed</span>
+          <span class="t-source" :class="t.source">{{ t.source_label || t.source }}</span>
+          <span v-if="t.status === 'running'" class="t-mini-track"><i :style="{ width: (t.progress || 0) + '%' }"></i></span>
           <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
           <span class="t-time">{{ fmtTime(t.created_at) }}</span>
-          <!-- 失败原因可观测：小字展示，完整内容放 title -->
           <span v-if="t.status === 'failed' && t.error" class="t-error" :title="t.error">{{ t.error }}</span>
         </div>
       </div>
-      <!-- 任务列表：加载 / 错误 / 空 -->
       <p v-if="tasksLoading" class="state-line" role="status">正在加载任务记录…</p>
       <div v-else-if="tasksError" class="state-line err" role="alert">
         <span>{{ tasksError }}</span>
         <button class="btn btn-ghost" title="重新加载任务列表" @click="loadTasks">重试</button>
       </div>
-      <p v-else-if="!tasks.length" class="state-line empty">还没有抓取记录，点击上方按钮触发一次吧</p>
+      <p v-else-if="!tasks.length" class="state-line empty">还没有抓取记录，配置好上方参数后点「手动触发抓取」</p>
     </div>
+
+    <!-- 房价采集：独立链路（公开汇总页合规爬虫 + 原始凭证 + 三层优先级） -->
+    <PriceCrawlPanel />
 
     <!-- 新增 POI：用户发现系统里没有的银行/小区，提交后进审核队列；
          审核通过会自动按该名称重新抓取，把真实坐标与字段补进来 -->
@@ -104,7 +170,7 @@
         placeholder="补充说明（可选）：地址、所属区县等，便于审核判断"
         aria-label="补充说明"
       />
-      <p class="hint">提交后进入审核队列；审核通过会按该名称自动重新抓取，不会被手工录入的脏数据污染主表。</p>
+      <p class="hint">提交后进入审核队列，审核通过会按该名称自动重新抓取，用合规采集补全真实坐标与字段。若已掌握完整信息，也可到「列表查询」页用「＋ 人工录入」直接建档，两种方式都会逐字段留痕、标注数据来源。</p>
     </div>
 
     <!-- 审核队列 -->
@@ -173,15 +239,72 @@
       </div>
       <p v-else-if="!versions.length" class="state-line empty">暂无版本记录</p>
     </div>
+
+    <!-- 人工录入 / 直接编辑的字段级变更审计：回答「谁在什么时候把哪个字段从什么改成什么」 -->
+    <div class="panel">
+      <div class="panel-title-row">
+        <h4>人工录入 / 直接编辑记录</h4>
+        <button class="btn btn-ghost" :disabled="editLoading" title="重新加载变更记录" @click="loadEdits">刷新</button>
+      </div>
+      <p class="hint">「列表查询」页的每条记录都可人工录入或直接编辑。这里按时间倒序列出逐字段改动（改前 → 改后）、操作者与说明；合规采集的原始价格凭证另见「房价采集」控制台。</p>
+      <div class="edit-log" v-if="editLogs.length" role="list" aria-label="人工录入与编辑记录">
+        <div v-for="e in editLogs" :key="e.id" class="edit-row" role="listitem">
+          <div class="edit-row-head">
+            <span class="e-action" :class="e.action">{{ e.action === 'create' ? '人工录入' : '直接编辑' }}</span>
+            <span class="e-type">{{ e.target_type === 'bank' ? '银行网点' : '小区' }}</span>
+            <span class="e-name">{{ e.poi_name }}</span>
+            <span class="e-actor">{{ e.actor || 'admin' }}</span>
+            <span class="v-time">{{ fmtTime(e.created_at) }}</span>
+          </div>
+          <div class="e-changes">
+            <span v-for="(c, i) in e.changes" :key="i" class="e-change">
+              {{ c.label }}：<em>{{ c.old == null || c.old === '' ? '空' : c.old }}</em> → <b>{{ c.new == null || c.new === '' ? '空' : c.new }}</b>
+            </span>
+          </div>
+          <p v-if="e.reason" class="e-reason">说明：{{ e.reason }}</p>
+        </div>
+      </div>
+      <p v-if="editLoading" class="state-line" role="status">正在加载变更记录…</p>
+      <div v-else-if="editError" class="state-line err" role="alert">
+        <span>{{ editError }}</span>
+        <button class="btn btn-ghost" title="重新加载变更记录" @click="loadEdits">重试</button>
+      </div>
+      <p v-else-if="!editLogs.length" class="state-line empty">暂无人工录入 / 编辑记录，可到「列表查询」页试一次</p>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { describeError } from '../utils/apiError.js'
-import { triggerCrawl, listCrawlTasks, fetchCorrections, reviewCorrection, submitCorrection, fetchDataVersions, setAdminToken, getAdminToken } from '../api/poi.js'
+import PriceCrawlPanel from './PriceCrawlPanel.vue'
+import {
+  triggerCrawl, listCrawlTasks, listCrawlSources, getCrawlTask,
+  getCrawlSchedule, setCrawlSchedule,
+  fetchCorrections, reviewCorrection, submitCorrection,
+  fetchDataVersions, setAdminToken, getAdminToken, fetchEdits,
+} from '../api/poi.js'
 
 const crawlCategory = ref('bank')
+// 采集配置：数据源、范围、页数、间隔、目标页面，全部随任务写入 config_json
+const sources = ref([])
+const selectedSource = ref('web')
+const crawlCity = ref('')
+const crawlDistrict = ref('')
+const crawlKeyword = ref('')
+const maxPages = ref(20)
+const intervalMs = ref(1000)
+const crawlTargets = ref('')
+const scheduleEnabled = ref(false)
+const scheduleLoading = ref(false)
+const scheduleNote = ref('')
+const activeSource = computed(() => sources.value.find((s) => s.key === selectedSource.value) || null)
+// 当前任务的实时详情：进度、当前步骤、抓到的 POI 名称、逐页合规日志、配置
+const activeTask = ref(null)
+const taskItems = ref([])
+const taskLogs = ref([])
+const taskConfig = ref(null)
+
 const crawling = ref(false)
 const polling = ref(false)
 const crawlProgress = ref('')
@@ -206,12 +329,17 @@ const versions = ref([])
 const verLoading = ref(false)
 const verError = ref('')
 
+// 人工录入 / 直接编辑的字段级变更审计
+const editLogs = ref([])
+const editLoading = ref(false)
+const editError = ref('')
+
 // 管理令牌（仅本次会话）：sessionStorage，不写入 localStorage 的新键
 const adminTokenInput = ref(getAdminToken() || '')
 const tokenSaved = ref(!!getAdminToken())
 
-const POLL_INTERVAL = 3000 // 轮询间隔 3s
-const POLL_MAX = 8 // 最多轮询 8 次
+const POLL_INTERVAL = 2000 // 轮询间隔 2s：网页爬虫逐页可见，官方 API 源也要跟得住
+const POLL_MAX = 40 // 最多轮询 40 次（约 80s），覆盖多关键词 / 多区县抓取
 let pollTimer = null
 let pollCount = 0
 let pollGeneration = 0 // 每轮轮询的自增代号，卸载 / 重启时让旧回调失效
@@ -219,9 +347,12 @@ let destroyed = false // 组件是否已卸载
 let toastTimer = null
 
 onMounted(() => {
+  loadSources()
+  loadSchedule()
   loadTasks()
   loadCorrections()
   loadVersions()
+  loadEdits()
 })
 
 onBeforeUnmount(() => {
@@ -246,6 +377,73 @@ function adminErrText(e, prefix) {
   if (st === 401) return `${prefix}：管理令牌无效，请在下方「管理令牌」输入正确的值`
   if (st === 503) return `${prefix}：服务端未配置审核令牌（ADMIN_TOKEN），管理接口已按 fail-closed 禁用`
   return `${prefix}：${describeError(e)}`
+}
+
+// ============ 采集控制台：数据源 / 自动开关 / 任务详情 ============
+async function loadSources() {
+  try {
+    const res = await listCrawlSources()
+    sources.value = res.items || []
+    if (res.default) selectedSource.value = res.default
+  } catch (e) {
+    showToast('error', '数据源清单加载失败：' + describeError(e))
+  }
+}
+
+async function loadSchedule() {
+  try {
+    const res = await getCrawlSchedule()
+    scheduleEnabled.value = !!res.enabled
+    scheduleNote.value = res.note ? String(res.note) : ''
+  } catch {
+    // 开关读取失败不影响其它面板，保留默认「关闭」显示即可
+    scheduleNote.value = ''
+  }
+}
+
+async function toggleSchedule() {
+  if (scheduleLoading.value) return
+  scheduleLoading.value = true
+  try {
+    const res = await setCrawlSchedule(!scheduleEnabled.value)
+    scheduleEnabled.value = !!res.enabled
+    showToast('success', scheduleEnabled.value ? '定时自动抓取已开启' : '定时自动抓取已关闭')
+  } catch (e) {
+    showToast('error', adminErrText(e, '自动抓取开关设置失败'))
+  } finally {
+    scheduleLoading.value = false
+  }
+}
+
+function onSourceChange() {
+  if (selectedSource.value !== 'web' && crawlTargets.value.trim()) {
+    showToast('info', '目标页面 URL 仅对网页爬虫源生效，已保留但不会下发')
+  }
+}
+
+function applyTaskDetail(d) {
+  activeTask.value = d
+  taskItems.value = d.items || []
+  taskLogs.value = d.logs || []
+  taskConfig.value = d.config || null
+}
+
+// 点击历史任务：回看该次抓取的进度、抓到了什么、合规检查做了什么
+async function openTask(id) {
+  try {
+    const detail = await getCrawlTask(id)
+    activeTaskId.value = id
+    applyTaskDetail(detail)
+  } catch (e) {
+    showToast('error', adminErrText(e, '任务详情加载失败'))
+  }
+}
+
+function kindText(k) {
+  return {
+    official_api: '官方 API', web_crawler: '网页爬虫',
+    fixture: '离线 Fixture', manual: '人工录入',
+  }[k] || k
 }
 
 async function loadTasks() {
@@ -279,21 +477,36 @@ async function doCrawl() {
   if (crawling.value || polling.value) return
   crawling.value = true
   crawlProgress.value = ''
+  activeTask.value = null
+  taskItems.value = []
+  taskLogs.value = []
+  taskConfig.value = null
+  const params = {
+    category: crawlCategory.value,
+    source: selectedSource.value,
+    city: crawlCity.value.trim() || undefined,
+    district: crawlDistrict.value.trim() || undefined,
+    keyword: crawlKeyword.value.trim() || undefined,
+    max_pages: Number(maxPages.value) || 20,
+    interval_ms: Number(intervalMs.value) || 1000,
+    // targets 只对网页爬虫源有意义，其他源不下发，避免后端 400
+    targets: selectedSource.value === 'web' ? (crawlTargets.value.trim() || undefined) : undefined,
+  }
   try {
-    const res = await triggerCrawl({ category: crawlCategory.value })
+    const res = await triggerCrawl(params)
     // 后端返回 { task_id, status }：记住本次任务，轮询按 id 精确查找，不取列表第一项
     activeTaskId.value = res?.task_id ?? res?.id ?? null
-    showToast('success', '抓取任务已启动，正在跟踪进度')
+    showToast('success', '抓取任务已启动，正在跟踪进度与抓取内容')
     await loadTasks() // 立即拉一次，拿到最新任务
     startPolling() // 启动轻量轮询跟踪进度
   } catch (e) {
-    showToast('error', '抓取启动失败：' + describeError(e, '请稍后重试'))
+    showToast('error', adminErrText(e, '抓取启动失败，请检查配置或管理令牌'))
   } finally {
     crawling.value = false
   }
 }
 
-// 启动轮询：每 3s 拉一次任务列表，最多 8 次或本次任务不再 running
+// 启动轮询：每 2s 拉一次「任务详情 + 历史列表」，最多 40 次或任务结束
 function startPolling() {
   stopPolling()
   pollGeneration++ // 新的一轮：让上一轮在途回调立即失效
@@ -319,18 +532,23 @@ async function pollOnce() {
   const gen = pollGeneration
   if (pollStale(gen)) return // await 前校验
   try {
-    const res = await listCrawlTasks()
+    const id = activeTaskId.value
+    // 详情给出真实进度 / 当前步骤 / 抓到的内容 / 合规日志；列表用于刷新历史
+    const [detail, list] = await Promise.all([
+      id ? getCrawlTask(id) : Promise.resolve(null),
+      listCrawlTasks(),
+    ])
     if (pollStale(gen)) return // await 后校验
-    tasks.value = res.items || []
+    tasks.value = list.items || []
+    if (detail) applyTaskDetail(detail)
     // 按本次触发的任务 id 精确查找，不取列表第一项（列表里还有历史任务）
-    const active = tasks.value.find((t) => t.id === activeTaskId.value)
-    const status = active?.status
+    const status = detail?.status
     if (status && status !== 'running' && status !== 'pending') {
       finishPolling(status)
       return
     }
     pollCount += 1
-    crawlProgress.value = `抓取进行中…（已同步 ${pollCount}/${POLL_MAX} 次）`
+    crawlProgress.value = `抓取进行中… ${detail?.current_step || ''}（${detail?.progress || 0}%，已同步 ${pollCount}/${POLL_MAX} 次）`
     if (pollCount >= POLL_MAX) {
       finishPolling('running', true)
       return
@@ -365,6 +583,22 @@ async function loadVersions() {
     versions.value = []
   } finally {
     verLoading.value = false
+  }
+}
+
+// 字段级变更审计：与「数据版本记录」互补——那条只给影响条数，
+// 这条给出具体字段的改前 / 改后，是「每条信息可编辑」的可见证据。
+async function loadEdits() {
+  editLoading.value = true
+  editError.value = ''
+  try {
+    const res = await fetchEdits({ limit: 20 })
+    editLogs.value = res.items || []
+  } catch (e) {
+    editError.value = adminErrText(e, '变更记录加载失败')
+    editLogs.value = []
+  } finally {
+    editLoading.value = false
   }
 }
 
@@ -495,6 +729,60 @@ function fmtTime(iso) {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
 }
 .crawl-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* 采集控制台：数据源卡片与合规护栏 */
+.source-card {
+  margin-top: 12px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.source-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.source-kind { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: var(--brand-50); color: var(--brand); }
+.source-name { font-weight: 600; font-size: 13px; }
+.source-tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--surface-2); color: var(--t3); }
+.source-tag.warn { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
+.source-desc { margin: 8px 0 0; font-size: 12px; color: var(--t2); line-height: 1.65; }
+.source-compliance { margin-top: 8px; font-size: 12px; color: var(--t2); }
+.source-compliance summary { cursor: pointer; color: var(--brand); }
+.source-compliance ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.7; }
+
+/* 抓取内容配置 */
+.crawl-config { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+.cfg-item { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--t3); min-width: 0; }
+.cfg-item .inp { width: 100%; box-sizing: border-box; }
+.cfg-wide { grid-column: 1 / -1; }
+
+/* 实时进度 / 抓取内容 / 合规日志 */
+.crawl-live { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.live-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+.live-title { font-weight: 600; }
+.live-step { color: var(--brand); min-width: 0; word-break: break-word; }
+.live-count { color: var(--t2); font-family: var(--mono); }
+.live-pct { margin-left: auto; color: var(--brand); font-variant-numeric: tabular-nums; }
+.track { height: 8px; margin-top: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.track-fill { height: 100%; border-radius: 999px; background: var(--brand); transition: width 0.3s ease; }
+.track-fill.done { background: var(--success); }
+.track-fill.failed { background: var(--danger); }
+.live-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.live-col { min-width: 0; }
+.live-col h5 { font-size: 12px; margin: 0 0 8px; color: var(--t2); font-weight: 600; }
+.item-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.item-chip { padding: 3px 8px; font-size: 11.5px; border-radius: 999px; background: var(--brand-50); color: var(--brand); border: 1px solid var(--brand-100); }
+.log-box { max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--surface-2); }
+.log-line { font-size: 11.5px; line-height: 1.7; color: var(--t2); font-family: var(--mono); word-break: break-word; }
+.cfg-echo { margin-top: 12px; font-size: 12px; }
+.cfg-echo summary { cursor: pointer; color: var(--brand); }
+.cfg-echo pre { max-height: 180px; overflow: auto; padding: 10px; background: var(--surface-2); border-radius: var(--radius-sm); font-size: 11.5px; color: var(--t2); }
+
+/* 任务历史：数据来源徽章 + 运行中迷你进度 */
+.t-source { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: var(--brand-50); color: var(--brand); }
+.t-source.web { background: rgba(13, 148, 136, 0.12); color: #0d9488; }
+.t-source.seed { background: rgba(124, 58, 237, 0.12); color: #7c3aed; }
+.t-source.manual { background: var(--accent-50); color: var(--warning); }
+.task-row.clickable { cursor: pointer; }
+.t-mini-track { width: 60px; height: 5px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.t-mini-track i { display: block; height: 100%; background: var(--brand); }
+
 .new-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-controls .inp { flex: 1; min-width: 220px; }
 .token-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -585,6 +873,34 @@ function fmtTime(iso) {
 .v-count { color: var(--t2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .v-time { margin-left: auto; color: var(--t3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
+/* 人工录入 / 直接编辑的字段级变更审计 */
+.panel-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel-title-row h4 { margin-bottom: 0; }
+.edit-log { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.edit-row {
+  padding: 10px 12px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); font-size: 12px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.edit-row:hover { border-color: var(--border-strong); box-shadow: var(--shadow-1); }
+.edit-row-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.e-action {
+  padding: 2px 8px; border-radius: var(--radius-pill); font-size: 11px;
+  background: var(--brand-50); color: var(--brand);
+}
+.e-action.update { background: var(--accent-50); color: var(--accent); }
+.e-type { color: var(--t3); }
+.e-name { font-weight: 600; color: var(--t1); }
+.e-actor { color: var(--t2); }
+.e-changes { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+.e-change {
+  padding: 3px 8px; border-radius: var(--radius-xs);
+  background: var(--surface-muted); color: var(--t2); font-size: 11px;
+}
+.e-change em { font-style: normal; color: var(--t3); text-decoration: line-through; }
+.e-change b { font-weight: 600; color: var(--brand); }
+.e-reason { margin: 8px 0 0; font-size: 11px; color: var(--t3); }
+
 /* 加载 / 错误 / 空状态 */
 .state-line { margin-top: 12px; font-size: 12.5px; color: var(--t3); word-break: break-word; }
 .state-line.err { color: var(--danger); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -664,5 +980,6 @@ function fmtTime(iso) {
   .panel { padding: 14px; }
   .t-time { margin-left: 0; }
   .toast { max-width: calc(100vw - 32px); }
+  .live-grid { grid-template-columns: 1fr; }
 }
 </style>

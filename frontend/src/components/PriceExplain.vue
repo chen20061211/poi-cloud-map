@@ -4,7 +4,7 @@
       type="button"
       class="px-toggle"
       :aria-expanded="open"
-      :title="open ? '收起价格构成' : '把均价拆成基准、特征、区间与可信度，逐项可核对'"
+      :title="open ? '收起价格构成' : '查看该均价的来历：实采来源与凭证，或估算的基准与构成'"
       @click.stop="toggle"
     >
       <svg class="px-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -26,6 +26,46 @@
         {{ error }}
         <button type="button" class="link-btn" @click.stop="load(true)">重试</button>
       </p>
+      <!-- 真实采集 / 人工核实价：不是模型算出来的，只讲来源与凭证，
+           绝不套用「公开基准 + 特征加成」编造一个不存在的来历 -->
+      <template v-else-if="info && info.mode === 'observed'">
+        <p class="px-sum">
+          该均价为 <b>{{ info.origin_label }}</b>，非模型估算；
+          数据期 <b class="mono">{{ info.price_as_of || '未登记' }}</b>
+          <span class="px-sum-2">（样本 {{ info.price_sample_count || '—' }} 套）</span>
+        </p>
+        <!-- 合规实采价：区间与来源页都来自公开汇总页 -->
+        <div class="px-row" v-if="info.price_origin === 'crawled'">
+          <div class="px-row-head">
+            <span>页面给出的价格区间</span>
+            <span class="mono" v-if="info.price_low && info.price_high">
+              {{ wan(info.price_low) }}–{{ wan(info.price_high) }} 万/㎡
+            </span>
+            <span class="mono" v-else>页面未给出区间</span>
+          </div>
+          <p class="px-note">入库点估计 {{ wan(info.avg_price) }} 万/㎡；区间取自公开汇总页，不是估算模型的经验波动带。</p>
+        </div>
+        <!-- 人工核实 / 人工录入价：没有网页区间，改讲核实与留痕，不能套用页面的说法 -->
+        <div class="px-row" v-else>
+          <div class="px-row-head">
+            <span>人工核实价</span>
+            <span class="mono">{{ wan(info.avg_price) }} 万/㎡</span>
+          </div>
+          <p class="px-note">由用户纠错审核通过，或管理端人工录入 / 直接编辑产生，不套用公开汇总页的价格区间；逐字段改前改后见变更审计。</p>
+        </div>
+        <div class="px-row">
+          <div class="px-row-head"><span>{{ info.price_origin === 'crawled' ? '公开来源页（已脱敏）' : '网页来源页' }}</span></div>
+          <p class="px-note mono">{{ info.price_ref_url || '无网页来源页：该价格由人工录入 / 核实，凭据保存在变更审计与纠错队列中' }}</p>
+        </div>
+        <ul class="px-caveats">
+          <li v-for="(c, i) in info.caveats" :key="i">{{ c }}</li>
+        </ul>
+        <p class="px-foot mono">
+          可复核 GET /api/poi/community/{{ communityId }}/price-trace ·
+          全量凭证 GET /api/poi/prices/quotes
+        </p>
+      </template>
+
       <template v-else-if="info">
         <!-- 0. 一句话结论：先给「比板块中位高/低多少」，再给四段明细 -->
         <p class="px-sum" v-if="summary">

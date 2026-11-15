@@ -31,6 +31,7 @@ from app.core.redaction import redact_text
 from app.data import price_baseline
 from app.services import (ask_service, crawler, estate_service, feedback_service,
                           poi_service, quality_service, search_service)
+from app.services.sources import registry as source_registry
 
 router = APIRouter(prefix="/poi", tags=["poi"])
 
@@ -169,7 +170,73 @@ def _reset_ask_rate_limit() -> None:
     _ASK_LIMITER.reset()
 
 
-# ============ 抓取 ============
+# ============ 抓取（多源 / 可配置 / 过程可见）============
+def _task_payload(t, detail: bool = False) -> dict:
+    """抓取任务统一序列化；detail=True 时附带实时日志与抓取内容预览。"""
+    def _json(raw, fallback):
+        try:
+            return json.loads(raw) if raw else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    payload = {
+        "id": t.id, "category": t.category, "city": t.city,
+        "district": t.district, "keyword": t.keyword,
+        "trigger_type": t.trigger_type, "status": t.status,
+        "source": t.source or "amap",
+        "source_label": t.source_label or t.source or "amap",
+        "progress": int(t.progress or 0),
+        "current_step": t.current_step or "",
+        "total_count": t.total_count, "new_count": t.new_count,
+        "error": redact_text(t.error),
+        "created_at": poi_service.iso_utc(t.created_at),
+        "finished_at": poi_service.iso_utc(t.finished_at),
+    }
+    if detail:
+        payload.update({
+            "config": _json(t.config_json, {}),
+            "items": _json(t.items_json, []),
+            "logs": _json(t.log_json, []),
+        })
+    return payload
+
+
+@router.get("/crawl/sources", summary="列出可用数据源与合规说明")
+def list_crawl_sources():
+    """四类数据来源的自我介绍，供运营页「数据源」下拉与评委核对。
+
+    ``compliance`` 逐条列出白名单 / robots / 限速 / 不绕过限制等措施，
+    直接回应题目「数据从哪来、抓取是否合规」的追问。公开只读，无需令牌。
+    """
+    return source_registry.as_payload()
+
+
+@router.get("/crawl/schedule", summary="查询定时自动抓取开关")
+def get_crawl_schedule():
+    """自动抓取状态：开关落库（system_state），重启不丢失。"""
+    return {
+        "enabled": crawler.get_schedule_enabled(),
+        "interval_hours": 6,
+        "note": "定时调度每 6 小时按数据新鲜度与查询热点选择区县增量重抓；"
+                "开关可在运营页即时切换，60 秒内生效。",
+    }
+
+
+class ScheduleIn(BaseModel):
+    """运营页「自动抓取」开关入参。"""
+
+    enabled: bool
+
+
+@router.put("/crawl/schedule", summary="开启或关闭定时自动抓取")
+def update_crawl_schedule(body: ScheduleIn, _: None = Depends(require_admin)):
+    """把手动 / 自动两种触发方式都做成界面可控，而不是只写死在 .env。"""
+    return {
+        "enabled": crawler.set_schedule_enabled(body.enabled),
+        "interval_hours": 6,
+    }
+
+
 @router.post("/crawl", summary="触发一次 POI 抓取任务")
 def trigger_crawl(
     _: None = Depends(require_admin),
@@ -178,48 +245,76 @@ def trigger_crawl(
     city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
     district: str | None = Query(None, max_length=64, description="区县"),
     keyword: str | None = Query(None, max_length=100, description="搜索关键词，如「银行」"),
+    source: str = Query("web", description="数据源：amap=官方API / web=合规网页爬虫 / seed=离线种子"),
+    max_pages: int = Query(20, ge=1, le=100, description="网页爬虫最大翻页数"),
+    interval_ms: int = Query(1000, ge=500, le=60000,
+                             description="网页爬虫页间最小间隔(ms)，服务端另有合规下限"),
+    targets: str | None = Query(None, max_length=2000,
+                                description="分号分隔的公开列表页 URL；留空用内置离线镜像"),
     db: Session = Depends(get_db),
 ):
-    """手动触发抓取，立即返回 task_id；实际抓取在后台线程执行，
-    状态与失败原因写入 crawl_tasks，可由「抓取任务列表」轮询。
+    """手动触发抓取，立即返回 task_id；实际抓取在后台线程执行。
 
-    抓取槽位为「1 执行 + 1 等待」，已满时返回 409，不再无限堆积后台线程。
-    同 IP 每分钟最多触发 3 次，超出返回 429（防止误点 / 恶意请求烧配额）。
+    数据源、类别、城市、区县、关键词、最大页数、请求间隔、目标页面均可配置，
+    全部写入 ``crawl_tasks.config_json``；抓取过程中每页的进度、当前步骤、
+    抓到的 POI 名称与合规检查日志实时回写，可用 ``GET /crawl/tasks/{id}`` 轮询。
+
+    抓取槽位为「1 执行 + 1 等待」，已满时返回 409；同 IP 每分钟最多触发
+    3 次，超出返回 429（防止误点 / 恶意请求烧配额）。
     """
     try:
-        task_id = crawler.run_crawl(category, city, district, keyword, trigger_type="manual")
+        src = source_registry.validate_source(source)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if src == "manual":
+        raise HTTPException(
+            status_code=400,
+            detail="人工录入不是抓取任务：请在列表页使用「纠错／补充」编辑入口，"
+                   "或在运营页提交「新增 POI 申请」，两者都进入审核队列",
+        )
+    target_list = [t.strip() for t in (targets or "").split(";") if t.strip()] or None
+    if target_list and src != "web":
+        raise HTTPException(status_code=400, detail="targets 仅适用于 web（网页爬虫）数据源")
+    try:
+        task_id = crawler.run_crawl(
+            category, city, district, keyword, trigger_type="manual",
+            source=src, max_pages=max_pages, interval_ms=interval_ms,
+            targets=target_list,
+        )
     except crawler.CrawlBusy as e:
         # 1 执行 + 1 等待的槽位已满：明确 409 让调用方稍后重试，不排队堆积
         raise HTTPException(status_code=409, detail=str(e)) from e
-    return {"task_id": task_id, "status": "started"}
+    return {"task_id": task_id, "status": "started", "source": src}
 
 
 @router.get("/crawl/tasks", summary="查询最近 20 条抓取任务",
             dependencies=[Depends(require_admin)])
 def list_crawl_tasks(db: Session = Depends(get_db)):
-    """返回任务状态、抓到条数、新增条数与失败原因（失败可观测）。
+    """返回任务状态、实时进度、抓到条数、新增条数与失败原因（失败可观测）。
 
     管理端数据（含触发人、失败原因、抓取范围），与审核写接口同一套三态鉴权。
-    source 字段区分 amap（真实高德抓取）/ seed（离线演示种子，fixture）。
+    source 字段区分 amap / web / seed，绝不把离线数据伪装成真实抓取。
     """
     from app.models.poi import CrawlTask
 
     tasks = db.query(CrawlTask).order_by(CrawlTask.id.desc()).limit(20).all()
-    return {
-        "items": [
-            {
-                "id": t.id, "category": t.category, "city": t.city,
-                "district": t.district, "keyword": t.keyword,
-                "trigger_type": t.trigger_type, "status": t.status,
-                "source": t.source or "amap",
-                "total_count": t.total_count, "new_count": t.new_count,
-                "error": redact_text(t.error),
-                "created_at": poi_service.iso_utc(t.created_at),
-                "finished_at": poi_service.iso_utc(t.finished_at),
-            }
-            for t in tasks
-        ]
-    }
+    return {"items": [_task_payload(t) for t in tasks]}
+
+
+@router.get("/crawl/tasks/{task_id}", summary="查询单个抓取任务的实时进度与内容",
+            dependencies=[Depends(require_admin)])
+def get_crawl_task(task_id: int, db: Session = Depends(get_db)):
+    """展示「爬到哪一页、抓到了什么、合规检查做了什么」。
+
+    ``logs`` 为逐页合规检查与解析日志，``items`` 为最近抓到的 POI 名称，
+    ``config`` 为本次任务的可配置参数，三者共同构成抓取过程的界面证据。
+    """
+    from app.models.poi import CrawlTask
+
+    task = db.get(CrawlTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
+    return _task_payload(task, detail=True)
 
 
 # ============ 房产字段合规预估 ============
@@ -227,14 +322,16 @@ def list_crawl_tasks(db: Session = Depends(get_db)):
 def estimate_estate_fields(_: None = Depends(require_admin),
                            force: bool = False,
                            db: Session = Depends(get_db)):
-    """补齐均价 / 建成年代 / 物业费（高德不返回这些字段）。
+    """兜底预估：补齐尚无真实采集价的小区房产字段（高德不返回这些字段）。
 
-    合规方案：基准值来自深圳 50 个居住板块的公开统计区间（住建局公开
-    月报与公开市场报道人工整理，见 app/data/shenzhen_plates.py），小区按
-    坐标就近匹配板块；不爬取任何房产网站。生成值标注 source="estimated"，
-    用户纠错审核通过后可替换为真实值并标记 source="user_verified"，作为
-    后续空间插值的唯一真实标注基准。固定随机种子保证可复现，每次执行写
-    data_versions 留痕。
+    房价的真实来源已升级为合规网页采集（见 ``POST /prices/crawl``，从公开
+    汇总页采集并留存 ``price_quotes`` 凭证）；本接口只做无真实数据时的
+    **兜底预估**，不发起任何网页请求。合规方案：基准值来自深圳 50 个居住
+    板块的公开统计区间（住建局公开月报与公开市场报道人工整理，见
+    app/data/shenzhen_plates.py），小区按坐标就近匹配板块。生成值标注
+    source="estimated"，用户纠错审核通过后可替换为真实值并标记
+    source="user_verified"，作为后续空间插值的真实标注基准。固定随机种子
+    保证可复现，每次执行写 data_versions 留痕。
 
     幂等语义：
     - 默认 force=false：只补 avg_price 为 NULL 的记录；
@@ -515,10 +612,12 @@ def nearby_banks(
 def community_price_explain(community_id: int, db: Session = Depends(get_db)):
     """把入库均价拆成可逐条核对的构成项。
 
-    **公开只读**。返回：板块 / 区县公开基准带、名称与配套特征加成（逐条列出）、
-    入库点估计、经验波动带、启发式可信度拆分，以及口径边界。解释与
-    ``estimate_one`` 使用同一套权重表（``feature_factors``），不会出现
-    「解释里 +18%、计算时 +15%」这类口径漂移；无均价的小区返回 409。
+    **公开只读**。对 ``estimated`` 兜底预估行，返回板块 / 区县公开基准带、
+    名称与配套特征加成、经验波动带与启发式可信度拆分，解释与
+    ``estimate_one`` 使用同一套权重表；对 ``crawled`` 合规实采价与
+    ``user_verified`` 人工核实价，改返回真实数据期、来源页、样本数与原始
+    凭证说明——这两类价格不是模型算出来的，绝不套用「基准 + 特征加成」
+    讲一个不存在的来历。无均价的小区返回 409。
     """
     from app.models.poi import Community
 
@@ -527,6 +626,31 @@ def community_price_explain(community_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="小区不存在")
     if c.avg_price is None:
         raise HTTPException(status_code=409, detail="该小区尚无均价，暂无可解释的构成")
+
+    origin = (getattr(c, "price_origin", "") or "")
+    if origin in ("crawled", "user_verified"):
+        as_of = getattr(c, "price_as_of", "") or ""
+        return {
+            "id": c.id, "name": c.name, "district": c.district,
+            "avg_price": c.avg_price, "price_low": c.price_low,
+            "price_high": c.price_high, "confidence": c.confidence,
+            "source": c.source, "price_origin": origin,
+            "mode": "observed",
+            "origin_label": ("公开汇总页合规采集的参考均价" if origin == "crawled"
+                             else "用户纠错审核通过，或管理端人工录入 / 直接编辑核实的真实价"),
+            "price_as_of": as_of,
+            "price_ref_url": getattr(c, "price_ref_url", "") or "",
+            "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
+            "baseline": {"id": "PRICE-QUOTE", "as_of": as_of or "见原始凭证"},
+            "caveats": [
+                "该均价是真实采集 / 人工核实值，不是「公开基准 + 特征加权」生成的估算",
+                "实采价为公开汇总参考均价（挂牌 / 参考口径），人工核实价以现场或权威渠道核实为准，均非成交价、不能作为交易依据",
+                "来源页、数据期、样本套数与历次凭证见 GET /community/{id}/price-trace；人工改动见 GET /poi/edits/{type}/{id}",
+                "三层优先级：人工核实 > 合规实采 > 兜底预估，低优先级不会覆盖高优先级",
+            ],
+            "note": "真实价格无需拆解估算模型构造，故本接口返回来源与凭证说明",
+        }
+
     info = estate_service.explain_price(
         district=c.district, name=c.name, facilities=c.facilities,
         lng=c.lng, lat=c.lat,
@@ -571,7 +695,9 @@ def price_distribution(city: str | None = Query(None, max_length=64),
     """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万）。
 
     档位是公开报道里常用的分段，不随数据漂移；均价为 NULL 的小区不计入任何
-    桶（``estimated`` 预估值参与统计，``source`` 原样保留在明细接口里）。
+    桶（``crawled`` 实采价、``user_verified`` 核实价与 ``estimated`` 兜底预估
+    均参与统计，``source`` / ``price_origin`` 原样保留在明细与导出接口里，
+    各来源占比见 ``GET /stats/price-coverage``）。
     """
     return {"items": poi_service.price_distribution(db, city)}
 

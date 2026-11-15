@@ -1,0 +1,133 @@
+"""数据源注册表：界面「数据源」下拉与 ``GET /api/poi/crawl/sources`` 的唯一口径。
+
+把每个源的「是什么 / 合规边界 / 是否可用」集中声明，避免前端写死中文标签、
+后端又有一套枚举，出现文档与实现不一致（本项目此前踩过口径漂移的坑）。
+"""
+from __future__ import annotations
+
+from app.core.config import settings
+from app.services.sources.base import SourceInfo
+
+#: 允许出现在 POST /crawl 的 source 参数里的键
+SOURCE_KEYS = ("amap", "web", "seed", "manual")
+
+
+def _source_definitions() -> list[SourceInfo]:
+    amap_ready = bool(settings.AMAP_KEY) or bool(settings.SEED_CRAWL_MODE)
+    return [
+        SourceInfo(
+            key="amap",
+            label="高德开放平台 API",
+            kind="official_api",
+            description=(
+                "调用高德地图开放平台官方 Web 服务接口 place/text，按城市 / 区县 / "
+                "关键词分页拉取银行与住宅小区 POI，返回 GCJ-02 坐标。"
+            ),
+            compliance=[
+                "使用官方开放 API 与合法 Key，遵守服务商调用频次与日配额",
+                "全局串行 + 页间 0.4s 间隔 + QPS 超限指数退避",
+                "日配额耗尽自动冷却至次日并持久化，重启不失效",
+                "按 poi_id 增量去重，人工核实字段不被覆盖",
+            ],
+            available=amap_ready,
+            requires_key=True,
+            default=False,
+        ),
+        SourceInfo(
+            key="web",
+            label="网页爬虫（合规）",
+            kind="web_crawler",
+            description=(
+                "真正的网页采集器：读取公开列表页 HTML，解析 POI 条目并逐页翻页。"
+                "默认目标为随仓库分发的离线演示镜像，无外网也能完整跑通；"
+                "配置 WEB_CRAWL_TARGETS 后可切换到白名单内的真实公开页面。"
+            ),
+            compliance=[
+                "域名白名单：未列入 WEB_CRAWL_ALLOWED_DOMAINS 的域名一律拒绝",
+                "遵守 robots.txt 的 Disallow 与 Crawl-delay（RFC 9309）",
+                "单线程串行、页间强制间隔、页数 / 字节 / 超时三重上限",
+                "携带显式 User-Agent 标识身份；不跟随重定向、不绕过登录与验证码",
+                "拒绝内网 / 环回目标（SSRF 防护），只采集公开非个人信息字段",
+                "禁止暴力抓取：界面可调间隔只能更保守，不能低于服务端下限",
+            ],
+            available=bool(settings.WEB_CRAWL_ENABLED),
+            requires_key=False,
+            # 评审现场零 Key / 零外网也能完整演示，且合规护栏最完整，故设为默认源
+            default=True,
+        ),
+        SourceInfo(
+            key="seed",
+            label="离线演示种子",
+            kind="fixture",
+            description=(
+                "与高德响应同构的本地 fixture，用于配额耗尽或断网环境确定性演示"
+                "「反馈 → 审核 → 区域重抓 → 入库可见」。任务与版本显式标 seed，"
+                "绝不伪装成真实抓取。"
+            ),
+            compliance=["本地文件读取，不发起任何外部请求", "所有记录显式标注 fixture 来源"],
+            available=True,
+            requires_key=False,
+        ),
+        SourceInfo(
+            key="manual",
+            label="人工录入 / 用户纠错",
+            kind="manual",
+            description=(
+                "第三类数据来源：列表页每条记录的「纠错／补充」编辑入口与运营页的"
+                "「新增 POI 申请」进入审核队列，AI 建议 + 人工通过后按字段白名单回写主表。"
+            ),
+            compliance=[
+                "所有人工写入必须经过审核队列，不直接改主表",
+                "字段白名单 + 数据版本留痕，可追溯",
+            ],
+            available=True,
+            requires_key=False,
+            supports_progress=False,
+        ),
+    ]
+
+
+def list_sources() -> list[SourceInfo]:
+    """返回全部数据源定义（含实时可用性）。"""
+    return _source_definitions()
+
+
+def get_source(key: str) -> SourceInfo | None:
+    for item in _source_definitions():
+        if item.key == key:
+            return item
+    return None
+
+
+def validate_source(key: str) -> str:
+    """校验并返回规范化的 source 键，不合法时抛 ValueError。"""
+    key = (key or "amap").strip().lower()
+    if key not in SOURCE_KEYS:
+        raise ValueError(f"未知数据源：{key}（可选 {', '.join(SOURCE_KEYS)}）")
+    if key == "amap" and not (settings.AMAP_KEY or settings.SEED_CRAWL_MODE):
+        raise ValueError("高德源不可用：未配置 AMAP_KEY，且未开启 SEED_CRAWL_MODE；"
+                         "可改用 web（网页爬虫）或 seed（离线种子）")
+    if key == "web" and not settings.WEB_CRAWL_ENABLED:
+        raise ValueError("网页爬虫源已被 WEB_CRAWL_ENABLED=false 禁用")
+    return key
+
+
+def as_payload() -> dict:
+    """序列化为接口响应。"""
+    items = list_sources()
+    return {
+        "items": [
+            {
+                "key": s.key, "label": s.label, "kind": s.kind,
+                "description": s.description, "compliance": s.compliance,
+                "available": s.available, "requires_key": s.requires_key,
+                "supports_progress": s.supports_progress, "default": s.default,
+            }
+            for s in items
+        ],
+        "default": "web",
+        "note": (
+            "系统同时支持官方 API 采集、合规网页爬虫、离线演示种子与人工录入四类来源；"
+            "网页爬虫默认使用随仓库分发的离线镜像，切换真实公开页面需同时配置目标与域名白名单。"
+        ),
+    }

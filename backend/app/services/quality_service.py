@@ -88,16 +88,30 @@ def _completeness(rows: list, fields: tuple[str, ...]) -> tuple[float, dict[str,
 
 
 def _price_ratios(communities: list) -> dict:
-    """估算 / 真实价格占比。分母只取有均价的小区，未估价的区不参与。"""
+    """真实价 / 估算价占比。分母只取有均价的小区，未估价的区不参与。
+
+    房价升级为三层后，「真实价」包含两类：用户纠错审核通过（user_verified）
+    与公开汇总页合规采集（crawled，带 price_quotes 原始凭证）。只有剩下的
+    才是 estimated 兜底估算，否则会把实采价误报成估算、拉低数据质量分。
+    旧字段 verified_* / estimated_* 保持兼容，新增 crawled_* / real_* 口径。
+    """
     priced = [c for c in communities if c.avg_price is not None]
     verified = [c for c in priced if (c.source or "") == "user_verified"]
-    n, v = len(priced), len(verified)
+    crawled = [c for c in priced
+               if (getattr(c, "price_origin", "") or "") == "crawled"
+               or (c.source or "") == "crawled"]
+    n, v, cr = len(priced), len(verified), len(crawled)
+    est = max(0, n - v - cr)
     return {
         "priced_count": n,
         "verified_count": v,
-        "estimated_count": n - v,
+        "crawled_count": cr,
+        "real_price_count": v + cr,
+        "estimated_count": est,
         "verified_price_ratio": round(v / n, 4) if n else 0.0,
-        "estimated_price_ratio": round((n - v) / n, 4) if n else 0.0,
+        "crawled_price_ratio": round(cr / n, 4) if n else 0.0,
+        "real_price_ratio": round((v + cr) / n, 4) if n else 0.0,
+        "estimated_price_ratio": round(est / n, 4) if n else 0.0,
     }
 
 

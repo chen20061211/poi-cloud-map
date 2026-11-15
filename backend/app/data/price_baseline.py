@@ -6,10 +6,15 @@
 ``estate_service.DISTRICT_RANGES_2024``（10 区县），校准规则在
 ``app/data/price_calibration.py``，三者必须以本登记为准。
 
-口径（2026-11-09 确认并已执行）：
-    房价基准一律以住建部门公开月报 / 权威公开报道的最新数据为准；
-    不爬取房产网站、不凭空生成未见于公开来源的数值；
-    没有可溯源公开基准的城市 / 区县一律不估价（avg_price 留 NULL）。
+口径（2026-11-09 确认；2026-11-15 因老师明确「可以使用爬虫」而更新定位）：
+    本登记只覆盖**兜底预估**（estate_service）所用的公开基准：
+    一律以住建部门公开月报 / 权威公开报道的最新数据为准，
+    不凭空生成未见于公开来源的数值，没有可溯源公开基准的城市 / 区县
+    一律不估价（avg_price 留 NULL）。
+    真实房价已改由 price_crawl_service 从公开汇总页合规采集
+    （域名白名单 + robots.txt + 限速 + 合理性清洗），逐条留存 price_quotes
+    凭证；三层优先级为 user_verified > crawled > estimated，实采价不套用
+    本登记的预估口径，也不受「不估价区县」闸门限制。
 
 核查结论（2026-11-09，官方渠道）：
     深圳市住建局 / 深圳政府在线按月发布网签套数、同比环比、国家统计局
@@ -200,7 +205,7 @@ def baseline_detail() -> dict:
         "price_kind": BASELINE_PRICE_KIND,
         "source_layer": BASELINE_SOURCE_LAYER,
         "review_status": BASELINE_REVIEW_STATUS,
-        "rule": "仅采用住建部门公开月报 / 权威公开报道；不爬房产网站、不编造数值",
+        "rule": "兜底预估仅采用住建部门公开月报 / 权威公开报道，不编造数值；真实房价由合规网页采集（见 /prices/sources）",
         "official_limitation": "住建部门月报不发布逐板块均价区间，板块级为公开报道人工整理相对结构",
         "source_count": len(SOURCES),
         "latest_public_anchors": LATEST_PUBLIC_ANCHORS,

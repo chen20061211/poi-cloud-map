@@ -31,6 +31,27 @@ x-backend: &backend-common
     AMAP_CITY: ${AMAP_CITY:-深圳}
     SCHEDULE_CRAWL_ENABLED: ${SCHEDULE_CRAWL_ENABLED:-true}
     SEED_CRAWL_MODE: ${SEED_CRAWL_MODE:-false}
+    # 合规网页爬虫（默认走随仓库分发的离线演示镜像，零外网可演示）。
+    # 备副本 backend-2 用 SCHEDULE_CRAWL_ENABLED=false 硬关停定时抓取，
+    # 界面开关不会越过这道闸门，避免双副本同时抓、翻倍消耗配额。
+    WEB_CRAWL_ENABLED: ${WEB_CRAWL_ENABLED:-true}
+    WEB_CRAWL_TARGETS: ${WEB_CRAWL_TARGETS:-}
+    WEB_CRAWL_ALLOWED_DOMAINS: ${WEB_CRAWL_ALLOWED_DOMAINS:-}
+    WEB_CRAWL_USER_AGENT: "${WEB_CRAWL_USER_AGENT:-POIYuntuCrawler/1.0 (+educational-project; contact: poi-yuntu@example.com)}"
+    WEB_CRAWL_MIN_INTERVAL_MS: ${WEB_CRAWL_MIN_INTERVAL_MS:-1000}
+    WEB_CRAWL_MAX_PAGES: ${WEB_CRAWL_MAX_PAGES:-20}
+    WEB_CRAWL_MAX_BYTES: ${WEB_CRAWL_MAX_BYTES:-2000000}
+    WEB_CRAWL_TIMEOUT: ${WEB_CRAWL_TIMEOUT:-10.0}
+    WEB_CRAWL_ALLOW_LOCAL: ${WEB_CRAWL_ALLOW_LOCAL:-false}
+    # 房价合规采集（两个副本共用同一套配置与同一个库；采集为手动触发，
+    # 无定时任务，故不存在双副本重复调度问题；signature 唯一索引兜底去重）
+    PRICE_CRAWL_ENABLED: ${PRICE_CRAWL_ENABLED:-true}
+    PRICE_CRAWL_TARGETS: ${PRICE_CRAWL_TARGETS:-}
+    PRICE_CRAWL_ALLOWED_DOMAINS: ${PRICE_CRAWL_ALLOWED_DOMAINS:-}
+    PRICE_CRAWL_MIN_INTERVAL_MS: ${PRICE_CRAWL_MIN_INTERVAL_MS:-1000}
+    PRICE_CRAWL_MAX_PAGES: ${PRICE_CRAWL_MAX_PAGES:-20}
+    PRICE_SCHEDULE_ENABLED: ${PRICE_SCHEDULE_ENABLED:-false}
+    PRICE_SCHEDULE_INTERVAL_HOURS: ${PRICE_SCHEDULE_INTERVAL_HOURS:-24}
     ALLOW_ANONYMOUS_ADMIN: ${ALLOW_ANONYMOUS_ADMIN:-false}
     ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     CORS_ORIGINS: ${CORS_ORIGINS:-*}
@@ -85,6 +106,9 @@ services:
       <<: *backend-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-messagehub}
       SCHEDULE_CRAWL_ENABLED: "false"
+      # 房价定时采集同样只允许主副本执行；界面开关存在共享库里，
+      # 没有这道部署级闸门，两个副本会同时读到 true 并重复采集。
+      PRICE_SCHEDULE_ENABLED: "false"
 
   # 边缘：静态站点 + /api 轮询到两个副本。nginx.conf 被挂载覆盖，
   # 镜像里烤进去的那份（单副本直连 backend:8000）原样保留，不影响单副本部署。

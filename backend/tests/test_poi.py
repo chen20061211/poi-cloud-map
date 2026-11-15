@@ -2163,11 +2163,36 @@ class TestSeedCrawlMode:
         assert result["pois"] and result["pois"][0]["id"].startswith("B0SEED")
 
     def test_task_list_serializes_source_field(self):
-        """管理端任务列表必须透出 source（seed 徽章的数据来源）。"""
+        """管理端任务列表必须透出 source / progress / 抓取内容等数据来源字段。
+
+        用行为断言而非「检查函数源码字符串」：序列化实现重构过（抽成
+        ``_task_payload`` 供列表与详情共用），但接口契约不能变。
+        """
         import app.api.poi_routes as routes
-        import inspect
-        src = inspect.getsource(routes.list_crawl_tasks)
-        assert '"source"' in src
+        from app.models.poi import CrawlTask
+
+        task = CrawlTask(
+            id=7, category="bank", city="深圳", district="", keyword="",
+            trigger_type="manual", status="done", source="web",
+            source_label="网页爬虫（合规）", progress=100,
+            current_step="抓取完成", total_count=10, new_count=4,
+            error="",
+            items_json='["招商银行深圳科技园支行"]',
+            log_json='["[10:00:00] 合规预检通过"]',
+            config_json='{"source": "web", "max_pages": 20}',
+        )
+        payload = routes._task_payload(task, detail=True)
+        assert payload["source"] == "web"
+        assert payload["source_label"] == "网页爬虫（合规）"
+        assert payload["progress"] == 100
+        assert payload["current_step"] == "抓取完成"
+        assert payload["items"] == ["招商银行深圳科技园支行"]
+        assert payload["logs"] and "合规预检" in payload["logs"][0]
+        assert payload["config"]["source"] == "web"
+        # 列表接口用同一份序列化，但不应把逐页日志全量塞进列表响应
+        listed = routes._task_payload(task)
+        assert listed["source"] == "web"
+        assert "logs" not in listed and "items" not in listed
 
 
 class TestHealthExtensions:

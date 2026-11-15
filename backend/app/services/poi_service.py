@@ -224,7 +224,14 @@ def _community_to_dict(c: Community) -> dict:
         "price_low": c.price_low, "price_high": c.price_high,
         "confidence": c.confidence,
         "property_fee": c.property_fee, "facilities": c.facilities or [],
-        "source": c.source, "version_id": c.version_id,
+        "source": c.source,
+        # 房价来源追溯：实采价带数据期 / 来源页 / 样本数，估算与人工核实行为空。
+        # getattr 兜底是为了兼容旧库补列前的对象与单测里的轻量桩对象。
+        "price_origin": getattr(c, "price_origin", "") or "",
+        "price_as_of": getattr(c, "price_as_of", "") or "",
+        "price_ref_url": getattr(c, "price_ref_url", "") or "",
+        "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
+        "version_id": c.version_id,
         "is_active": c.is_active,
         "created_at": iso_utc(c.created_at),
         "updated_at": iso_utc(c.updated_at),
@@ -266,6 +273,10 @@ def _map_community(c: Community) -> dict:
         "confidence": c.confidence,
         "property_fee": c.property_fee, "facility_types": _facility_types(c),
         "district": c.district, "address": c.address, "source": c.source,
+        "price_origin": getattr(c, "price_origin", "") or "",
+        "price_as_of": getattr(c, "price_as_of", "") or "",
+        "price_ref_url": getattr(c, "price_ref_url", "") or "",
+        "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
     }
 
 

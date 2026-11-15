@@ -116,6 +116,13 @@ def client():
                   is_active=True),
         Community(poi_id="P2", name="待估小区", city="深圳市", district="南山区",
                   lng=113.96, lat=22.53, avg_price=None, is_active=True),
+        # 合规实采价：不是模型算出来的，接口必须返回来源与凭证而非估算拆解
+        Community(poi_id="P3", name="实采小区", city="深圳市", district="南山区",
+                  lng=113.97, lat=22.54, avg_price=118000,
+                  price_low=108000, price_high=129000, confidence=1.0,
+                  source="crawled", price_origin="crawled",
+                  price_as_of="2026-10", price_ref_url="file://prices/index.html",
+                  price_sample_count=52, is_active=True),
     ])
     session.commit()
     session.close()
@@ -161,3 +168,16 @@ def test_price_explain_409_when_price_missing(client):
     r = client.get("/api/poi/community/2/price-explain")
     assert r.status_code == 409
     assert "尚无均价" in r.json()["detail"]
+
+
+def test_price_explain_for_crawled_price_reports_source_not_model(client):
+    """实采价绝不能被套上「基准带 + 特征加成」的估算解释。"""
+    r = client.get("/api/poi/community/3/price-explain")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["mode"] == "observed" and body["price_origin"] == "crawled"
+    assert body["avg_price"] == 118000 and body["price_as_of"] == "2026-10"
+    assert body["price_ref_url"] == "file://prices/index.html"
+    assert body["price_sample_count"] == 52
+    assert "steps" not in body and "bonus_pct" not in body
+    assert any("不是" in c for c in body["caveats"])

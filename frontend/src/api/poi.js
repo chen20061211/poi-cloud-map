@@ -57,7 +57,10 @@ export function clearAdminToken() {
 // 审核写接口共用鉴权，配了 ADMIN_TOKEN 后匿名读取会 401，必须带令牌。
 // 配置 ADMIN_TOKEN 后写接口需匹配令牌；公网用 ALLOW_ANONYMOUS_ADMIN=false
 // 可在未配置令牌时直接禁用匿名写操作，避免默认放行。
-const ADMIN_READ_PATHS = ['/poi/crawl/tasks', '/poi/corrections', '/poi/data-versions']
+const ADMIN_READ_PATHS = [
+  '/poi/crawl/tasks', '/poi/prices/tasks', '/poi/corrections', '/poi/data-versions',
+  '/poi/edits',
+]
 
 function needsAdminToken(config) {
   const method = (config.method || 'get').toLowerCase()
@@ -96,13 +99,85 @@ export function fetchPriceBaseline() {
   return priceBaselinePromise
 }
 
-// ============ 抓取 ============
+// ============ 抓取（多源 / 可配置 / 过程可见）============
 export function triggerCrawl(params = {}) {
   return http.post('/poi/crawl', null, { params }).then((r) => r.data)
 }
 
 export function listCrawlTasks() {
   return http.get('/poi/crawl/tasks').then((r) => r.data)
+}
+
+// 四类数据来源清单 + 逐条合规说明（公开只读，界面「数据源」下拉）
+export function listCrawlSources() {
+  return http.get('/poi/crawl/sources').then((r) => r.data)
+}
+
+// 单个任务的实时进度、当前步骤、抓到的 POI 名称、逐页合规日志与本次配置。
+// 路径以 /poi/crawl/tasks 开头，ADMIN_READ_PATHS 会自动附带管理令牌。
+export function getCrawlTask(id) {
+  return http.get(`/poi/crawl/tasks/${id}`).then((r) => r.data)
+}
+
+// 定时自动抓取开关：GET 公开，PUT 属写方法，拦截器自动附带 X-Admin-Token
+export function getCrawlSchedule() {
+  return http.get('/poi/crawl/schedule').then((r) => r.data)
+}
+
+export function setCrawlSchedule(enabled) {
+  return http.put('/poi/crawl/schedule', { enabled }).then((r) => r.data)
+}
+
+// ============ 房价合规采集（三类来源 / 原始凭证 / 溯源 / 统计）============
+export function listPriceSources() {
+  return http.get('/poi/prices/sources').then((r) => r.data)
+}
+
+export function triggerPriceCrawl(params = {}) {
+  return http.post('/poi/prices/crawl', null, { params }).then((r) => r.data)
+}
+
+export function listPriceTasks() {
+  return http.get('/poi/prices/tasks').then((r) => r.data)
+}
+
+export function getPriceTask(id) {
+  return http.get(`/poi/prices/tasks/${id}`).then((r) => r.data)
+}
+
+// 定时自动房价采集开关：GET 公开，PUT 属写方法，拦截器自动附带管理令牌
+export function getPriceSchedule() {
+  return http.get('/poi/prices/schedule').then((r) => r.data)
+}
+
+export function setPriceSchedule(enabled) {
+  return http.put('/poi/prices/schedule', { enabled }).then((r) => r.data)
+}
+
+export function listPriceQuotes(params = {}) {
+  return http.get('/poi/prices/quotes', { params }).then((r) => r.data)
+}
+
+export function fetchPriceTrace(communityId) {
+  return http.get(`/poi/community/${communityId}/price-trace`).then((r) => r.data)
+}
+
+export function fetchPriceCoverage(city) {
+  return http.get('/poi/stats/price-coverage', { params: city ? { city } : {} }).then((r) => r.data)
+}
+
+export function fetchPriceTrend(city) {
+  return http.get('/poi/stats/price-trend', { params: city ? { city } : {} }).then((r) => r.data)
+}
+
+// CSV 导出：让 /api 前缀走同一个 axios 实例，令牌拦截器与线上反代规则一致
+export function exportUrl(kind, params = {}) {
+  const q = new URLSearchParams()
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+  })
+  const qs = q.toString()
+  return `/api/poi/export/${kind}.csv${qs ? `?${qs}` : ''}`
 }
 
 // ============ 列表查询 ============
@@ -219,4 +294,37 @@ export function fetchCorrections(status) {
 
 export function reviewCorrection(id, approve) {
   return http.post(`/poi/corrections/${id}/review`, { approve }).then((r) => r.data)
+}
+
+// ============ 人工录入 / 直接编辑 / 字段级变更审计 ============
+// 赛题四宣讲追问「每条信息能不能编辑、编辑入口在哪」：编辑抽屉的字段
+// 完全由后端 /poi/edit-fields 元数据驱动，前后端共用一份白名单。
+let editFieldsPromise = null
+export function fetchEditFields() {
+  if (!editFieldsPromise) {
+    editFieldsPromise = http.get('/poi/edit-fields').then((r) => r.data).catch((e) => {
+      editFieldsPromise = null
+      throw e
+    })
+  }
+  return editFieldsPromise
+}
+
+// targetType: 'bank' | 'community'；payload: { fields, reason, actor }
+export function createPoi(targetType, payload) {
+  const path = targetType === 'bank' ? '/poi/banks' : '/poi/communities'
+  return http.post(path, payload).then((r) => r.data)
+}
+
+export function updatePoi(targetType, id, payload) {
+  const path = targetType === 'bank' ? `/poi/banks/${id}` : `/poi/communities/${id}`
+  return http.put(path, payload).then((r) => r.data)
+}
+
+export function fetchEdits(params = {}) {
+  return http.get('/poi/edits', { params }).then((r) => r.data)
+}
+
+export function fetchEditTrace(targetType, id) {
+  return http.get(`/poi/edits/${targetType}/${id}`).then((r) => r.data)
 }

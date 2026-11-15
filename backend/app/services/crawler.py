@@ -1,18 +1,24 @@
-"""高德地图 POI 抓取引擎（赛题四核心）。
+"""多源 POI 采集引擎（赛题四核心）：官方 API + 合规网页爬虫 + 离线种子。
 
-数据源：高德地图开放平台「搜索 POI」接口（合法、有免费额度）。
-- 银行网点：keywords=银行 / 各银行名，可按区县 adcode 限定范围
-- 小区：按区县 adcode + 高德分类编码 120302（住宅小区）抓取，
-  逐区县分别执行，避免全城检索只覆盖中心城区
+老师宣讲明确「可以使用爬虫」，并要求「爬虫内容可配置、可手动/自动触发、
+抓取过程有界面展示、必须符合法规且禁止暴力抓取」。本模块因此提供四类数据源，
+共用同一套「清洗 → 去重 → upsert → 版本留痕 → 地图缓存失效」链路：
 
-合规与限流：
-- 使用官方 Web 服务 API（非爬虫），遵守调用频次（默认 QPS 限制）
-- 单次抓取分页拉取，页间加间隔，避免高频请求
-- 增量更新：按 poi_id 去重，仅更新变化字段
+- ``amap``  高德开放平台官方 Web 服务 API place/text（原有链路，零回归）
+- ``web``   合规网页爬虫：域名白名单 / robots.txt / Crawl-delay / 限速 /
+            页数与字节上限 / SSRF 防护，见 services/sources/web_crawler.py
+- ``seed``  离线演示种子（与高德响应同构的 fixture，显式标 seed）
+- ``manual`` 人工录入与用户纠错（走审核队列，登记为第三类数据来源）
+
+合规边界：
+- 官方 API 遵守服务商 QPS 与日配额，串行执行、页间留间隔、配额耗尽自动冷却；
+- 网页爬虫只抓公开静态 HTML，不绕过登录 / 验证码 / 反爬，不暴力抓取；
+- 两类来源都按 poi_id 增量去重，人工核实过的字段不被覆盖。
 
 坐标说明：
 - 高德 API 返回 GCJ-02（国测局）坐标，前端地图也使用高德 JS API（同为 GCJ-02），
   坐标体系一致，可直接标注，无需转换。
+- 网页来源的演示镜像同样按 GCJ-02 标注，保证多源入库后坐标口径统一。
 """
 import asyncio
 import json
@@ -30,6 +36,9 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
 from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion, SystemState
+from app.services.sources.base import CrawlConfig
+from app.services.sources import web_crawler
+from app.services.sources.registry import get_source
 
 logger = logging.getLogger("poi-crawler")
 
@@ -49,6 +58,104 @@ class CrawlBusy(RuntimeError):
 # 有界并发槽：最多 1 个任务在跑（_crawl_lock 串行）+ 1 个在等待，
 # 第 3 个及以后直接快速失败，避免无限堆积后台线程打爆高德 QPS。
 _crawl_slots = threading.BoundedSemaphore(2)
+
+
+# ============ 抓取过程实时可见（赛题「界面展示抓取进度和内容」）============
+# 后台线程把当前步骤、百分比、最近抓到的 POI 名称、合规检查日志写回
+# crawl_tasks；前端轮询 /crawl/tasks/{id} 即可看到「爬到哪一页、抓到了什么」。
+# 用独立 Session 写，避免与抓取主事务（每页 commit 入库）互相干扰。
+_progress_local = threading.local()
+PROGRESS_LOG_MAX = 40
+PROGRESS_ITEM_MAX = 40
+
+
+class CrawlProgress:
+    """一次抓取任务的实时进度记录器。"""
+
+    def __init__(self, task_id: int, config: CrawlConfig, source_label: str | None = None):
+        self.task_id = task_id
+        self.total = 0
+        self.new = 0
+        self.logs: list[str] = []
+        self.items: list[str] = []
+        info = get_source(config.source)
+        # 房价采集等独立链路可显式给出中文标签，不必往 POI 数据源注册表里
+        # 塞一个不能用于 POI 抓取的伪源（那样会污染运营页的数据源下拉）。
+        label = source_label or (info.label if info else config.source)
+        self._write(
+            progress=0,
+            current_step="任务已创建，准备合规预检",
+            config_json=json.dumps(config.as_dict(), ensure_ascii=False),
+            log_json="[]",
+            items_json="[]",
+            source_label=label,
+        )
+        self.update(log=(
+            f"数据源：{label}；类别：{config.category}；城市：{config.city}；"
+            f"页数上限：{config.max_pages}；页间间隔配置 {config.interval_ms}ms"
+            f"（实际取 robots Crawl-delay 与服务端合规下限的较大者，不能更快）"
+        ))
+
+    def _write(self, **fields) -> None:
+        db = None
+        try:
+            db = SessionLocal()
+            task = db.query(CrawlTask).filter(CrawlTask.id == self.task_id).first()
+            if task is None:
+                return
+            for key, value in fields.items():
+                if hasattr(task, key):
+                    setattr(task, key, value)
+            db.commit()
+        except Exception as e:  # noqa: BLE001
+            try:
+                if db is not None:
+                    db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            # 进度写失败绝不影响抓取主流程
+            logger.debug("抓取进度写入失败（忽略）: %s", _safe_error(e))
+        finally:
+            try:
+                if db is not None:
+                    db.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def update(self, *, progress=None, step=None, items=None, log=None,
+               total=None, new=None) -> None:
+        """合并一次进度更新；items 去重后保留最近若干条，供界面预览。"""
+        if total is not None:
+            self.total = int(total)
+        if new is not None:
+            self.new = int(new)
+        if log:
+            stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S")
+            self.logs.append(f"[{stamp}] {log}")
+            self.logs = self.logs[-PROGRESS_LOG_MAX:]
+        if items:
+            for name in items:
+                if name and name not in self.items:
+                    self.items.append(name)
+            self.items = self.items[-PROGRESS_ITEM_MAX:]
+        fields = {
+            "total_count": self.total,
+            "new_count": self.new,
+            "log_json": json.dumps(self.logs, ensure_ascii=False),
+            "items_json": json.dumps(self.items, ensure_ascii=False),
+        }
+        if progress is not None:
+            fields["progress"] = max(0, min(100, int(progress)))
+        if step is not None:
+            fields["current_step"] = str(step)[:500]
+        self._write(**fields)
+
+    def finish(self, status: str, error: str = "") -> None:
+        self.update(
+            progress=100 if status == "done" else None,
+            step="抓取完成" if status == "done" else "任务失败",
+            log=f"任务结束（{status}）" + (f"：{error[:160]}" if error else ""),
+        )
 
 
 def _safe_error(exc: Exception) -> str:
@@ -291,7 +398,7 @@ async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: 
     SEED_CRAWL_MODE=true 时改读本地种子文件（离线演示数据源，fixture），
     不发起任何真实高德请求，也不消耗配额。
     """
-    if settings.SEED_CRAWL_MODE:
+    if _seed_mode():
         return _seed_search(keyword, poi_types, page)
     params = {
         "key": settings.AMAP_KEY,
@@ -312,8 +419,26 @@ async def _search_poi(client: httpx.AsyncClient, keyword: str, city: str, page: 
 
 
 def _current_source() -> str:
-    """本次抓取的数据来源标记：种子模式下显式标 seed，绝不伪装成 amap。"""
+    """本次抓取的数据来源标记（线程内生效）。
+
+    ``run_crawl(source=...)`` 在后台线程里设置 override，因此同一次任务的
+    任务表 / 版本表 / 每条 POI 的 source 字段口径完全一致；种子模式显式标
+    seed、网页爬虫显式标 web，绝不伪装成官方 API 抓取。
+    """
+    override = getattr(_progress_local, "source_override", None)
+    if override in ("amap", "web", "seed", "manual"):
+        return override
     return "seed" if settings.SEED_CRAWL_MODE else "amap"
+
+
+def _seed_mode() -> bool:
+    """是否走离线种子：显式选 seed 时为真，显式选 amap 时不吃全局开关。"""
+    override = getattr(_progress_local, "source_override", None)
+    if override == "seed":
+        return True
+    if override in ("amap", "web"):
+        return False
+    return bool(settings.SEED_CRAWL_MODE)
 
 
 def _normalize_bank(poi: dict) -> dict:
@@ -453,6 +578,8 @@ async def _crawl_keyword(
                 break
 
             total += len(pois)
+            page_names: list[str] = []
+            page_new = 0
             try:
                 for poi in pois:
                     item = (_normalize_bank(poi) if category == "bank"
@@ -461,14 +588,24 @@ async def _crawl_keyword(
                     if not pid or pid in seen_ids:
                         continue
                     seen_ids.add(pid)
+                    page_names.append(item["name"])
                     if category == "bank":
                         if _upsert_bank(db, item, protected_fields=protected_fields):
                             new += 1
+                            page_new += 1
                     else:
                         if _upsert_community(db, item):
                             new += 1
+                            page_new += 1
                 # 每页提交：数据实时可见（演示友好），且避免单事务过大
                 db.commit()
+                # 实时上报「抓到了什么」：官方 API 源同样能在界面看到逐页内容
+                hook = getattr(_progress_local, "hook", None)
+                if hook:
+                    hook.update(
+                        items=page_names,
+                        log=f"{label or '全城'} 第 {page} 页：解析 {len(pois)} 条，新增 {page_new} 条",
+                    )
             except IntegrityError as e:  # noqa: BLE001
                 # 极端并发下的兜底：回滚让 Session 恢复可用，跳过该页继续抓
                 db.rollback()
@@ -529,9 +666,65 @@ def _upsert_community(db: Session, item: dict) -> bool:
     return True
 
 
+async def _crawl_web(db: Session, cfg: CrawlConfig,
+                     prog: CrawlProgress) -> tuple[int, int, str]:
+    """合规网页爬虫链路：抓页 → 解析 → 复用统一清洗 / 去重 / upsert → 进度回写。
+
+    与官方 API 源共用 ``_normalize_*`` / ``_upsert_*`` / 人工核实字段保护 /
+    ``DataVersion`` 留痕，保证「数据来源不同、入库口径完全一致」。
+    """
+    total = 0
+    new = 0
+    seen_ids: set[str] = set()
+    protected_fields = _approved_bank_fields(db) if cfg.category == "bank" else {}
+
+    def on_page(page, meta):
+        nonlocal total, new
+        names: list[str] = []
+        added = 0
+        for poi in page.pois:
+            item = (_normalize_bank(poi) if cfg.category == "bank"
+                    else _normalize_community(poi))
+            pid = item["poi_id"]
+            if not pid or pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            names.append(item["name"])
+            inserted = (_upsert_bank(db, item, protected_fields=protected_fields)
+                        if cfg.category == "bank" else _upsert_community(db, item))
+            if inserted:
+                new += 1
+                added += 1
+        total += len(page.pois)
+        try:
+            db.commit()
+        except IntegrityError as e:  # noqa: BLE001
+            db.rollback()
+            logger.warning("网页抓取本页写入冲突，已跳过: %s", e)
+        return added, names
+
+    def progress(payload):
+        prog.update(
+            progress=payload.get("progress"),
+            step=payload.get("step"),
+            items=payload.get("items"),
+            log=payload.get("log"),
+            total=total, new=new,
+        )
+
+    _, err = await web_crawler.crawl_web_pages(cfg, on_page, progress)
+    return total, new, err
+
+
 def run_crawl(category: str, city: str | None = None, district: str | None = None,
-              keyword: str | None = None, trigger_type: str = "manual") -> int:
+              keyword: str | None = None, trigger_type: str = "manual",
+              source: str = "amap", max_pages: int = 20,
+              interval_ms: int = 1000, targets: list[str] | None = None) -> int:
     """同步入口：创建一个抓取任务并执行（供 API / 定时器调用）。
+
+    ``source`` 选择数据源（amap / web / seed），``max_pages`` 与 ``interval_ms``
+    是网页爬虫的可配置旋钮，``targets`` 可显式指定公开列表页。所有配置都会
+    写进 crawl_tasks.config_json，界面上可逐项核对「本次到底爬了什么」。
 
     返回 crawl_tasks.id。实际抓取在后台事件循环里跑（FastAPI 用 asyncio.to_thread）。
     有界并发：开头尝试非阻塞获取抓取槽位（1 执行 + 1 等待），拿不到立即抛
@@ -546,6 +739,12 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
     slot_transferred = False
     try:
         city = city or settings.AMAP_CITY
+        cfg = CrawlConfig(
+            source=source, category=category, city=city,
+            district=district or "", keyword=keyword or "",
+            max_pages=max_pages, interval_ms=interval_ms,
+            targets=list(targets or []), trigger_type=trigger_type,
+        )
         remaining = _quota_block_remaining()
         if remaining:
             # 快速失败：明确告诉调用方「不是系统坏了，是外部配额用完了」，
@@ -556,7 +755,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 task = CrawlTask(
                     category=category, city=city, district=district or "",
                     keyword=keyword or "", trigger_type=trigger_type, status="failed",
-                    source=_current_source(),
+                    source=cfg.source,
                     error=(f"高德日配额已耗尽（10044），已跳过本轮抓取；"
                            f"约 {remaining / 3600:.1f} 小时后自动恢复，或更换 Key 后重启服务"),
                     finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -575,7 +774,14 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 keyword=keyword or "",
                 trigger_type=trigger_type,
                 status="running",
-                source=_current_source(),
+                source=cfg.source,
+                source_label=(get_source(cfg.source).label
+                              if get_source(cfg.source) else cfg.source),
+                progress=0,
+                current_step="任务已创建，等待抓取槽位",
+                config_json=json.dumps(cfg.as_dict(), ensure_ascii=False),
+                log_json="[]",
+                items_json="[]",
             )
             db.add(task)
             db.commit()
@@ -586,40 +792,67 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
         # 在独立线程里跑 asyncio 事件循环，避免阻塞 FastAPI
         def _execute():
             _db = SessionLocal()
+            prog = None
             try:
-                # 抓取计划：[(区县, 关键词, POI 分类编码)]
-                # - 指定 keyword（反馈触发）→ 单次定向抓取
-                # - 指定 district（热点调度）→ 该区县全量抓取
-                # - 小区未指定区县 → 逐区县分别抓取，避免全城检索被中心城区挤占
-                if keyword:
-                    plan = [(district, keyword, None)]
-                elif category == "bank":
-                    scopes = [district] if district else [None]
-                    plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
-                else:
-                    scopes = [district] if district else DISTRICTS
-                    plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
+                # 数据源 override 必须设在后台线程里：_current_source() 走
+                # threading.local，这样任务表 / 版本表 / 每条 POI 的 source 才一致。
+                _progress_local.source_override = cfg.source
+                _progress_local.hook = None
+                prog = CrawlProgress(task_id, cfg)
+                _progress_local.hook = prog
 
                 total = 0
                 new = 0
-                errors = []
-                labels = []
+                errors: list[str] = []
+                labels: list[str] = []
                 quota_hit = False
-                for d, kw, poi_types in plan:
-                    labels.append(f"{d or city}:{kw or poi_types}")
-                    t, n, err = asyncio.run(
-                        _crawl_keyword(_db, kw, city, category, district=d, poi_types=poi_types)
-                    )
-                    total += t
-                    new += n
-                    if err:
-                        errors.append(f"{d or city}/{kw or poi_types}: {err}")
-                    _db.commit()
-                    if _is_quota_error(err):
-                        # 日配额耗尽后继续跑剩下十几个关键词毫无意义，直接收尾
-                        _mark_quota_exhausted()
-                        quota_hit = True
-                        break
+                plan: list[tuple] = []
+
+                if cfg.source == "web":
+                    # 合规网页爬虫：逐页抓取，进度 / 抓取内容 / 合规检查日志实时回写
+                    prog.update(step="正在合规预检（域名白名单 / robots.txt）",
+                                log="开始网页采集：单线程串行，遵守 Crawl-delay，禁止暴力抓取")
+                    total, new, web_err = asyncio.run(_crawl_web(_db, cfg, prog))
+                    if web_err:
+                        errors.append(web_err)
+                    labels = [f"web:{cfg.category}:{t}" for t in
+                              (cfg.targets or ["离线演示镜像"])]
+                else:
+                    # 官方 API / 离线种子：原有抓取计划，保持零回归
+                    # - 指定 keyword（反馈触发）→ 单次定向抓取
+                    # - 指定 district（热点调度）→ 该区县全量抓取
+                    # - 小区未指定区县 → 逐区县分别抓取，避免全城检索被中心城区挤占
+                    if keyword:
+                        plan = [(district, keyword, None)]
+                    elif category == "bank":
+                        scopes = [district] if district else [None]
+                        plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
+                    else:
+                        scopes = [district] if district else DISTRICTS
+                        plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
+
+                    for done, (d, kw, poi_types) in enumerate(plan, start=1):
+                        label = f"{d or city}:{kw or poi_types}"
+                        labels.append(label)
+                        t, n, err = asyncio.run(
+                            _crawl_keyword(_db, kw, city, category, district=d, poi_types=poi_types)
+                        )
+                        total += t
+                        new += n
+                        if err:
+                            errors.append(f"{d or city}/{kw or poi_types}: {err}")
+                        _db.commit()
+                        prog.update(
+                            progress=int(done * 100 / max(len(plan), 1)),
+                            step=f"({done}/{len(plan)}) {d or city} · {kw or poi_types or '全城'}",
+                            total=total, new=new,
+                            log=f"完成 {label}：解析 {t} 条，新增 {n} 条",
+                        )
+                        if _is_quota_error(err):
+                            # 日配额耗尽后继续跑剩下十几个关键词毫无意义，直接收尾
+                            _mark_quota_exhausted()
+                            quota_hit = True
+                            break
 
                 # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
                 failed = total == 0 and bool(errors)
@@ -632,7 +865,9 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     status="failed" if failed else "done",
                     detail={"total": total, "errors": errors[:3],
                             "quota_exhausted": quota_hit,
-                            "seed_mode": settings.SEED_CRAWL_MODE,
+                            "seed_mode": _seed_mode(),
+                            "source": cfg.source,
+                            "crawl_config": cfg.as_dict(),
                             "districts": [d for d, _, _ in plan if d]},
                 )
                 _db.add(version)
@@ -646,8 +881,12 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     task.new_count = new
                     task.error = error_text
                     task.version_id = version.id
+                    task.progress = 100
+                    task.current_step = "任务失败" if failed else "抓取完成"
                     task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     _db.commit()
+                if prog:
+                    prog.finish("failed" if failed else "done", error_text)
                 # 抓取完成（无论成败）后失效地图缓存：新增/更新的点位要立即反映到地图
                 from app.services import map_cache
                 map_cache.invalidate_map_cache()
@@ -661,7 +900,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 # 异常前循环里已按页 commit 过数据：必须写一条 failed 版本并失效
                 # 地图缓存，否则 ETag 不变，已落库的点位最长陈旧到下一次成功抓取。
                 version = DataVersion(
-                    source="amap", category=category, city=city,
+                    source=_current_source(), category=category, city=city,
                     keyword="抓取异常（部分数据可能已入库）",
                     record_count=0, status="failed",
                     detail={"error": safe[:1000]},
@@ -675,9 +914,14 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     task.version_id = version.id
                     task.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     _db.commit()
+                if prog:
+                    prog.finish("failed", safe)
                 from app.services import map_cache
                 map_cache.invalidate_map_cache()
             finally:
+                # 清理线程局部进度钩子，避免同线程复用时污染下一次任务
+                _progress_local.hook = None
+                _progress_local.source_override = None
                 _db.close()
 
         def _run():
@@ -701,6 +945,57 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
     finally:
         if not slot_transferred:
             _crawl_slots.release()
+
+
+# ============ 界面可切换的「自动抓取」开关 ============
+# 原先只能改 .env 的 SCHEDULE_CRAWL_ENABLED 并重启容器；老师要求「可手动
+# 或自动触发，且有界面」，因此把开关落到 system_state，运营页 PUT 后 60 秒内
+# 调度器即生效，重启也不丢失。库里没有记录时回退 .env 默认值。
+SCHEDULE_STATE_KEY = "schedule_crawl_enabled"
+
+
+def get_schedule_enabled() -> bool:
+    """读取自动抓取开关；任何异常都回退环境变量，绝不阻断调度器。
+
+    部署级硬闸门：``SCHEDULE_CRAWL_ENABLED=false``（如 HA 备副本、额度紧张时
+    的全局关停）优先级高于界面开关。界面开关存在全局库里，若没有这道闸门，
+    双副本会同时跑定时抓取，白白翻倍消耗配额并制造重复任务。
+    """
+    if not settings.SCHEDULE_CRAWL_ENABLED:
+        return False
+    db = None
+    try:
+        db = SessionLocal()
+        row = db.get(SystemState, SCHEDULE_STATE_KEY)
+        if row is None or not (row.value or "").strip():
+            return bool(settings.SCHEDULE_CRAWL_ENABLED)
+        return row.value.strip().lower() in ("1", "true", "yes", "on")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取自动抓取开关失败，按环境变量处理: %s", _safe_error(e))
+        return bool(settings.SCHEDULE_CRAWL_ENABLED)
+    finally:
+        try:
+            if db is not None:
+                db.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def set_schedule_enabled(enabled: bool) -> bool:
+    """持久化自动抓取开关，返回设置后的值。"""
+    db = SessionLocal()
+    try:
+        row = db.get(SystemState, SCHEDULE_STATE_KEY)
+        if row is None:
+            db.add(SystemState(key=SCHEDULE_STATE_KEY,
+                               value="true" if enabled else "false"))
+        else:
+            row.value = "true" if enabled else "false"
+        db.commit()
+        logger.info("自动抓取开关已设为 %s（界面操作，跨重启生效）", enabled)
+        return enabled
+    finally:
+        db.close()
 
 
 def recover_interrupted_crawl_tasks() -> int:

@@ -6,6 +6,7 @@
 - data_version 表记录每次抓取/更新的版本与来源，满足「数据版本管理」
 - crawl_task 表记录抓取任务（定时/手动），支持增量与去重
 - correction 表承载用户纠错/补充，进入审核队列
+- data_edit 表记录管理端人工录入 / 直接编辑的字段级变更留痕（改前改后）
 - query_log 表记录用户查询行为，用于优化抓取策略（热门区域优先更新）
 - 高德返回的营业时间(opentime2)、服务类型(type)、地址等文本长度不可控，
   易超过 varchar(128) 导致批量 INSERT 抛 StringDataRightTruncation，
@@ -80,6 +81,14 @@ class Community(Base):
     property_fee = Column(Float, nullable=True)  # 物业费（元/㎡/月）
     facilities = Column(JSONB, default=list)  # 周边配套（学校/医院/地铁等）
     source = Column(String(64), default="amap")
+    # ---- 房价来源追溯（三层优先级：user_verified > crawled > estimated）----
+    # price_origin 与 source 分开：source 沿用原有「数据行来源」语义并新增
+    # crawled 取值（使 estate_service 的 force 重估天然不覆盖真实采集价），
+    # price_origin 专门回答「界面上这个均价是哪来的」，避免与 POI 来源混淆。
+    price_origin = Column(String(32), default="", index=True)
+    price_as_of = Column(String(32), default="")       # 数据期，如 2026-10
+    price_ref_url = Column(Text, default="")           # 脱敏后的公开来源页
+    price_sample_count = Column(Integer, default=0)   # 挂牌 / 样本套数
     version_id = Column(Integer, default=0)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=_utcnow)
@@ -116,9 +125,18 @@ class CrawlTask(Base):
     new_count = Column(Integer, default=0)
     error = Column(Text, default="")
     version_id = Column(Integer, default=0)
-    # 数据来源：amap=真实高德抓取 / seed=离线演示种子（fixture，与高德响应同构）。
-    # 种子模式下任务在列表里显式带 seed 标记，绝不伪装成线上真实抓取。
+    # 数据来源：amap=官方 API / web=合规网页爬虫 / seed=离线演示种子 /
+    # manual=人工录入。种子与网页源都显式标注，绝不伪装成官方 API 抓取。
     source = Column(String(64), default="amap")
+    source_label = Column(String(128), default="")
+    # 抓取过程实时可见：progress 百分比、current_step 当前步骤、
+    # items_json 最近抓到的 POI 名称、log_json 合规检查与逐页日志、
+    # config_json 本次任务的可配置参数（供评委核对「爬了什么、怎么爬的」）。
+    progress = Column(Integer, default=0)
+    current_step = Column(Text, default="")
+    items_json = Column(Text, default="[]")
+    log_json = Column(Text, default="[]")
+    config_json = Column(Text, default="{}")
     created_at = Column(DateTime, default=_utcnow)
     finished_at = Column(DateTime, nullable=True)
 
@@ -172,3 +190,69 @@ class SystemState(Base):
     key = Column(String(64), primary_key=True)
     value = Column(Text, default="")
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class PriceQuote(Base):
+    """房价采集原始凭证表：每条真实采集价都可追溯到具体公开页面。
+
+    与 ``communities.avg_price`` 的关系是「凭证 → 现价」：主表只保留当前
+    生效的一条均价，本表保留历次采集的全部原始记录（含历史数据期、
+    未匹配到主表小区的记录），因此价格趋势、来源核对与去重都有据可查。
+
+    合规：只存小区级公开汇总均价，不含任何房源明细 / 业主 / 联系方式；
+    ``source_url`` 已脱敏（去掉查询串与 Key）；``signature`` 保证重复
+    采集不会产生重复凭证。
+    """
+    __tablename__ = "price_quotes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    community_id = Column(Integer, nullable=True, index=True)  # 匹配到的 communities.id
+    poi_id = Column(String(64), default="", index=True)
+    name = Column(Text, nullable=False, index=True)
+    city = Column(String(64), default="", index=True)
+    district = Column(String(64), default="", index=True)
+    avg_price = Column(Float, nullable=False)             # 元/㎡
+    price_low = Column(Float, nullable=True)
+    price_high = Column(Float, nullable=True)
+    listing_count = Column(Integer, nullable=True)        # 挂牌 / 样本套数
+    built_year = Column(Integer, nullable=True)
+    price_kind = Column(String(32), default="listing")   # listing / transaction / reference
+    as_of = Column(String(32), default="", index=True)   # 数据期 YYYY-MM
+    source_url = Column(Text, default="")                # 脱敏后的公开来源页
+    source_site = Column(String(128), default="")
+    source_key = Column(String(32), default="price_web")
+    crawl_task_id = Column(Integer, default=0, index=True)
+    matched = Column(Boolean, default=False)             # 是否匹配到主表小区
+    applied = Column(Boolean, default=False)             # 是否已回写主表（人工核实价不覆盖）
+    signature = Column(String(64), unique=True, index=True, nullable=False)
+    captured_at = Column(DateTime, default=_utcnow, index=True)
+
+
+class DataEdit(Base):
+    """主表变更审计表：管理端人工录入 / 直接编辑的字段级留痕。
+
+    赛题四宣讲明确追问「每条银行和房产信息能不能编辑、编辑入口在哪里」，
+    只靠 ``corrections`` 审核队列不够：那是「用户提议 → 管理员审核」的间接
+    路径，且只记录用户声称的新值。本表补上管理端直接写主表的可追溯性：
+
+    - ``action`` 区分 create（人工录入一条新 POI）与 update（改已有 POI）；
+    - ``changes_json`` 逐字段保存改前 / 改后与中文名，不含主键/版本等内部列；
+    - ``source='manual'`` 与 ``crawl_tasks.source`` 的 amap / web / seed 并列，
+      让「这条数据是爬虫来的还是人工录入的」在界面和审计里都能直接回答。
+
+    只存字段名与值，不存操作者 IP / UA 等可识别个人信息；``actor`` 是演示用
+    的显示名（默认 admin），便于初赛界面说明「谁改的」。
+    """
+
+    __tablename__ = "data_edits"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    target_type = Column(String(32), default="bank", index=True)   # bank / community
+    target_id = Column(Integer, default=0, index=True)
+    poi_name = Column(Text, default="")
+    action = Column(String(16), default="update", index=True)      # create / update
+    changes_json = Column(Text, default="[]")                     # [{field,label,old,new}]
+    reason = Column(Text, default="")                              # 本次修改说明
+    actor = Column(String(64), default="admin")
+    source = Column(String(32), default="manual", index=True)
+    created_at = Column(DateTime, default=_utcnow, index=True)

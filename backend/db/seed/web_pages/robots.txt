@@ -1,0 +1,9 @@
+# 离线演示镜像的 robots.txt
+# 爬虫会真实读取并遵守本文件：Allow / Disallow / Crawl-delay 均参与合规判定。
+# Crawl-delay: 1 表示每页之间至少间隔 1 秒，演示「禁止暴力抓取」的限速行为。
+User-agent: *
+Allow: /
+Disallow: /banks/private/
+Disallow: /communities/private/
+Disallow: /prices/private/
+Crawl-delay: 1

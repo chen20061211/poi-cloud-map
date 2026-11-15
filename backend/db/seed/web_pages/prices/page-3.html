@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>小区均价公开汇总 · 第 3 页（离线演示镜像）</title>
+</head>
+<body>
+  <h1>住宅小区均价公开汇总（第 3 页 · 含历史期与待清洗数据）</h1>
+  <p>本页特意包含重复条目、越界单价、倒置区间、异常年代与未收录小区，用于演示采集器的去重、合理性清洗与未匹配留痕。</p>
+  <table>
+    <thead><tr><th>小区</th><th>区县</th><th>参考均价</th><th>区间</th><th>挂牌套数</th><th>建成年代</th><th>数据期</th></tr></thead>
+    <tbody>
+      <!-- 历史期：用于价格趋势统计 -->
+      <tr class="price-row" data-name="万科城" data-city="深圳市" data-district="龙岗区" data-price="50500" data-price-low="47000" data-price-high="55000" data-listing-count="33" data-built-year="2005" data-as-of="2026-09" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>万科城</td><td>龙岗区</td><td>50500 元/㎡</td><td>47000~55000</td><td>33</td><td>2005</td><td>2026-09</td>
+      </tr>
+      <tr class="price-row" data-name="华润城润府" data-city="深圳市" data-district="南山区" data-price="115000" data-price-low="106000" data-price-high="126000" data-listing-count="49" data-built-year="2016" data-as-of="2026-09" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>华润城润府</td><td>南山区</td><td>115000 元/㎡</td><td>106000~126000</td><td>49</td><td>2016</td><td>2026-09</td>
+      </tr>
+      <!-- 与第 1 页完全重复：应被去重 -->
+      <tr class="price-row" data-name="万科城" data-city="深圳市" data-district="龙岗区" data-price="52000" data-price-low="48000" data-price-high="57000" data-listing-count="36" data-built-year="2005" data-as-of="2026-10" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>万科城（重复）</td><td>龙岗区</td><td>52000 元/㎡</td><td>48000~57000</td><td>36</td><td>2005</td><td>2026-10</td>
+      </tr>
+      <!-- 越界单价：应被合理性闸门剔除，绝不入库 -->
+      <tr class="price-row" data-name="异常测试盘" data-city="深圳市" data-district="南山区" data-price="999999" data-price-low="900000" data-price-high="1100000" data-listing-count="1" data-built-year="2020" data-as-of="2026-10" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>异常测试盘</td><td>南山区</td><td>999999 元/㎡</td><td>—</td><td>1</td><td>2020</td><td>2026-10</td>
+      </tr>
+      <!-- 区间写反：清洗时纠正，不丢整条 -->
+      <tr class="price-row" data-name="桃源村" data-city="深圳市" data-district="南山区" data-price="70000" data-price-low="76000" data-price-high="64000" data-listing-count="60" data-built-year="1998" data-as-of="2026-09" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>桃源村（历史）</td><td>南山区</td><td>70000 元/㎡</td><td>64000~76000</td><td>60</td><td>1998</td><td>2026-09</td>
+      </tr>
+      <!-- 异常年代：置空但保留价格 -->
+      <tr class="price-row" data-name="星河丹堤" data-city="深圳市" data-district="罗湖区" data-price="66500" data-price-low="61000" data-price-high="73000" data-listing-count="38" data-built-year="1899" data-as-of="2026-09" data-kind="listing" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>星河丹堤（历史）</td><td>罗湖区</td><td>66500 元/㎡</td><td>61000~73000</td><td>38</td><td>—</td><td>2026-09</td>
+      </tr>
+      <!-- 名称在小区主表中不存在：只留凭证，不做张冠李戴的关联 -->
+      <tr class="price-row" data-name="演示·未收录小区" data-city="深圳市" data-district="坪山区" data-price="31000" data-price-low="28000" data-price-high="35000" data-listing-count="12" data-built-year="2021" data-as-of="2026-10" data-kind="reference" data-site="公开挂牌信息汇总（演示镜像）">
+        <td>演示·未收录小区</td><td>坪山区</td><td>31000 元/㎡</td><td>28000~35000</td><td>12</td><td>2021</td><td>2026-10</td>
+      </tr>
+    </tbody>
+  </table>
+  <!-- 无 rel="next"：翻页到此结束 -->
+  <p>已到最后一页。</p>
+</body>
+</html>

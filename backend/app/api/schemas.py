@@ -60,9 +60,12 @@ class BankRow(_Row):
 class CommunityRow(_Row):
     """住宅小区（列表查询 ``/poi/communities`` 的 items）。
 
-    ``avg_price`` / ``built_year`` / ``property_fee`` 高德不返回，由
-    ``estate_service`` 按公开板块基准合规预估，``source="estimated"``；
-    ``price_low`` / ``price_high`` 是经验波动带、``confidence`` 是启发式评分，
+    均价有三层来源，优先级 ``user_verified > crawled > estimated``：
+    ``crawled`` 为公开汇总页合规采集的真实参考均价（有 price_quotes 原始凭证），
+    ``estimated`` 为 ``estate_service`` 按公开板块基准的合规预估（兜底），
+    ``user_verified`` 为用户纠错并审核通过的真实价（最高优先）。
+    实采 / 核实行的 ``price_low``/``price_high`` 是页面给出的价格区间而非经验
+    波动带，``confidence`` 为 1.0；估算行两者才是经验带与启发式评分，
     均不等同于统计意义上的置信区间 / 置信度。
     """
 
@@ -82,7 +85,11 @@ class CommunityRow(_Row):
     confidence: float | None = Field(None, description="启发式可信度 0~1，非统计置信度")
     property_fee: float | None = Field(None, description="物业费，元/㎡·月")
     facilities: list[dict] = Field(default_factory=list, description="周边配套（完整列表）")
-    source: str | None = Field(None, description="estimated / user_verified / amap / seed")
+    source: str | None = Field(None, description="crawled / estimated / user_verified / amap / web / seed / manual（人工录入）")
+    price_origin: str | None = Field(None, description="均价来源：crawled / estimated / user_verified / 空")
+    price_as_of: str | None = Field(None, description="实采数据期，如 2026-10")
+    price_ref_url: str | None = Field(None, description="脱敏后的公开来源页")
+    price_sample_count: int | None = Field(None, description="挂牌 / 样本套数")
     version_id: int | None = Field(None)
     is_active: bool | None = Field(None)
     created_at: str | None = Field(None)

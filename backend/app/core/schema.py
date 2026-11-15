@@ -21,8 +21,23 @@ COLUMN_PATCHES = {
         ("price_low", "FLOAT"),
         ("price_high", "FLOAT"),
         ("confidence", "FLOAT"),
+        # 房价来源追溯：真实采集价 / 数据期 / 来源页 / 样本数
+        ("price_origin", "VARCHAR(32) DEFAULT ''"),
+        ("price_as_of", "VARCHAR(32) DEFAULT ''"),
+        ("price_ref_url", "TEXT DEFAULT ''"),
+        ("price_sample_count", "INTEGER DEFAULT 0"),
     ],
-    "crawl_tasks": [("source", "VARCHAR(64) DEFAULT 'amap'")],
+    # 多源采集与「抓取过程可见」新增列：旧库靠 ensure_columns 幂等补齐，
+    # create_all 不会修改已存在的表，因此这里必须与 models/poi.py 同步。
+    "crawl_tasks": [
+        ("source", "VARCHAR(64) DEFAULT 'amap'"),
+        ("source_label", "VARCHAR(128) DEFAULT ''"),
+        ("progress", "INTEGER DEFAULT 0"),
+        ("current_step", "TEXT DEFAULT ''"),
+        ("items_json", "TEXT DEFAULT '[]'"),
+        ("log_json", "TEXT DEFAULT '[]'"),
+        ("config_json", "TEXT DEFAULT '{}'"),
+    ],
 }
 
 
