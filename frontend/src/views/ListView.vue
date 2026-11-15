@@ -35,6 +35,7 @@
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
         <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV`">导出 CSV</a>
         <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
+        <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
       </div>
     </div>
 
@@ -123,6 +124,14 @@
       @saved="onPoiSaved"
     />
 
+    <!-- CSV 批量人工录入：模板、逐行校验、错误行报告在同一次操作里完成 -->
+    <PoiImportDialog
+      :open="importOpen"
+      :target-type="type"
+      @close="importOpen = false"
+      @imported="onImported"
+    />
+
     <!-- 反馈弹窗 -->
     <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
       <div class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`">
@@ -161,6 +170,7 @@ import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
 import PoiEditDrawer from '../components/PoiEditDrawer.vue'
+import PoiImportDialog from '../components/PoiImportDialog.vue'
 
 // load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
 const listGate = createRequestGate()
@@ -217,6 +227,7 @@ const feedback = ref({ visible: false, item: {}, targetType: '', field: 'name', 
 // 人工录入 / 直接编辑抽屉。targetType 在打开时快照，抽屉开着时切换列表
 // 的「银行 / 小区」标签也不会把一次编辑写到另一张表。
 const edit = ref({ open: false, mode: 'edit', targetType: 'bank', item: {} })
+const importOpen = ref(false)
 
 function openEdit(item) {
   edit.value = { open: true, mode: 'edit', targetType: type.value, item }
@@ -233,11 +244,24 @@ function onPoiSaved({ mode, result }) {
     // 新建记录会被当前筛选条件挡住时，回到第 1 页最容易被看到
     page.value = 1
     showToast('success', `人工录入成功，已写入 ${changed.length} 个字段并留痕`)
+  } else if (mode === 'deactivate') {
+    showToast('success', '已停用该记录；数据未删除，可在「数据运营 → 已停用记录」恢复')
   } else if (!changed.length) {
     showToast('success', '没有字段发生变化，未产生编辑留痕')
   } else {
     showToast('success', `已保存 ${changed.length} 个字段：${changed.join('、')}`)
   }
+  load()
+}
+
+function onImported(res) {
+  page.value = 1
+  const failed = res?.failed || 0
+  showToast(
+    failed ? 'error' : 'success',
+    `批次 ${res?.batch_id || ''}：成功 ${res?.created || 0} 条，失败 ${failed} 条`
+      + (failed ? '（错误行号见弹窗，可改完只重传错误行）' : ''),
+  )
   load()
 }
 

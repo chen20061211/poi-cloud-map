@@ -8,7 +8,12 @@
 本服务补齐另外两条路径，并把「可追溯」做到字段级：
 
 - **人工录入**：``create_poi`` 直接新建银行 / 小区，``source='manual'``；
+  ``import_service`` 基于它批量导入 CSV，逐行校验、逐行留痕；
 - **直接编辑**：``update_poi`` 按字段白名单修改主表，逐字段记录改前 / 改后；
+- **停用 / 恢复**：``set_active`` 显式切换 ``is_active``，``list_inactive`` 让停用记录
+  仍可在管理端找回（公共查询只显示有效行，停用后不能就此「失联」）；
+- **乐观锁**：每次写操作递增 ``revision``，界面回传 ``expected_revision``，
+  两人同时编辑时后提交者收到 409 而不是静默覆盖对方；
 - 每次写操作都写一条 ``DataEdit`` 审计、一条 ``DataVersion``，并失效地图缓存。
 
 与房价三层优先级的关系（重点，避免把实采价悄悄改坏）：
@@ -50,6 +55,10 @@ class PoiNotFound(LookupError):
 
 class DuplicatePoi(Exception):
     """同名同区县的有效 POI 已存在，拒绝重复人工录入。"""
+
+
+class EditConflict(Exception):
+    """乐观锁冲突：打开表单后被别人改过，拒绝用旧版本覆盖新数据。"""
 
 
 def _utcnow():
@@ -199,6 +208,27 @@ def _same(old, new) -> bool:
     return old == new
 
 
+def _check_revision(obj, expected) -> int:
+    """返回当前乐观锁版本号；界面回传的旧版本与库中不符时抛冲突。
+
+    ``expected=None`` 表示调用方不参与并发控制（脚本 / 旧客户端），此时只
+    返回当前版本。旧库补列前或单测轻量桩对象没有 ``revision``，按 1 处理。
+    """
+    current = int(getattr(obj, "revision", 1) or 1)
+    if expected is None:
+        return current
+    try:
+        want = int(expected)
+    except (TypeError, ValueError) as exc:
+        raise EditValidationError("expected_revision 须为整数") from exc
+    if want != current:
+        raise EditConflict(
+            f"该记录已被其他人修改（当前版本 {current}，打开表单时是 {want}），"
+            "请刷新后重新编辑，避免覆盖已有改动"
+        )
+    return current
+
+
 def _serialize(obj) -> dict:
     return (poi_service._bank_to_dict(obj) if isinstance(obj, Bank)
             else poi_service._community_to_dict(obj))
@@ -335,9 +365,13 @@ def _apply_price_verification(obj: Community) -> None:
 
 
 def update_poi(db: Session, target_type: str, target_id: int, fields: dict,
-               reason: str = "", actor: str = "admin") -> dict:
+               reason: str = "", actor: str = "admin",
+               expected_revision: int | None = None) -> dict:
     """直接编辑一条主表记录：只改传入字段，逐字段记录改前 / 改后。
 
+    ``expected_revision`` 为打开表单时读到的版本号；不传则跳过校验（兼容
+    脚本调用与旧客户端）。传了但和库中不一致说明期间有人改过，抛
+    ``EditConflict`` 由接口转 409，避免「后保存的人静默盖掉先保存的人」。
     没有任何字段真正变化时直接返回空变更，不写审计、不制造噪声版本记录。
     """
     if target_type not in _MODELS:
@@ -354,6 +388,7 @@ def update_poi(db: Session, target_type: str, target_id: int, fields: dict,
     obj = db.get(_MODELS[target_type], int(target_id))
     if obj is None:
         raise PoiNotFound(f"{_LABELS[target_type]} id={target_id} 不存在")
+    current_revision = _check_revision(obj, expected_revision)
 
     values = {k: _coerce(target_type, k, v) for k, v in fields.items()}
     changes = []
@@ -370,6 +405,7 @@ def update_poi(db: Session, target_type: str, target_id: int, fields: dict,
 
     if target_type == "community" and any(c["field"] == "avg_price" for c in changes):
         _apply_price_verification(obj)
+    obj.revision = current_revision + 1
     obj.updated_at = _utcnow()
 
     _write_audit(db, target_type=target_type, target_id=obj.id, poi_name=obj.name,
@@ -422,3 +458,70 @@ def edit_trace(db: Session, target_type: str, target_id: int) -> dict:
         "target_type": target_type, "target_id": int(target_id),
         "items": items, "total": len(items),
     }
+
+
+def set_active(db: Session, target_type: str, target_id: int, enabled: bool,
+               reason: str = "", actor: str = "admin",
+               expected_revision: int | None = None) -> dict:
+    """停用 / 恢复一条主表记录，留痕规格与直接编辑完全一致。
+
+    公共查询、地图、统计与 CSV 导出都只取 ``is_active=True``，所以停用后
+    记录会从正常界面消失；本服务与 ``list_inactive`` 一起保证管理端仍能
+    找到并恢复它，不会「停用即失联」。停用不删除任何行，房价原始凭证、
+    历史审计与变更版本全部保留。
+    """
+    if target_type not in _MODELS:
+        raise EditValidationError("不支持的数据类型，仅支持 bank / community")
+    obj = db.get(_MODELS[target_type], int(target_id))
+    if obj is None:
+        raise PoiNotFound(f"{_LABELS[target_type]} id={target_id} 不存在")
+    current_revision = _check_revision(obj, expected_revision)
+
+    old = bool(getattr(obj, "is_active", True))
+    new = bool(enabled)
+    if old == new:
+        return {"item": _serialize(obj), "action": "active", "changed": []}
+
+    obj.is_active = new
+    obj.revision = current_revision + 1
+    obj.updated_at = _utcnow()
+    action = "activate" if new else "deactivate"
+    word = "恢复" if new else "停用"
+    changes = [{"field": "is_active", "label": "是否有效", "old": old, "new": new}]
+    _write_audit(db, target_type=target_type, target_id=obj.id, poi_name=obj.name,
+                 action="update", changes=changes,
+                 reason=reason or f"{word}该记录", actor=actor)
+    _write_version(db, target_type=target_type, obj=obj, action=action,
+                   changed_fields=["is_active"])
+    db.commit()
+    _invalidate_cache()
+    logger.info("%s %s id=%s", word, target_type, obj.id)
+    return {"item": _serialize(obj), "action": action, "changed": ["is_active"]}
+
+
+def list_inactive(db: Session, target_type: str | None = None,
+                  limit: int = 100) -> dict:
+    """管理端「已停用记录」清单：公共查询看不到，但这里能找回并恢复。"""
+    types = [target_type] if target_type in _MODELS else list(_MODELS)
+    cap = max(1, min(int(limit), 200))
+    items: list[dict] = []
+    for t in types:
+        model = _MODELS[t]
+        rows = (db.query(model).filter(model.is_active.is_(False))
+                .order_by(model.id.desc()).limit(cap).all())
+        for obj in rows:
+            row = _serialize(obj)
+            row["target_type"] = t
+            items.append(row)
+    return {"items": items, "total": len(items), "limit": cap}
+
+
+def edits_for_export(db: Session, target_type: str | None = None,
+                     limit: int = 10000) -> list[dict]:
+    """变更审计导出数据源：与界面列表同源，只是放开条数上限。"""
+    q = db.query(DataEdit)
+    if target_type in _MODELS:
+        q = q.filter(DataEdit.target_type == target_type)
+    rows = (q.order_by(DataEdit.id.desc())
+            .limit(max(1, min(int(limit), 10000))).all())
+    return [_edit_to_dict(r) for r in rows]

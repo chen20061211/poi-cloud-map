@@ -208,6 +208,9 @@ def _bank_to_dict(b: Bank) -> dict:
         "business_hours": b.business_hours, "phone": b.phone,
         "tags": b.tags or [], "source": b.source,
         "version_id": b.version_id, "is_active": b.is_active,
+        # 乐观锁版本号：编辑抽屉提交时回传 expected_revision，防两人并发改互相覆盖。
+        # getattr 兜底兼容旧库补列前的对象与单测轻量桩对象。
+        "revision": getattr(b, "revision", 1) or 1,
         "created_at": iso_utc(b.created_at),
         "updated_at": iso_utc(b.updated_at),
     }
@@ -233,6 +236,7 @@ def _community_to_dict(c: Community) -> dict:
         "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
         "version_id": c.version_id,
         "is_active": c.is_active,
+        "revision": getattr(c, "revision", 1) or 1,
         "created_at": iso_utc(c.created_at),
         "updated_at": iso_utc(c.updated_at),
     }

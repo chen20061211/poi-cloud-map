@@ -59,7 +59,7 @@ export function clearAdminToken() {
 // 可在未配置令牌时直接禁用匿名写操作，避免默认放行。
 const ADMIN_READ_PATHS = [
   '/poi/crawl/tasks', '/poi/prices/tasks', '/poi/corrections', '/poi/data-versions',
-  '/poi/edits',
+  '/poi/edits', '/poi/inactive', '/poi/export/data-edits.csv',
 ]
 
 function needsAdminToken(config) {
@@ -327,4 +327,50 @@ export function fetchEdits(params = {}) {
 
 export function fetchEditTrace(targetType, id) {
   return http.get(`/poi/edits/${targetType}/${id}`).then((r) => r.data)
+}
+
+// ============ CSV 批量人工录入 / 停用恢复 / 审计导出 / 失败重跑 ============
+// 模板是公开只读的 CSV 附件，直接给 <a href> 下载；导入、停用、恢复都是写接口，
+// 拦截器会自动附带 X-Admin-Token。审计导出属管理端只读，用 blob 下载保证带令牌。
+export function importTemplateUrl(targetType = 'bank') {
+  return `/api/poi/import/template?target_type=${encodeURIComponent(targetType)}`
+}
+
+export function importCsv(targetType, csv, reason = '') {
+  return http.post(`/poi/import/${targetType}`, {
+    csv, reason, actor: 'admin',
+  }).then((r) => r.data)
+}
+
+export function setPoiActive(targetType, id, enabled, reason = '', expectedRevision) {
+  return http.post(`/poi/active/${targetType}/${id}`, {
+    enabled, reason, actor: 'admin',
+    expected_revision: expectedRevision == null ? undefined : expectedRevision,
+  }).then((r) => r.data)
+}
+
+export function fetchInactive(params = {}) {
+  return http.get('/poi/inactive', { params }).then((r) => r.data)
+}
+
+export function downloadEditsCsv(params = {}) {
+  return http.get('/poi/export/data-edits.csv', {
+    params, responseType: 'blob',
+  }).then((r) => {
+    const blob = new Blob([r.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'data-edits.csv'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
+  })
+}
+
+// 失败 / 中断的采集任务：复用原 config_json 重跑，不用重新手填一遍参数
+export function retryCrawlTask(id) {
+  return http.post(`/poi/crawl/tasks/${id}/retry`).then((r) => r.data)
 }

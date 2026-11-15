@@ -124,6 +124,11 @@
           <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
           <span class="t-time">{{ fmtTime(t.created_at) }}</span>
           <span v-if="t.status === 'failed' && t.error" class="t-error" :title="t.error">{{ t.error }}</span>
+          <button v-if="t.status === 'failed'" class="btn btn-ghost t-retry"
+                  :disabled="retryingTaskId === t.id" :title="`用原配置重跑任务 ${t.id}`"
+                  @click.stop="retryTask(t)">
+            {{ retryingTaskId === t.id ? '重跑中…' : '重跑' }}
+          </button>
         </div>
       </div>
       <p v-if="tasksLoading" class="state-line" role="status">正在加载任务记录…</p>
@@ -244,7 +249,12 @@
     <div class="panel">
       <div class="panel-title-row">
         <h4>人工录入 / 直接编辑记录</h4>
-        <button class="btn btn-ghost" :disabled="editLoading" title="重新加载变更记录" @click="loadEdits">刷新</button>
+        <div class="panel-title-actions">
+          <button class="btn btn-ghost" :disabled="exportingEdits" title="导出字段级变更审计 CSV（含操作者与改前改后）" @click="exportEdits">
+            {{ exportingEdits ? '导出中…' : '导出变更记录 CSV' }}
+          </button>
+          <button class="btn btn-ghost" :disabled="editLoading" title="重新加载变更记录" @click="loadEdits">刷新</button>
+        </div>
       </div>
       <p class="hint">「列表查询」页的每条记录都可人工录入或直接编辑。这里按时间倒序列出逐字段改动（改前 → 改后）、操作者与说明；合规采集的原始价格凭证另见「房价采集」控制台。</p>
       <div class="edit-log" v-if="editLogs.length" role="list" aria-label="人工录入与编辑记录">
@@ -271,6 +281,34 @@
       </div>
       <p v-else-if="!editLogs.length" class="state-line empty">暂无人工录入 / 编辑记录，可到「列表查询」页试一次</p>
     </div>
+
+    <!-- 已停用记录：公共查询只显示有效行，这里补上管理端的反向视图。
+         停用不删行，历史审计与房价凭证都还在，恢复后数据原样回到列表和地图。 -->
+    <div class="panel">
+      <div class="panel-title-row">
+        <h4>已停用记录（可恢复）</h4>
+        <button class="btn btn-ghost" :disabled="inactiveLoading" title="重新加载已停用记录" @click="loadInactive">刷新</button>
+      </div>
+      <p class="hint">在「列表查询」编辑抽屉里点「停用此记录」后，该行不再出现在列表 / 地图 / 统计与导出中，但不会被删除；这里可逐条恢复，避免停用后记录失联。</p>
+      <div v-if="inactiveRows.length" class="inactive-list" role="list" aria-label="已停用记录">
+        <div v-for="row in inactiveRows" :key="`${row.target_type}-${row.id}`" class="inactive-row" role="listitem">
+          <span class="i-type">{{ row.target_type === 'bank' ? '银行网点' : '小区' }}</span>
+          <span class="i-name">{{ row.name }}</span>
+          <span class="i-district">{{ row.district || '—' }}</span>
+          <span class="v-time">{{ fmtTime(row.updated_at) }}</span>
+          <button class="btn btn-ghost" :disabled="restoringId === row.target_type + '-' + row.id"
+                  :title="`恢复「${row.name}」到列表与地图`" @click="restore(row)">
+            {{ restoringId === row.target_type + '-' + row.id ? '恢复中…' : '恢复' }}
+          </button>
+        </div>
+      </div>
+      <p v-if="inactiveLoading" class="state-line" role="status">正在加载已停用记录…</p>
+      <div v-else-if="inactiveError" class="state-line err" role="alert">
+        <span>{{ inactiveError }}</span>
+        <button class="btn btn-ghost" title="重新加载已停用记录" @click="loadInactive">重试</button>
+      </div>
+      <p v-else-if="!inactiveRows.length" class="state-line empty">暂无已停用记录</p>
+    </div>
   </div>
 </template>
 
@@ -283,6 +321,7 @@ import {
   getCrawlSchedule, setCrawlSchedule,
   fetchCorrections, reviewCorrection, submitCorrection,
   fetchDataVersions, setAdminToken, getAdminToken, fetchEdits,
+  retryCrawlTask, fetchInactive, setPoiActive, downloadEditsCsv,
 } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
@@ -333,6 +372,13 @@ const verError = ref('')
 const editLogs = ref([])
 const editLoading = ref(false)
 const editError = ref('')
+const exportingEdits = ref(false)
+// 失败任务重跑 / 已停用记录恢复
+const retryingTaskId = ref(null)
+const inactiveRows = ref([])
+const inactiveLoading = ref(false)
+const inactiveError = ref('')
+const restoringId = ref(null)
 
 // 管理令牌（仅本次会话）：sessionStorage，不写入 localStorage 的新键
 const adminTokenInput = ref(getAdminToken() || '')
@@ -353,6 +399,7 @@ onMounted(() => {
   loadCorrections()
   loadVersions()
   loadEdits()
+  loadInactive()
 })
 
 onBeforeUnmount(() => {
@@ -599,6 +646,64 @@ async function loadEdits() {
     editLogs.value = []
   } finally {
     editLoading.value = false
+  }
+}
+
+// 失败 / 中断任务：直接复用后端保存的 config_json 重跑，不用手填一遍参数
+async function retryTask(t) {
+  if (retryingTaskId.value != null) return
+  retryingTaskId.value = t.id
+  try {
+    const res = await retryCrawlTask(t.id)
+    showToast('success', `已按原配置重跑任务 ${t.id}，新任务号 ${res.task_id}`)
+    await loadTasks()
+  } catch (e) {
+    showToast('error', adminErrText(e, '重跑失败'))
+  } finally {
+    retryingTaskId.value = null
+  }
+}
+
+// 变更审计导出：管理端只读，用 blob 下载保证请求带上 X-Admin-Token
+async function exportEdits() {
+  if (exportingEdits.value) return
+  exportingEdits.value = true
+  try {
+    await downloadEditsCsv({})
+    showToast('success', '字段级变更记录 CSV 已导出')
+  } catch (e) {
+    showToast('error', adminErrText(e, '导出失败'))
+  } finally {
+    exportingEdits.value = false
+  }
+}
+
+async function loadInactive() {
+  inactiveLoading.value = true
+  inactiveError.value = ''
+  try {
+    const res = await fetchInactive({ limit: 100 })
+    inactiveRows.value = res.items || []
+  } catch (e) {
+    inactiveError.value = adminErrText(e, '已停用记录加载失败')
+    inactiveRows.value = []
+  } finally {
+    inactiveLoading.value = false
+  }
+}
+
+async function restore(row) {
+  const key = `${row.target_type}-${row.id}`
+  if (restoringId.value != null) return
+  restoringId.value = key
+  try {
+    await setPoiActive(row.target_type, row.id, true, '运营页恢复', row.revision)
+    showToast('success', `已恢复「${row.name}」，列表与地图已同步`)
+    await Promise.all([loadInactive(), loadEdits(), loadVersions()])
+  } catch (e) {
+    showToast('error', adminErrText(e, '恢复失败'))
+  } finally {
+    restoringId.value = null
   }
 }
 
@@ -876,6 +981,18 @@ function fmtTime(iso) {
 /* 人工录入 / 直接编辑的字段级变更审计 */
 .panel-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .panel-title-row h4 { margin-bottom: 0; }
+.panel-title-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.t-retry { padding: 3px 10px; font-size: 11px; margin-left: auto; }
+.inactive-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.inactive-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); font-size: 12px;
+}
+.i-type { padding: 2px 8px; border-radius: var(--radius-pill); font-size: 11px; background: var(--surface-2); color: var(--t3); }
+.i-name { font-weight: 600; color: var(--t1); }
+.i-district { color: var(--t3); }
+.inactive-row .v-time { margin-left: auto; }
 .edit-log { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .edit-row {
   padding: 10px 12px; background: var(--surface); border: 1px solid var(--border);

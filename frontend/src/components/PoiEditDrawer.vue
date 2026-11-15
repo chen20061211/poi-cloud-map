@@ -78,11 +78,15 @@
           </div>
         </div>
 
+        <p v-if="conflicted" class="ped-warn" role="status">检测到版本冲突：请关闭抽屉并刷新列表后重新编辑。</p>
         <footer class="ped-foot">
           <span class="ped-changed">{{ dirtyKeys.length ? `待保存 ${dirtyKeys.length} 个字段` : '暂无改动' }}</span>
           <div class="ped-actions">
+            <button v-if="mode === 'edit' && item && item.id" class="ped-btn danger"
+                    :disabled="saving || deactivating" title="停用后可在运营页恢复"
+                    @click="deactivate">{{ deactivating ? '停用中…' : '停用此记录' }}</button>
             <button class="ped-btn ghost" @click="close">取消</button>
-            <button class="ped-btn primary" :disabled="saving || loadingSchema" @click="save">
+            <button class="ped-btn primary" :disabled="saving || loadingSchema || conflicted" @click="save">
               {{ saving ? '保存中…' : (mode === 'create' ? '确认录入' : '保存修改') }}
             </button>
           </div>
@@ -96,7 +100,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
-  fetchEditFields, createPoi, updatePoi, fetchEditTrace, fetchHealth,
+  fetchEditFields, createPoi, updatePoi, fetchEditTrace, fetchHealth, setPoiActive,
 } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 
@@ -116,6 +120,8 @@ const form = ref({})
 const original = ref({})
 const reason = ref('')
 const saving = ref(false)
+const deactivating = ref(false)
+const conflicted = ref(false)  // 409 乐观锁冲突：禁止继续用旧版本覆盖
 const errorMsg = ref('')
 const history = ref([])
 const historyOpen = ref(false)
@@ -175,6 +181,7 @@ function resetForm() {
   original.value = base
   reason.value = ''
   errorMsg.value = ''
+  conflicted.value = false
   history.value = []
   historyOpen.value = false
   historyError.value = ''
@@ -274,7 +281,7 @@ function validateLocal(payload) {
 }
 
 async function save() {
-  if (saving.value || loadingSchema.value) return
+  if (saving.value || loadingSchema.value || conflicted.value) return
   errorMsg.value = ''
   const payload = buildPayload()
   const localError = validateLocal(payload)
@@ -286,6 +293,11 @@ async function save() {
   saving.value = true
   try {
     const body = { fields: payload, reason: reason.value.trim(), actor: 'admin' }
+    // 乐观锁：把打开抽屉时读到的 revision 回传，期间有人改过就由后端 409 拒绝，
+    // 而不是让后保存的人静默盖掉先保存的人。
+    if (props.mode === 'edit' && props.item?.revision != null) {
+      body.expected_revision = props.item.revision
+    }
     const res = props.mode === 'create'
       ? await createPoi(props.targetType, body)
       : await updatePoi(props.targetType, props.item.id, body)
@@ -294,11 +306,39 @@ async function save() {
     const status = e?.response?.status
     if (status === 401 || status === 503) {
       errorMsg.value = '管理端未授权：请到「数据运营」页填写 ADMIN_TOKEN（或由部署端开启本地演示模式）。'
+    } else if (status === 409 && String(e?.response?.data?.detail || '').includes('版本')) {
+      conflicted.value = true
+      errorMsg.value = '这条记录已被其他人修改（版本冲突），请关闭抽屉、刷新列表后重新编辑，避免覆盖对方改动。'
     } else {
       errorMsg.value = '保存失败：' + describeError(e, '请稍后重试')
     }
   } finally {
     saving.value = false
+  }
+}
+
+// 停用不等于删除：主表行、房价原始凭证与全部审计记录都保留，
+// 管理端「已停用记录」面板可随时恢复，避免停用后记录彻底失联。
+async function deactivate() {
+  if (props.mode !== 'edit' || !props.item?.id || deactivating.value) return
+  const name = props.item?.name || '该记录'
+  const ok = window.confirm(
+    `确认停用「${name}」？\n停用后不再出现在列表 / 地图 / 统计中，但数据不删除；`
+    + '可到「数据运营 → 已停用记录」一键恢复。',
+  )
+  if (!ok) return
+  deactivating.value = true
+  errorMsg.value = ''
+  try {
+    const res = await setPoiActive(
+      props.targetType, props.item.id, false,
+      reason.value.trim() || '界面停用', props.item?.revision,
+    )
+    emit('saved', { mode: 'deactivate', result: res, targetType: props.targetType })
+  } catch (e) {
+    errorMsg.value = '停用失败：' + describeError(e, '请稍后重试')
+  } finally {
+    deactivating.value = false
   }
 }
 
@@ -411,6 +451,8 @@ function fmtTime(s) {
   background: var(--surface); color: var(--t1);
 }
 .ped-btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.ped-btn.danger { color: var(--danger); border-color: var(--border-strong); }
+.ped-btn.danger:hover:not(:disabled) { background: var(--surface-muted); }
 .ped-btn:disabled { opacity: .55; cursor: not-allowed; }
 .ped-error {
   margin: 0; padding: 10px 20px; font-size: 12px; line-height: 1.6;

@@ -317,6 +317,79 @@ def get_crawl_task(task_id: int, db: Session = Depends(get_db)):
     return _task_payload(task, detail=True)
 
 
+@router.post("/crawl/tasks/{task_id}/retry",
+             summary="用原配置一键重跑失败的采集任务",
+             dependencies=[Depends(require_admin)])
+def retry_crawl_task(task_id: int, _rl: None = Depends(crawl_rate_limit),
+                     db: Session = Depends(get_db)):
+    """失败可恢复：直接复用 ``config_json`` 里那次任务的全套参数重跑。
+
+    老师追问「抓取过程要有界面展示」，过程可见的下一步就是失败后能处理：
+    服务重启会把中断任务标 failed 并写明「请重新触发抓取」，原来只能回运营页
+    手工把数据源、页数、间隔、目标 URL 重新填一遍。本接口按 ``category``
+    分派到 POI 抓取或房价采集，不改任何配置、不绕过合规护栏与有界槽位。
+    """
+    from app.models.poi import CrawlTask
+
+    task = db.get(CrawlTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
+    if task.status in ("pending", "running"):
+        raise HTTPException(status_code=409, detail="该任务仍在执行或排队，请勿重复触发")
+    if task.status != "failed":
+        raise HTTPException(status_code=409, detail="只有失败 / 中断的任务可以重跑")
+
+    try:
+        cfg = json.loads(task.config_json or "{}")
+    except (TypeError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict) or not cfg:
+        raise HTTPException(status_code=400, detail="该任务没有留存可复用的采集配置")
+
+    def _int(key: str, default: int) -> int:
+        try:
+            return int(cfg.get(key) or default)
+        except (TypeError, ValueError):
+            return default
+
+    raw_targets = cfg.get("targets")
+    if isinstance(raw_targets, (list, tuple)):
+        target_list = [str(t).strip() for t in raw_targets if str(t).strip()]
+    elif isinstance(raw_targets, str):
+        target_list = [t.strip() for t in raw_targets.split(";") if t.strip()]
+    else:
+        target_list = []
+    targets_arg: str | None = ";".join(target_list) or None
+    is_price = (task.category or "") == "price"
+
+    try:
+        if is_price:
+            from app.services import price_crawl_service as price_service
+            new_id = price_service.run_price_crawl(
+                city=cfg.get("city") or None,
+                district=cfg.get("district") or None,
+                keyword=cfg.get("keyword") or None,
+                max_pages=_int("max_pages", 20),
+                interval_ms=_int("interval_ms", 1000),
+                targets=targets_arg, trigger_type="retry",
+            )
+        else:
+            new_id = crawler.run_crawl(
+                cfg.get("category") or task.category or "bank",
+                cfg.get("city") or None, cfg.get("district") or None,
+                cfg.get("keyword") or None, trigger_type="retry",
+                source=cfg.get("source") or task.source or "web",
+                max_pages=_int("max_pages", 20),
+                interval_ms=_int("interval_ms", 1000),
+                targets=target_list or None,
+            )
+    except crawler.CrawlBusy as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+    return {"task_id": new_id, "status": "started", "retried_from": task_id,
+            "category": "price" if is_price else "poi"}
+
+
 # ============ 房产字段合规预估 ============
 @router.post("/estate/estimate", summary="为缺少房产字段的小区生成合规预估数据")
 def estimate_estate_fields(_: None = Depends(require_admin),

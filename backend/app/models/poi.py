@@ -53,6 +53,7 @@ class Bank(Base):
     tags = Column(JSONB, default=list)  # 附加标签
     source = Column(String(64), default="amap")  # 数据来源
     version_id = Column(Integer, default=0)  # 关联 data_version.id
+    revision = Column(Integer, default=1, nullable=False)  # 乐观锁：每次直接编辑 / 停用恢复 +1
     is_active = Column(Boolean, default=True)  # 是否有效（用户反馈关闭后置 False）
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -90,6 +91,7 @@ class Community(Base):
     price_ref_url = Column(Text, default="")           # 脱敏后的公开来源页
     price_sample_count = Column(Integer, default=0)   # 挂牌 / 样本套数
     version_id = Column(Integer, default=0)
+    revision = Column(Integer, default=1, nullable=False)  # 乐观锁：与 Bank 同语义
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)

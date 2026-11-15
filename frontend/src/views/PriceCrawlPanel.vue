@@ -113,6 +113,11 @@
         <span class="t-count">新增 {{ t.new_count }} / 共 {{ t.total_count }}</span>
         <span class="t-time">{{ fmtTime(t.created_at) }}</span>
         <span v-if="t.status === 'failed' && t.error" class="t-error" :title="t.error">{{ t.error }}</span>
+        <button v-if="t.status === 'failed'" class="btn btn-ghost t-retry"
+                :disabled="retryingTaskId === t.id" :title="`用原配置重跑任务 ${t.id}`"
+                @click.stop="retryTask(t)">
+          {{ retryingTaskId === t.id ? '重跑中…' : '重跑' }}
+        </button>
       </div>
     </div>
     <p v-else class="state-line empty">还没有房价采集记录</p>
@@ -124,7 +129,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   listPriceSources, triggerPriceCrawl, listPriceTasks, getPriceTask,
   listPriceQuotes, fetchPriceCoverage, exportUrl,
-  getPriceSchedule, setPriceSchedule,
+  getPriceSchedule, setPriceSchedule, retryCrawlTask,
 } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 
@@ -144,6 +149,7 @@ const taskItems = ref([])
 const taskLogs = ref([])
 const taskConfig = ref(null)
 const tasks = ref([])
+const retryingTaskId = ref(null)
 const coverage = ref(null)
 const quotes = ref([])
 const quoteTotal = ref(0)
@@ -218,6 +224,21 @@ async function loadTasks() {
     const data = await listPriceTasks()
     tasks.value = data.items || []
   } catch { /* 历史列表为辅助信息 */ }
+}
+
+// 失败 / 中断的房价任务：复用后端保存的原配置重跑，不重新手填参数
+async function retryTask(t) {
+  if (retryingTaskId.value != null) return
+  retryingTaskId.value = t.id
+  try {
+    const res = await retryCrawlTask(t.id)
+    notify(`已按原配置重跑任务 ${t.id}，新任务号 ${res.task_id}`)
+    await loadTasks()
+  } catch (e) {
+    notify('重跑失败：' + describeError(e, '请稍后重试'), true)
+  } finally {
+    retryingTaskId.value = null
+  }
 }
 async function loadSchedule() {
   try {
@@ -421,6 +442,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm); font-size: 12.5px;
 }
 .task-row.clickable { cursor: pointer; }
+.t-retry { padding: 3px 10px; font-size: 11px; }
 .t-cat { font-weight: 600; }
 .t-status { padding: 2px 9px; border-radius: 999px; font-size: 11px; }
 .t-status.done { background: rgba(22, 163, 74, 0.12); color: var(--success); }
