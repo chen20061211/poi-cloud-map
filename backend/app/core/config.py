@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     WEB_CRAWL_TIMEOUT: float = 10.0
     # 是否允许 http(s) 目标指向 127.0.0.1 / 内网（SSRF 防护，默认关闭）
     WEB_CRAWL_ALLOW_LOCAL: bool = False
+    # 端口白名单：http(s) 目标只允许这些端口（默认仅 80/443），拒绝借
+    # 白名单域名访问 whitelist.com:6379 之类内网服务的 SSRF。部署级锁定，
+    # 运营页 / 接口不可放宽，需改 .env 并重启。
+    WEB_CRAWL_ALLOWED_PORTS: str = "80,443"
 
     # ---- 房价采集（合规网页爬虫，独立于 POI 抓取）----
     # 房价是高德接口不返回的字段，改由公开汇总页合规采集；未配置目标时使用
@@ -77,14 +81,21 @@ class Settings(BaseSettings):
     # 审核接口鉴权：为空表示不启用（便于演示与纯净部署）；
     # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
     ADMIN_TOKEN: str = ""
-    # 未配置 ADMIN_TOKEN 时是否放行匿名审核：
-    # Python 裸跑（不经过 Compose / .env）默认 True，仅为本地直跑演示保留零依赖启动；
-    # 实际部署一律为 False：.env.example、docker-compose.yml 的 :-false 兜底、
-    # deploy.sh 的自动生成都把默认收紧为 fail-closed，未配置令牌就拒绝写操作。
-    # 换句话说「默认 fail-closed」指部署态；改这里不会改变已部署环境的行为。
-    ALLOW_ANONYMOUS_ADMIN: bool = True
+    # 未配置 ADMIN_TOKEN 时是否放行匿名审核 / 管理写操作：
+    # 默认 False（fail-closed）：Python 裸跑与公网部署都不再依赖 deploy.sh，
+    # 未配置令牌就拒绝写操作。需要匿名写的本地演示可显式设为 true；
+    # 回归测试统一在各 client fixture 里 monkeypatch 成 True，故改动默认值
+    # 不影响测试全绿。风险提示：True 会让任何能访问接口的人匿名写生产数据，
+    # 切勿在公网启用；部署态另有 .env.example / compose :-false 兜底与
+    # deploy.sh 自动生成的 ADMIN_TOKEN 双重收紧。
+    ALLOW_ANONYMOUS_ADMIN: bool = False
     # 允许的前端来源，逗号分隔；"*" 表示不限制（此时自动关闭 credentials）
     CORS_ORIGINS: str = "*"
+    # 反向代理场景的限流键：为 True 时 client_key 优先取 X-Forwarded-For
+    # 首段（nginx 同源反代可信任）。默认 False，直接用 request.client.host，
+    # 避免公网直连时任意伪造 XFF 绕过限流。只有确认边缘代理会「覆盖而非透传」
+    # 客户端自带 XFF 时才可打开。
+    TRUST_PROXY_HEADERS: bool = False
 
     # ---- 可选 AI 服务（辅助纠错审核）----
     # 不配置 LLM_API_KEY 时自动降级为本地规则引擎，系统功能不受影响。

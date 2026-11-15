@@ -54,7 +54,7 @@ class Bank(Base):
     source = Column(String(64), default="amap")  # 数据来源
     version_id = Column(Integer, default=0)  # 关联 data_version.id
     revision = Column(Integer, default=1, nullable=False)  # 乐观锁：每次直接编辑 / 停用恢复 +1
-    is_active = Column(Boolean, default=True)  # 是否有效（用户反馈关闭后置 False）
+    is_active = Column(Boolean, default=True, index=True)  # 是否有效（用户反馈关闭后置 False）
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -92,7 +92,7 @@ class Community(Base):
     price_sample_count = Column(Integer, default=0)   # 挂牌 / 样本套数
     version_id = Column(Integer, default=0)
     revision = Column(Integer, default=1, nullable=False)  # 乐观锁：与 Bank 同语义
-    is_active = Column(Boolean, default=True)
+    is_active = Column(Boolean, default=True, index=True)
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -109,7 +109,7 @@ class DataVersion(Base):
     record_count = Column(Integer, default=0)  # 影响记录数
     status = Column(String(32), default="done")  # running / done / failed
     detail = Column(JSONB, default=dict)  # 附加信息
-    created_at = Column(DateTime, default=_utcnow)
+    created_at = Column(DateTime, default=_utcnow, index=True)
 
 
 class CrawlTask(Base):
@@ -122,9 +122,13 @@ class CrawlTask(Base):
     district = Column(String(64), default="")
     keyword = Column(Text, default="")
     trigger_type = Column(String(32), default="manual")  # manual / scheduled / feedback
-    status = Column(String(32), default="pending", index=True)  # pending / running / done / failed
+    # pending / running / done / failed / cancelled（cancelled 由「停止采集」接口触发）
+    status = Column(String(32), default="pending", index=True)
     total_count = Column(Integer, default=0)
     new_count = Column(Integer, default=0)
+    updated_count = Column(Integer, default=0)   # 字段级融合命中的既有记录数
+    skipped_count = Column(Integer, default=0)   # 人工锁定 / 停用 / 合规跳过的条目数
+    cancel_requested = Column(Boolean, default=False)  # 协作式取消标志（每页检查）
     error = Column(Text, default="")
     version_id = Column(Integer, default=0)
     # 数据来源：amap=官方 API / web=合规网页爬虫 / seed=离线演示种子 /
@@ -139,8 +143,42 @@ class CrawlTask(Base):
     items_json = Column(Text, default="[]")
     log_json = Column(Text, default="[]")
     config_json = Column(Text, default="{}")
-    created_at = Column(DateTime, default=_utcnow)
+    created_at = Column(DateTime, default=_utcnow, index=True)
     finished_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+
+
+class CrawlItem(Base):
+    """抓取内容明细表：逐页逐条记录「页面上的原始值 → 清洗后入库值」。
+
+    赛题四追问「抓取进度和抓取内容怎么展示」。此前 ``crawl_tasks.items_json``
+    只存最近 40 个名称字符串，评委看不到「这一页到底抓了什么、哪些是脏数据、
+    哪些被人工编辑锁定而跳过」。本表把粒度下沉到条目：
+
+    - ``action`` = inserted / updated / skipped / invalid，分别对应新增入库、
+      字段级融合更新、被保护或去重跳过、清洗后判定为脏数据；
+    - ``raw_value`` / ``clean_value`` 保存清洗前后的可读对照（截断防撑库）；
+    - ``detail`` 存 JSON，含 ``changes``（字段名 / 改前 / 改后 / 来源）与
+      ``reason``，让「人工改过的字段不会被重抓覆盖」也能逐条查证。
+
+    只保留结构化条目与公开来源页，不存整页 HTML、不存任何个人信息。
+    """
+    __tablename__ = "crawl_items"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(Integer, nullable=False, index=True)
+    category = Column(String(32), default="bank", index=True)  # bank / community / price
+    page_no = Column(Integer, default=0)
+    source = Column(String(64), default="")
+    poi_id = Column(String(64), default="", index=True)
+    name = Column(Text, default="")
+    district = Column(String(64), default="")
+    action = Column(String(16), default="inserted", index=True)
+    raw_value = Column(Text, default="")
+    clean_value = Column(Text, default="")
+    source_url = Column(Text, default="")
+    detail = Column(Text, default="{}")
+    created_at = Column(DateTime, default=_utcnow, index=True)
 
 
 class Correction(Base):
@@ -224,9 +262,13 @@ class PriceQuote(Base):
     source_site = Column(String(128), default="")
     source_key = Column(String(32), default="price_web")
     crawl_task_id = Column(Integer, default=0, index=True)
-    matched = Column(Boolean, default=False)             # 是否匹配到主表小区
-    applied = Column(Boolean, default=False)             # 是否已回写主表（人工核实价不覆盖）
+    matched = Column(Boolean, default=False, index=True)  # 是否匹配到主表小区
+    applied = Column(Boolean, default=False, index=True)  # 是否已回写主表（人工核实价不覆盖）
     signature = Column(String(64), unique=True, index=True, nullable=False)
+    # 原始凭证：只留该条记录对应的页面片段（<tr> 原文，限制长度）与整页摘要，
+    # 用于评委逐条核对「页面上的数字 → 清洗后的入库值」，不存整页 HTML、不存个人信息。
+    raw_snippet = Column(Text, default="")
+    page_sha256 = Column(String(64), default="")
     captured_at = Column(DateTime, default=_utcnow, index=True)
 
 

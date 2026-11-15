@@ -35,6 +35,7 @@ import asyncio
 import html
 import ipaddress
 import logging
+import socket
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -61,16 +62,41 @@ class ComplianceError(RuntimeError):
 
 
 def _is_private_host(host: str) -> bool:
-    """判断主机名是否指向内网 / 环回 / 链路本地地址（SSRF 防护）。"""
+    """判断主机名是否指向内网 / 环回 / 链路本地地址（SSRF 防护）。
+
+    先按点分 IP 字面量判；不行再用 ``socket.inet_aton`` 归一化十进制 /
+    八进制 / 十六进制 / 短写（``2130706433``、``0x7f000001``、``127.1``）
+    这类「非点分 IP 字面量」，避免攻击者用等价写法绕过字符串黑名单。
+    """
     h = (host or "").strip().lower().rstrip(".")
-    if h in ("localhost", "localhost.localdomain", "::1", "0.0.0.0"):
+    if h in ("localhost", "localhost.localdomain", "::1", "0.0.0.0", "0") \
+            or h.startswith("localhost."):
         return True
+    ip = None
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
-        return False
+        try:
+            ip = ipaddress.ip_address(socket.inet_aton(h))
+        except (OSError, ValueError):
+            return False
     return bool(ip.is_private or ip.is_loopback or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast)
+
+
+def _parse_allowed_ports() -> set[int]:
+    """解析部署级端口白名单（``WEB_CRAWL_ALLOWED_PORTS``，默认 80/443）。"""
+    raw = getattr(settings, "WEB_CRAWL_ALLOWED_PORTS", "80,443") or "80,443"
+    ports = {int(p.strip()) for p in raw.split(",") if p.strip().isdigit()}
+    return ports or {80, 443}
+
+
+def _ov_number(ov: dict, key: str, cast, fallback):
+    """安全取热更新数值：缺键 / 类型坏一律回退部署值，绝不因坏数据放宽。"""
+    try:
+        return cast(ov[key])
+    except (KeyError, TypeError, ValueError):
+        return fallback
 
 
 def _domain_allowed(host: str, allowed: set[str]) -> bool:
@@ -140,18 +166,61 @@ class ComplianceGuard:
 
     def __init__(self, cfg: CrawlConfig):
         self.cfg = cfg
-        self.allowed_domains: set[str] = {
-            d for d in settings.WEB_CRAWL_ALLOWED_DOMAINS.split(",") if d.strip()
+        # 热更新覆盖：服务层内部不抛异常，失败返回 {}；每个护栏都取「部署
+        # settings 值」与「库内覆盖值」中更保守者，绝不因界面配置放宽护栏。
+        # 再包一层 try，确保任何异常都不影响 file:// 离线镜像照常运行。
+        try:
+            from app.services.crawl_config_service import effective_guard_overrides
+            ov = effective_guard_overrides() or {}
+        except Exception:  # noqa: BLE001
+            ov = {}
+
+        # --- 域名白名单：部署白名单非空时只能收窄（子集），为空时可自由设置 ---
+        deploy_domains = {
+            d.strip().lower().rstrip(".")
+            for d in (settings.WEB_CRAWL_ALLOWED_DOMAINS or "").split(",") if d.strip()
         }
-        self.user_agent = settings.WEB_CRAWL_USER_AGENT or "POIYuntuCrawler/1.0"
-        # 合规旋钮：界面可以调，但只能调「更保守」，不能调成暴力抓取
-        self.min_interval_ms = max(
-            int(cfg.interval_ms), int(settings.WEB_CRAWL_MIN_INTERVAL_MS), 500
-        )
-        self.max_pages = max(1, min(int(cfg.max_pages),
-                                    int(settings.WEB_CRAWL_MAX_PAGES), 100))
-        self.max_bytes = int(settings.WEB_CRAWL_MAX_BYTES)
-        self.timeout = float(settings.WEB_CRAWL_TIMEOUT)
+        ov_domains = ov.get("web_allowed_domains")
+        if isinstance(ov_domains, str) and ov_domains.strip():
+            candidate = {d.strip().lower().rstrip(".")
+                         for d in ov_domains.split(",") if d.strip()}
+        else:
+            candidate = set(deploy_domains)
+        if deploy_domains:
+            # 部署级白名单非空：只保留部署允许的子集（更保守），空集时回退部署值
+            self.allowed_domains = {
+                d for d in candidate if _domain_allowed(d, deploy_domains)
+            } or set(deploy_domains)
+        else:
+            # 部署为空：离线镜像演示允许运营页自由设置白名单
+            self.allowed_domains = candidate
+
+        # --- 端口白名单：部署级锁定，仅从 settings 读（接口不开放）---
+        self.allowed_ports = _parse_allowed_ports()
+
+        # --- UA：库内覆盖合法（非空）才用，否则保持部署 UA ---
+        deploy_ua = settings.WEB_CRAWL_USER_AGENT or "POIYuntuCrawler/1.0"
+        ov_ua = ov.get("user_agent")
+        self.user_agent = ov_ua if isinstance(ov_ua, str) and ov_ua.strip() else deploy_ua
+
+        # --- 数值护栏：与 settings 取更保守者 + 绝对 clamp ---
+        dep_min = int(settings.WEB_CRAWL_MIN_INTERVAL_MS)
+        dep_pages = int(settings.WEB_CRAWL_MAX_PAGES)
+        dep_bytes = int(settings.WEB_CRAWL_MAX_BYTES)
+        dep_timeout = float(settings.WEB_CRAWL_TIMEOUT)
+        ov_min = _ov_number(ov, "min_interval_ms", int, dep_min)
+        ov_pages = _ov_number(ov, "max_pages", int, dep_pages)
+        ov_bytes = _ov_number(ov, "max_bytes", int, dep_bytes)
+        ov_timeout = _ov_number(ov, "timeout", float, dep_timeout)
+
+        # 间隔越大越保守（限速更慢）
+        self.min_interval_ms = max(int(cfg.interval_ms), dep_min, ov_min, 500)
+        # 页数越小越保守，夹到 [1,100]
+        self.max_pages = max(1, min(int(cfg.max_pages), dep_pages, ov_pages, 100))
+        # 字节上限越小越保守，clamp 到 1KiB~10MiB（防配 0 / 负数全站拒绝）
+        self.max_bytes = max(1024, min(dep_bytes, ov_bytes, 10 * 1024 * 1024))
+        # 超时越短越保守，clamp 到 0.5~60s（防 httpx 收到 0 / 负数报错）
+        self.timeout = max(0.5, min(dep_timeout, ov_timeout, 60.0))
         self.allow_local = bool(settings.WEB_CRAWL_ALLOW_LOCAL)
         self._robots_cache: dict[str, tuple[RobotFileParser | None, str]] = {}
 
@@ -171,12 +240,41 @@ class ComplianceGuard:
             return "file"
         if scheme not in ("http", "https"):
             raise ComplianceError(f"不支持的协议：{scheme or '(空)'}（仅 http/https/file）")
+        # 拒绝含 userinfo 的 URL：user:pass@host 会迷惑 host 解析，是常见 SSRF 手法
+        if "@" in parts.netloc:
+            raise ComplianceError("URL 含 userinfo（user@host），已拒绝")
         host = parts.hostname or ""
+        try:
+            port = parts.port
+        except ValueError as e:
+            raise ComplianceError("URL 端口非法，已拒绝") from e
+        effective_port = port or (443 if scheme == "https" else 80)
+        if effective_port not in self.allowed_ports:
+            raise ComplianceError(
+                f"端口 {effective_port} 不在 WEB_CRAWL_ALLOWED_PORTS 白名单 "
+                f"{sorted(self.allowed_ports)} 内，已拒绝")
         if not _domain_allowed(host, self.allowed_domains):
             raise ComplianceError(
                 f"域名 {host or '(空)'} 不在 WEB_CRAWL_ALLOWED_DOMAINS 白名单内，已拒绝抓取")
+        # 字面量内网地址快速拒绝（含十进制 / 八进制 / 十六进制 / 短写等价写法）
         if _is_private_host(host) and not self.allow_local:
             raise ComplianceError(f"目标 {host} 为内网/环回地址，已按 SSRF 防护拒绝")
+        # 解析全部 A/AAAA 记录逐个判内网：挡住「白名单域名被 DNS 重绑到
+        # 127.0.0.1 / 169.254.169.254」的 SSRF。解析失败一律 fail-closed 拒绝。
+        try:
+            infos = socket.getaddrinfo(host, effective_port, proto=socket.IPPROTO_TCP)
+        except OSError as e:
+            raise ComplianceError(
+                f"DNS 解析失败（{type(e).__name__}），按 fail-closed 拒绝") from e
+        for info in infos:
+            try:
+                ip = ipaddress.ip_address(info[4][0])
+            except ValueError as e:
+                raise ComplianceError("DNS 返回非法地址，已拒绝") from e
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast) and not self.allow_local:
+                raise ComplianceError(
+                    f"目标 {host} 解析到内网地址 {info[4][0]}，已按 SSRF 防护拒绝")
         return "http"
 
     async def robots(self, url: str, client: httpx.AsyncClient) -> tuple[bool, float, str]:
@@ -210,8 +308,17 @@ class ComplianceGuard:
                     )
                     if 200 <= resp.status_code < 300:
                         rp = RobotFileParser()
-                        rp.parse(resp.text.splitlines())
+                        # 字节上限：超大 robots.txt 只解析前 max_bytes 字节，
+                        # 避免一次性 splitlines 出海量字符串打爆内存。
+                        content = resp.content
+                        if isinstance(content, str):
+                            content = content.encode("utf-8")
+                        truncated = len(content) > self.max_bytes
+                        body = content[: self.max_bytes].decode("utf-8", errors="replace")
+                        rp.parse(body.splitlines())
                         note = f"robots.txt HTTP {resp.status_code}，按 RFC 9309 解析"
+                        if truncated:
+                            note += f"（超过 {self.max_bytes} 字节的内容已截断）"
                     elif 400 <= resp.status_code < 500:
                         rp = RobotFileParser()
                         rp.parse([])

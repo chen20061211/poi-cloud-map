@@ -13,6 +13,8 @@
 import time
 from collections import deque
 
+from app.core.config import settings
+
 
 class SlidingWindowLimiter:
     """窗口内最多 ``limit`` 次；超限返回需要等待的秒数。"""
@@ -63,8 +65,43 @@ class SlidingWindowLimiter:
         self._hits.clear()
 
 
+def _xff_first(request) -> str | None:
+    """取 ``X-Forwarded-For`` 首段并做基本合法性校验；非法返回 None 回退。
+
+    只允许 IP / 主机名常见字符，且长度有界——避免把超长或注入字符当作
+    限流键污染键空间。解析失败一律回退到 ``request.client.host``。
+    """
+    headers = getattr(request, "headers", None)
+    if not headers:
+        return None
+    try:
+        # Starlette Headers 大小写不敏感；普通 dict 可能只存了原始大小写，两种都试
+        raw = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+    except Exception:  # noqa: BLE001
+        return None
+    if not raw:
+        return None
+    first = str(raw).split(",", 1)[0].strip()
+    if not first or len(first) > 64:
+        return None
+    if not all(c.isalnum() or c in ".:-_[]" for c in first):
+        return None
+    return first
+
+
 def client_key(request) -> str:
-    """取限流键：优先客户端 IP，拿不到时退化成固定键（宁可全局限流，不漏限）。"""
+    """取限流键：默认用客户端 IP；仅 ``TRUST_PROXY_HEADERS=True`` 时信任 XFF 首段。
+
+    反向代理（nginx 同源反代）场景下所有请求都来自 127.0.0.1，若仍按
+    ``client.host`` 计数会把全体用户塞进同一个桶；开启后按 XFF 首段区分。
+    默认 False：完全不触碰 ``request.headers``（现有测试用最简请求对象，
+    没有 headers 属性），行为与升级前逐字节一致，避免公网直连时伪造 XFF
+    绕过限流。
+    """
+    if getattr(settings, "TRUST_PROXY_HEADERS", False):
+        forwarded = _xff_first(request)
+        if forwarded:
+            return forwarded
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) if client else None
     return host or "unknown"

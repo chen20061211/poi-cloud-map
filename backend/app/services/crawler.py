@@ -23,8 +23,11 @@
 import asyncio
 import json
 import logging
+import math
+import re
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,7 +38,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
-from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion, SystemState
+from app.models.poi import (Bank, Community, Correction, CrawlItem, CrawlTask,
+                            DataEdit, DataVersion, SystemState)
 from app.services.sources.base import CrawlConfig
 from app.services.sources import web_crawler
 from app.services.sources.registry import get_source
@@ -60,6 +64,51 @@ class CrawlBusy(RuntimeError):
 _crawl_slots = threading.BoundedSemaphore(2)
 
 
+# ============ 协作式取消注册表（POI 抓取 / 房价采集共用）============
+# 用「模块级 dict + threading.Lock」记录每个在跑任务的停止信号。取消接口只
+# set 事件，抓取线程在每页 / 每次 sleep 前检查，命中即停止翻页并保留已入库
+# 数据，不做暴力 kill、不回滚事务（收尾逻辑见 run_crawl 的取消分支）。
+# 注意：Event 类在模块导入时就绑定到 _CancelEvent —— 单测会把 crawler.threading
+# 替换成仅含 Thread/Lock 的 shim（test_crawler_flow / test_web_crawler），若运行期
+# 再取 threading.Event 会 AttributeError；捕获类引用可让取消能力始终可用。
+_CancelEvent = threading.Event
+_cancel_registry_lock = threading.Lock()
+_cancel_events: dict[int, threading.Event] = {}
+
+
+def register_cancel(task_id: int) -> threading.Event:
+    """为任务登记一个未触发的停止信号；返回该 Event 供调用方持有。"""
+    event = _CancelEvent()
+    with _cancel_registry_lock:
+        _cancel_events[task_id] = event
+    return event
+
+
+def request_cancel(task_id: int) -> bool:
+    """请求停止：任务在注册表里则 set 事件并返回 True，否则返回 False。"""
+    with _cancel_registry_lock:
+        event = _cancel_events.get(task_id)
+    if event is None:
+        return False
+    event.set()
+    return True
+
+
+def is_cancelled(task_id: int) -> bool:
+    """查询任务是否已收到停止请求；未登记 / 未触发均返回 False。"""
+    if task_id is None:
+        return False
+    with _cancel_registry_lock:
+        event = _cancel_events.get(task_id)
+    return bool(event is not None and event.is_set())
+
+
+def unregister_cancel(task_id: int) -> None:
+    """任务结束后注销停止信号，避免注册表无限增长。"""
+    with _cancel_registry_lock:
+        _cancel_events.pop(task_id, None)
+
+
 # ============ 抓取过程实时可见（赛题「界面展示抓取进度和内容」）============
 # 后台线程把当前步骤、百分比、最近抓到的 POI 名称、合规检查日志写回
 # crawl_tasks；前端轮询 /crawl/tasks/{id} 即可看到「爬到哪一页、抓到了什么」。
@@ -67,6 +116,24 @@ _crawl_slots = threading.BoundedSemaphore(2)
 _progress_local = threading.local()
 PROGRESS_LOG_MAX = 40
 PROGRESS_ITEM_MAX = 40
+
+
+def _current_task_id():
+    """当前后台抓取线程对应的任务 id（未经 run_crawl 编排时为 None）。"""
+    return getattr(_progress_local, "task_id", None)
+
+
+def _new_item_stats() -> dict:
+    return {"inserted": 0, "updated": 0, "skipped": 0, "invalid": 0}
+
+
+def _item_stats() -> dict:
+    """当前任务的 CrawlItem 动作累计（线程内共享，供收尾写回 crawl_tasks）。"""
+    stats = getattr(_progress_local, "item_stats", None)
+    if stats is None:
+        stats = _new_item_stats()
+        _progress_local.item_stats = stats
+    return stats
 
 
 class CrawlProgress:
@@ -151,9 +218,17 @@ class CrawlProgress:
         self._write(**fields)
 
     def finish(self, status: str, error: str = "") -> None:
+        # cancelled 与 done 一样是「任务已收尾」：进度置 100、步骤写明已停止，
+        # 不写成「任务失败」，避免界面把用户主动停止误报成异常。
+        if status == "done":
+            step = "抓取完成"
+        elif status == "cancelled":
+            step = "已停止采集"
+        else:
+            step = "任务失败"
         self.update(
-            progress=100 if status == "done" else None,
-            step="抓取完成" if status == "done" else "任务失败",
+            progress=100 if status in ("done", "cancelled") else None,
+            step=step,
             log=f"任务结束（{status}）" + (f"：{error[:160]}" if error else ""),
         )
 
@@ -531,13 +606,17 @@ async def _crawl_keyword(
     errors: list[str] = []
     page = 1
     MAX_RETRIES = 3
-    # 人工已核实的银行字段只查一次，整轮抓取复用，避免逐 POI 查库。
-    protected_fields = _approved_bank_fields(db)
+    # 人工锁定字段（审核通过纠错 + 管理端直接编辑）只查一次，整轮复用。
+    protected_fields = _protected_fields(db, category)
     # 高德分页结果存在重复 POI；若同一事务里 add 两次相同 poi_id，
     # commit 时批量 INSERT 会撞唯一约束。用内存集合在本次任务内去重。
     seen_ids: set[str] = set()
+    task_id = _current_task_id()
     async with httpx.AsyncClient(timeout=15.0) as client:
         while True:
+            # 协作式取消：每页请求之前检查，命中即停止翻页（已入库数据由上层保留）
+            if task_id is not None and is_cancelled(task_id):
+                break
             # 带指数退避的请求：网络抖动可重试；高德 10021(QPS超限) 退避后重试，
             # 其余业务错误（如 INVALID_USER_KEY）直接结束该关键词并记录原因。
             data = None
@@ -594,7 +673,7 @@ async def _crawl_keyword(
                             new += 1
                             page_new += 1
                     else:
-                        if _upsert_community(db, item):
+                        if _upsert_community(db, item, protected_fields=protected_fields):
                             new += 1
                             page_new += 1
                 # 每页提交：数据实时可见（演示友好），且避免单事务过大
@@ -616,54 +695,310 @@ async def _crawl_keyword(
             # 高德文本搜索最多 100 页（2500 条），防止无限翻页
             if page > 100:
                 break
+            # 每次 sleep / 下一页请求之前再检查一次取消，命中就不再发请求
+            if task_id is not None and is_cancelled(task_id):
+                break
             await asyncio.sleep(REQUEST_INTERVAL)
 
     # 去重保序，避免 14 个关键词报同一个 Key 错误时刷屏
     return total, new, " | ".join(dict.fromkeys(errors))
 
 
-def _upsert_bank(db: Session, item: dict, protected_fields=None) -> bool:
-    """增量更新银行：按 poi_id 去重，已存在则更新变化字段。返回是否新增。
+# ============ 多源字段融合 / 人工编辑保护 / 抓取内容明细 ============
+# 内部列：融合时一律不碰（主键、坐标、版本、来源标记、JSON 集合列等）。
+_INTERNAL_FIELDS = {
+    "poi_id", "source", "id", "created_at", "updated_at", "revision",
+    "version_id", "is_active", "lng", "lat", "tags", "facilities",
+}
+# 价格相关字段：price_origin=user_verified 的人工核实价不允许被 POI 抓取覆盖。
+_PRICE_FIELDS = {
+    "avg_price", "price_low", "price_high", "confidence", "property_fee",
+    "built_year", "price_origin", "price_as_of", "price_ref_url",
+    "price_sample_count",
+}
+# 名称归一化：先去「括号及其内容」，再去空白 / 标点（全角经 NFKC 已转半角）。
+_BRACKET_CONTENT_RE = re.compile(r"[（(\[【][^）)\]】]*[）)\]】]")
+_PUNCT_RE = re.compile(r"[\s（）()\[\]【】·・\-—_、,，。.:：'\"“”]")
 
-    protected_fields 形如 {bank.id: {field, ...}}（见 _approved_bank_fields）：
-    对应记录上人工已核实通过的字段跳过更新，避免重抓把人工纠错覆盖掉；
-    其它字段仍照常增量更新。默认 None 表示不保护，保持旧调用兼容。
+
+def _normalize_name(name) -> str:
+    """名称归一化：全半角统一 → 去括号内容 → 去空白标点 → 小写。"""
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = _BRACKET_CONTENT_RE.sub("", text)
+    text = _PUNCT_RE.sub("", text)
+    return text.lower()
+
+
+def _distance_m(lng1, lat1, lng2, lat2) -> float:
+    """两点球面距离（米），用于跨源同名去重的 100m 阈值。"""
+    try:
+        radius = 6371000.0
+        p1, p2 = math.radians(float(lat1)), math.radians(float(lat2))
+        dp = p2 - p1
+        dl = math.radians(float(lng2) - float(lng1))
+        h = (math.sin(dp / 2) ** 2
+             + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2)
+        return 2 * radius * math.asin(min(1.0, math.sqrt(h)))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _find_cross_source(db, model, item: dict):
+    """跨源同名去重：归一化名相同 + 区县相同 + 坐标<100m（坐标缺失时仅名称+区县）。
+
+    不同来源的 poi_id 命名空间不同（如 B0SEED0003 / WEB-B-003），只按 poi_id
+    去重会产生重复行。这里在 insert 前查候选既有记录，命中就交给 _merge_item
+    做字段级融合。查询 / 行解析全部容错，Mock 或异常一律退化为「无候选」。
     """
-    if not item["poi_id"]:
-        return False
-    existing = db.query(Bank).filter(Bank.poi_id == item["poi_id"]).first()
-    if existing:
-        protected = set()
-        if protected_fields:
+    name = _normalize_name(item.get("name"))
+    if not name:
+        return None
+    district = (item.get("district") or "").strip()
+    try:
+        query = db.query(model)
+        candidates = (query.filter(model.district == district).all()
+                      if district else query.all())
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(candidates, (list, tuple)):
+        return None
+    in_lng = _to_float(item.get("lng"), 0.0) or 0.0
+    in_lat = _to_float(item.get("lat"), 0.0) or 0.0
+    has_coord = bool(in_lng and in_lat)
+    for row in candidates:
+        try:
+            if _normalize_name(getattr(row, "name", "")) != name:
+                continue
+            if (getattr(row, "district", "") or "").strip() != district:
+                continue
+            if getattr(row, "is_active", True) is False:
+                continue
+            r_lng = _to_float(getattr(row, "lng", 0), 0.0) or 0.0
+            r_lat = _to_float(getattr(row, "lat", 0), 0.0) or 0.0
+            if has_coord and r_lng and r_lat:
+                if _distance_m(in_lng, in_lat, r_lng, r_lat) < 100:
+                    return row
+            else:
+                # 任一侧坐标缺失：仅「名称归一化 + 区县完全相同」即命中
+                return row
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _protected_fields(db, category: str = "bank") -> dict:
+    """人工锁定字段：Correction(approved) + DataEdit(管理端直接编辑/录入) 改过的字段。
+
+    返回 {target_id: {field, ...}}，结构与 _approved_bank_fields 一致。此前只认
+    审核通过的纠错，管理端「直接编辑」过的字段会在下一次重抓被悄悄覆盖；这里把
+    DataEdit.changes_json 里的字段名一并纳入保护。两段查询各自 try/except：
+    任一查询异常（含单测里的 MagicMock）都退化为「仅另一来源」，绝不拖垮抓取。
+    """
+    result: dict = {}
+    try:
+        rows = (db.query(Correction.target_id, Correction.field)
+                .filter(Correction.target_type == category,
+                        Correction.status == "approved",
+                        Correction.target_id.isnot(None)).all())
+        for tid, field in rows:
+            if tid is None or field is None:
+                continue
+            result.setdefault(int(tid), set()).add(str(field))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rows = (db.query(DataEdit.target_id, DataEdit.changes_json)
+                .filter(DataEdit.target_type == category).all())
+        for tid, raw in rows:
+            if tid is None:
+                continue
             try:
-                protected = protected_fields.get(getattr(existing, "id", None), set()) or set()
-            except Exception:  # noqa: BLE001
-                protected = set()
-        changed = False
-        for k, v in item.items():
-            if k in ("poi_id", "source") or k == "lng" or k == "lat":
+                changes = json.loads(raw or "[]")
+            except (TypeError, ValueError):
                 continue
-            if k in protected:
+            if not isinstance(changes, list):
                 continue
-            if getattr(existing, k, None) != v and v not in ("", None):
-                setattr(existing, k, v)
-                changed = True
-        if changed:
-            existing.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        return False
-    db.add(Bank(**item))
-    return True
+            for change in changes:
+                if not isinstance(change, dict):
+                    continue
+                field = change.get("field")
+                if field:
+                    result.setdefault(int(tid), set()).add(str(field))
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
-def _upsert_community(db: Session, item: dict) -> bool:
-    """增量更新小区：按 poi_id 去重。返回是否新增。"""
-    if not item["poi_id"]:
-        return False
-    existing = db.query(Community).filter(Community.poi_id == item["poi_id"]).first()
-    if existing:
-        return False
-    db.add(Community(**item))
-    return True
+def _clip(value, limit: int = 500) -> str:
+    """所有写入 CrawlItem 的文本统一截断，防止撑库 / 泄露超长内容。"""
+    text = "" if value is None else str(value)
+    return text[:limit]
+
+
+def _raw_text(poi: dict) -> str:
+    """原始值：页面上读到的 name/address/price 等拼成一段可读文本。"""
+    parts = []
+    for key in ("name", "address", "type", "tel", "adname", "price",
+                "avg_price", "built_year", "property_fee"):
+        value = poi.get(key)
+        if value not in (None, "", [], {}):
+            parts.append(f"{key}={value}")
+    return _clip("; ".join(parts))
+
+
+def _clean_value_text(item: dict) -> str:
+    """清洗后实际入库 / 融合值：归一化后的字段拼成一段可读文本。"""
+    parts = []
+    for key in ("name", "address", "district", "province", "city", "phone",
+                "bank_type", "service_type", "business_hours", "lng", "lat",
+                "avg_price", "built_year", "property_fee"):
+        value = item.get(key)
+        if value not in (None, "", [], {}):
+            parts.append(f"{key}={value}")
+    return _clip("; ".join(parts))
+
+
+def _write_crawl_item(db, task_id, page, cfg, poi, item, result) -> None:
+    """把一条被处理 item 的原始值 / 清洗值 / 动作写一行 CrawlItem。
+
+    action 由 _merge_item 真实给出（inserted/updated/skipped/invalid），detail
+    里放逐字段 changes 与中文 reason；所有文本经 _clip 截断到 500 字符以内。
+    """
+    tid = task_id if task_id is not None else _current_task_id()
+    if tid is None:
+        return  # 未编排进 run_crawl 的独立调用不写明细，避免 task_id 为空
+    changes = []
+    for change in result.get("changes", [])[:20]:
+        changes.append({
+            "field": _clip(change.get("field", "")),
+            "old": _clip(change.get("old", "")),
+            "new": _clip(change.get("new", "")),
+            "source": _clip(change.get("source", "")),
+        })
+    detail = {"changes": changes, "reason": _clip(result.get("reason", ""))}
+    db.add(CrawlItem(
+        task_id=int(tid),
+        category=_clip(cfg.category, 32),
+        page_no=int(getattr(page, "page_no", 0) or 0),
+        source=_clip(_current_source(), 64),
+        poi_id=_clip(item.get("poi_id", ""), 64),
+        name=_clip(item.get("name", "")),
+        district=_clip(item.get("district", ""), 64),
+        action=_clip(result.get("action", "invalid"), 16),
+        raw_value=_raw_text(poi),
+        clean_value=_clean_value_text(item),
+        source_url=_clip(redact_text(getattr(page, "url", "") or "")),
+        detail=json.dumps(detail, ensure_ascii=False, default=str),
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    ))
+
+
+def _merge_item(db, item: dict, category: str, protected_fields=None) -> dict:
+    """把一条清洗后的 POI 融合进主表，返回逐条动作结果（供 CrawlItem 明细）。
+
+    - 优先按 poi_id 命中既有行；未命中时用「归一化名 + 区县 + 坐标」跨源去重；
+    - 命中走字段级增量融合（跳过内部列 / 人工锁定列 / 价格三层保护列，只在值
+      非空且不同时 setattr，记录 changed 并更新 updated_at）；
+    - 停用行、因人工锁定 / 价格保护而零改动的条目记 skipped，脏数据记 invalid；
+    - 结果含 action / changes / reason / existing_id，并同步累加线程内动作计数。
+    """
+    model = Bank if category == "bank" else Community
+    pid = item.get("poi_id")
+    if not pid:
+        result = {"action": "invalid", "changes": [], "existing_id": None,
+                  "reason": "缺少 poi_id，清洗后无法识别该条目"}
+        _item_stats()["invalid"] += 1
+        return result
+
+    existing = None
+    try:
+        existing = db.query(model).filter(model.poi_id == pid).first()
+    except Exception:  # noqa: BLE001
+        existing = None
+    matched_by_name = False
+    if existing is None:
+        existing = _find_cross_source(db, model, item)
+        matched_by_name = existing is not None
+
+    if existing is None:
+        db.add(model(**item))
+        result = {"action": "inserted", "changes": [], "existing_id": None,
+                  "reason": "新点位入库"}
+        _item_stats()["inserted"] += 1
+        return result
+
+    existing_id = getattr(existing, "id", None)
+    # 停用行（is_active=False）不允许被抓取改字段，直接跳过
+    if getattr(existing, "is_active", True) is False:
+        result = {"action": "skipped", "changes": [], "existing_id": existing_id,
+                  "reason": "该记录已停用（is_active=False），抓取不修改停用行字段"}
+        _item_stats()["skipped"] += 1
+        return result
+
+    protected = set()
+    if protected_fields:
+        try:
+            protected = set(protected_fields.get(existing_id, set()) or set())
+        except Exception:  # noqa: BLE001
+            protected = set()
+    # 价格三层优先级：price_origin=user_verified 的均价不允许被 POI 抓取覆盖
+    price_locked = (category == "community"
+                    and (getattr(existing, "price_origin", "") or "") == "user_verified")
+
+    changes: list[dict] = []
+    locked: list[str] = []
+    src = item.get("source", "") or ""
+    for key, value in item.items():
+        if key in _INTERNAL_FIELDS:
+            continue
+        if key in protected:
+            locked.append(key)
+            continue
+        if price_locked and key in _PRICE_FIELDS:
+            locked.append(key)
+            continue
+        if value in ("", None, [], {}):
+            continue
+        if not hasattr(existing, key):
+            continue
+        old = getattr(existing, key, None)
+        if old != value:
+            setattr(existing, key, value)
+            changes.append({"field": key, "old": old, "new": value, "source": src})
+
+    if changes:
+        existing.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        action = "updated"
+        reason = ("跨源同名去重命中既有记录，按字段级融合" if matched_by_name
+                  else "命中既有记录，按字段级增量融合")
+        if locked:
+            reason += "（另有字段被人工锁定/价格保护跳过：" + ",".join(sorted(set(locked))) + "）"
+    elif locked:
+        action = "skipped"
+        reason = ("字段已被人工锁定或价格优先级保护，整条跳过不覆盖："
+                  + ",".join(sorted(set(locked))))
+    else:
+        action = "updated"
+        reason = ("跨源同名去重命中，字段无变化" if matched_by_name
+                  else "命中既有记录，字段无变化")
+    result = {"action": action, "changes": changes, "reason": reason,
+              "existing_id": existing_id}
+    _item_stats()[action] += 1
+    return result
+
+
+def _upsert_bank(db: Session, item: dict, protected_fields=None) -> bool:
+    """增量更新银行：按 poi_id / 跨源同名去重，已存在则字段级融合。返回是否新增。
+
+    保留旧签名与 bool 返回值（True=新增，False=未新增），内部委托 _merge_item，
+    这样既有调用方 / 回归测试零改动，同时获得人工锁定、停用保护与明细分录。
+    """
+    return _merge_item(db, item, "bank", protected_fields)["action"] == "inserted"
+
+
+def _upsert_community(db: Session, item: dict, protected_fields=None) -> bool:
+    """增量更新小区：与银行对称的字段级融合，返回是否新增。"""
+    return _merge_item(db, item, "community", protected_fields)["action"] == "inserted"
 
 
 async def _crawl_web(db: Session, cfg: CrawlConfig,
@@ -676,31 +1011,55 @@ async def _crawl_web(db: Session, cfg: CrawlConfig,
     total = 0
     new = 0
     seen_ids: set[str] = set()
-    protected_fields = _approved_bank_fields(db) if cfg.category == "bank" else {}
+    protected_fields = _protected_fields(db, cfg.category)
+    task_id = _current_task_id()
 
     def on_page(page, meta):
         nonlocal total, new
+        # 协作式取消：进入每一页（即下一次请求 / sleep 之前）先查停止信号。
+        # 命中就清空本页并去掉 next_url，让 crawl_web_pages 正常收尾停止翻页，
+        # 不抛异常、不写「抓取失败」日志；此前已 commit 的页数据全部保留。
+        if task_id is not None and is_cancelled(task_id):
+            page.pois = []
+            page.next_url = None
+            return 0, []
         names: list[str] = []
         added = 0
         for poi in page.pois:
             item = (_normalize_bank(poi) if cfg.category == "bank"
                     else _normalize_community(poi))
             pid = item["poi_id"]
-            if not pid or pid in seen_ids:
+            if not pid:
+                # 清洗后无 poi_id：脏数据，写一条 invalid 明细
+                result = {"action": "invalid", "changes": [],
+                          "reason": "缺少 poi_id，清洗后无法识别该条目"}
+                _item_stats()["invalid"] += 1
+                _write_crawl_item(db, task_id, page, cfg, poi, item, result)
+                continue
+            if pid in seen_ids:
+                # 同批次内 poi_id 重复：写一条 skipped 明细
+                result = {"action": "skipped", "changes": [],
+                          "reason": "同批次内 poi_id 重复，已跳过"}
+                _item_stats()["skipped"] += 1
+                _write_crawl_item(db, task_id, page, cfg, poi, item, result)
                 continue
             seen_ids.add(pid)
             names.append(item["name"])
-            inserted = (_upsert_bank(db, item, protected_fields=protected_fields)
-                        if cfg.category == "bank" else _upsert_community(db, item))
-            if inserted:
+            result = _merge_item(db, item, cfg.category, protected_fields)
+            if result["action"] == "inserted":
                 new += 1
                 added += 1
+            # 逐条落一行 CrawlItem：原始值 → 清洗值 → 动作 / 字段变更 / 原因
+            _write_crawl_item(db, task_id, page, cfg, poi, item, result)
         total += len(page.pois)
         try:
             db.commit()
         except IntegrityError as e:  # noqa: BLE001
             db.rollback()
             logger.warning("网页抓取本页写入冲突，已跳过: %s", e)
+        # 本页已处理完：若期间收到停止请求，去掉 next_url 阻止翻页 / sleep
+        if task_id is not None and is_cancelled(task_id):
+            page.next_url = None
         return added, names
 
     def progress(payload):
@@ -798,6 +1157,10 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 # threading.local，这样任务表 / 版本表 / 每条 POI 的 source 才一致。
                 _progress_local.source_override = cfg.source
                 _progress_local.hook = None
+                # 取消信号对应的 task_id 与逐条动作计数放在线程局部，供
+                # _crawl_keyword / _crawl_web 的每页循环与 on_page 回调读取。
+                _progress_local.task_id = task_id
+                _progress_local.item_stats = _new_item_stats()
                 prog = CrawlProgress(task_id, cfg)
                 _progress_local.hook = prog
 
@@ -832,6 +1195,9 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                         plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
 
                     for done, (d, kw, poi_types) in enumerate(plan, start=1):
+                        # 关键词之间也检查取消：命中即停止后续关键词，不再发请求
+                        if is_cancelled(task_id):
+                            break
                         label = f"{d or city}:{kw or poi_types}"
                         labels.append(label)
                         t, n, err = asyncio.run(
@@ -853,6 +1219,39 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                             _mark_quota_exhausted()
                             quota_hit = True
                             break
+
+                # 协作式取消：抓取循环感知到停止信号后已停止翻页，这里统一收尾。
+                # 已按页 commit 的数据一律保留、不回滚；写一条脱敏日志、置
+                # cancelled 状态、调用 finish 并失效地图缓存，随后跳过正常的
+                # done / failed 回写与 DataVersion 记录（保留已入库数据即可）。
+                if is_cancelled(task_id):
+                    try:
+                        _db.commit()
+                    except Exception:  # noqa: BLE001
+                        # 已入库数据按页提交过，这里只吞收尾冲突，绝不 rollback
+                        pass
+                    stats = _item_stats()
+                    cancelled_task = _db.query(CrawlTask).filter(
+                        CrawlTask.id == task_id).first()
+                    if cancelled_task:
+                        cancelled_task.status = "cancelled"
+                        cancelled_task.cancelled_at = datetime.now(
+                            timezone.utc).replace(tzinfo=None)
+                        cancelled_task.progress = 100
+                        cancelled_task.current_step = "已停止采集"
+                        cancelled_task.total_count = total
+                        cancelled_task.new_count = new
+                        cancelled_task.updated_count = stats["updated"]
+                        cancelled_task.skipped_count = stats["skipped"]
+                        _db.commit()
+                    if prog:
+                        stop_log = (f"用户请求停止采集：已停止翻页；"
+                                    f"已入库 {int(new)} 条保留，不回滚")
+                        prog.update(total=total, new=new, log=redact_text(stop_log))
+                        prog.finish("cancelled")
+                    from app.services import map_cache
+                    map_cache.invalidate_map_cache()
+                    return
 
                 # 一条都没抓到且有错误 => 判定失败，把原因写进任务表，便于运营排查
                 failed = total == 0 and bool(errors)
@@ -879,6 +1278,10 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     task.status = "failed" if failed else "done"
                     task.total_count = total
                     task.new_count = new
+                    # 字段级融合命中数 / 人工锁定·停用·合规跳过数：从逐条明细累计
+                    stats = _item_stats()
+                    task.updated_count = stats["updated"]
+                    task.skipped_count = stats["skipped"]
                     task.error = error_text
                     task.version_id = version.id
                     task.progress = 100
@@ -922,6 +1325,8 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 # 清理线程局部进度钩子，避免同线程复用时污染下一次任务
                 _progress_local.hook = None
                 _progress_local.source_override = None
+                _progress_local.task_id = None
+                _progress_local.item_stats = None
                 _db.close()
 
         def _run():
@@ -930,16 +1335,21 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                 with _crawl_lock:
                     _execute()
             finally:
-                # 无论成功 / 异常都归还槽位，避免后台线程异常导致永久占用
+                # 任务结束先注销停止信号，再归还槽位；两者都幂等、不抛异常，
+                # 无论 done / failed / cancelled / 异常都不会泄漏注册表或槽位。
+                unregister_cancel(task_id)
                 _crawl_slots.release()
 
         # start() 前先标记槽位已转交，避免后台线程极快结束并释放后，
         # 主线程仍误判成「未转交」而重复 release；启动失败时再改回 False。
+        # 线程启动前登记停止信号：取消接口拿到 task_id 后即可 set 事件。
+        register_cancel(task_id)
         slot_transferred = True
         try:
             threading.Thread(target=_run, daemon=True).start()
         except Exception:
             slot_transferred = False
+            unregister_cancel(task_id)
             raise
         return task_id
     finally:

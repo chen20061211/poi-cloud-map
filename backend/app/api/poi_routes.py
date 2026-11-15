@@ -56,6 +56,12 @@ class ReviewIn(BaseModel):
     reviewer: str = Field("admin", max_length=64)
 
 
+class CancelIn(BaseModel):
+    """停止采集的可选请求体。"""
+
+    reason: str = Field("", max_length=500, description="停止原因，写入任务日志")
+
+
 class AskIn(BaseModel):
     """「一句话查」入参：一条中文口语需求。"""
 
@@ -134,6 +140,9 @@ def require_admin(
 # Retry-After，告诉调用方多久能重试，而不是只给一个错误码。
 _CRAWL_LIMITER = SlidingWindowLimiter(limit=3, window_seconds=60)
 _ASK_LIMITER = SlidingWindowLimiter(limit=30, window_seconds=60)
+# 提交纠错是公开写接口：保持无需令牌，但挂进程内滑动窗口防止被脚本刷爆
+# （10 次/60 秒，按客户端 IP），与触发抓取 / 一句话查共用同一套限流器。
+_CORRECTION_LIMITER = SlidingWindowLimiter(limit=10, window_seconds=60)
 
 
 def crawl_rate_limit(request: Request) -> None:
@@ -160,6 +169,18 @@ def ask_rate_limit(request: Request) -> None:
         )
 
 
+def correction_rate_limit(request: Request) -> None:
+    """按客户端 IP 限流「提交纠错」：接口保持公开，但防刷（10 次/60 秒）。"""
+    retry_after = _CORRECTION_LIMITER.hit(client_key(request))
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"提交纠错过于频繁（{_CORRECTION_LIMITER.limit} 次/"
+                   f"{int(_CORRECTION_LIMITER.window_seconds)}秒），请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def _reset_crawl_rate_limit() -> None:
     """测试辅助：清空抓取频控窗口。"""
     _CRAWL_LIMITER.reset()
@@ -168,6 +189,11 @@ def _reset_crawl_rate_limit() -> None:
 def _reset_ask_rate_limit() -> None:
     """测试辅助：清空一句话查频控窗口。"""
     _ASK_LIMITER.reset()
+
+
+def _reset_correction_rate_limit() -> None:
+    """测试辅助：清空纠错频控窗口。"""
+    _CORRECTION_LIMITER.reset()
 
 
 # ============ 抓取（多源 / 可配置 / 过程可见）============
@@ -191,6 +217,12 @@ def _task_payload(t, detail: bool = False) -> dict:
         "error": redact_text(t.error),
         "created_at": poi_service.iso_utc(t.created_at),
         "finished_at": poi_service.iso_utc(t.finished_at),
+        # 停止采集与分类计数：任务列表 / 详情据此核对「被保护、被跳过多少」，
+        # 三计数口径为 new_count（原有）/ updated_count / skipped_count。
+        "cancel_requested": bool(getattr(t, "cancel_requested", False)),
+        "cancelled_at": poi_service.iso_utc(getattr(t, "cancelled_at", None)),
+        "updated_count": int(getattr(t, "updated_count", 0) or 0),
+        "skipped_count": int(getattr(t, "skipped_count", 0) or 0),
     }
     if detail:
         payload.update({
@@ -309,12 +341,119 @@ def get_crawl_task(task_id: int, db: Session = Depends(get_db)):
     ``logs`` 为逐页合规检查与解析日志，``items`` 为最近抓到的 POI 名称，
     ``config`` 为本次任务的可配置参数，三者共同构成抓取过程的界面证据。
     """
+    from app.models.poi import CrawlItem, CrawlTask
+    from sqlalchemy import func
+
+    task = db.get(CrawlTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
+    # category 归属与 GET /prices/tasks/{id} 对称：价格任务由价格详情接口负责，
+    # POI 接口不读错类别，避免把房价采集任务当成银行/小区任务展示。
+    if (task.category or "") == "price":
+        raise HTTPException(
+            status_code=404,
+            detail="该任务属于房价采集，请用 GET /api/prices/tasks/{id} 查询",
+        )
+    payload = _task_payload(task, detail=True)
+    # 从 crawl_items 聚合四种动作条数，供界面逐条核对「抓了什么、跳过了什么」
+    counts = {"inserted": 0, "updated": 0, "skipped": 0, "invalid": 0}
+    try:
+        rows = (db.query(CrawlItem.action, func.count(CrawlItem.id))
+                .filter(CrawlItem.task_id == task_id)
+                .group_by(CrawlItem.action).all())
+        for action, num in rows:
+            if action in counts:
+                counts[action] = int(num)
+    except Exception:  # noqa: BLE001
+        # 旧库尚无 crawl_items 表时退化为全 0，详情接口不因明细缺失而 500
+        pass
+    payload["counts"] = counts
+    return payload
+
+
+@router.post("/crawl/tasks/{task_id}/cancel", summary="请求停止正在采集的任务",
+             dependencies=[Depends(require_admin)])
+def cancel_crawl_task(task_id: int, body: CancelIn | None = None,
+                      db: Session = Depends(get_db)):
+    """协作式停止采集：仅排队 / 执行中的任务可取消。
+
+    写 ``cancel_requested=True`` 并触发 crawler 的停止事件；后台线程在下一页 /
+    下一次 sleep 前检查该事件，命中即停止翻页、写脱敏日志并把任务置为
+    ``cancelled``，已入库数据保留不回滚。可选 ``reason`` 会脱敏后写进任务日志。
+    已完成 / 失败 / 已取消的任务返回 409。
+    """
     from app.models.poi import CrawlTask
 
     task = db.get(CrawlTask, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
-    return _task_payload(task, detail=True)
+    if task.status not in ("pending", "running"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"任务当前状态为 {task.status}，仅排队(pending)或执行中(running)的任务可停止采集",
+        )
+    try:
+        logs = json.loads(task.log_json) if task.log_json else []
+        if not isinstance(logs, list):
+            logs = []
+    except (TypeError, ValueError):
+        logs = []
+    reason = (body.reason if body else "") or ""
+    entry = "请求停止采集" + (f"（原因：{redact_text(reason)}）" if reason else "")
+    logs.append(entry)
+    task.log_json = json.dumps(logs[-40:], ensure_ascii=False)
+    task.cancel_requested = True
+    db.commit()
+    crawler.request_cancel(task_id)
+    return {"ok": True, "task_id": task_id, "status": "cancelling"}
+
+
+@router.get("/crawl/tasks/{task_id}/items", summary="查询抓取内容明细（逐条动作 / 清洗对照）",
+            dependencies=[Depends(require_admin)])
+def list_crawl_items(
+    task_id: int,
+    page: int = Query(1, ge=1, description="页码"),
+    page_size: int = Query(20, ge=1, le=100, description="每页条数，最大 100"),
+    action: str | None = Query(None, description="按动作筛选：inserted/updated/skipped/invalid"),
+    page_no: int | None = Query(None, description="按抓取页号筛选"),
+    db: Session = Depends(get_db),
+):
+    """逐条展示「页面原始值 → 清洗后入库值」与 inserted/updated/skipped/invalid。
+
+    ``detail`` 解析成对象（含字段级 changes 与中文 reason），``created_at`` 输出
+    ISO 时间。支持分页与 action / page_no 过滤，供界面核对每条数据为何被跳过。
+    """
+    from app.models.poi import CrawlItem, CrawlTask
+
+    task = db.get(CrawlTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
+    query = db.query(CrawlItem).filter(CrawlItem.task_id == task_id)
+    if action:
+        query = query.filter(CrawlItem.action == action)
+    if page_no is not None:
+        query = query.filter(CrawlItem.page_no == page_no)
+    total = query.count()
+    rows = (query.order_by(CrawlItem.id.asc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+
+    def _detail(raw):
+        try:
+            parsed = json.loads(raw) if raw else {}
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    items = [{
+        "id": r.id, "task_id": r.task_id, "category": r.category,
+        "page_no": r.page_no, "source": r.source, "poi_id": r.poi_id,
+        "name": r.name, "district": r.district, "action": r.action,
+        "raw_value": r.raw_value, "clean_value": r.clean_value,
+        "source_url": r.source_url, "detail": _detail(r.detail),
+        "created_at": poi_service.iso_utc(r.created_at),
+    } for r in rows]
+    return {"ok": True, "items": items, "total": total,
+            "page": page, "page_size": page_size}
 
 
 @router.post("/crawl/tasks/{task_id}/retry",
@@ -374,11 +513,28 @@ def retry_crawl_task(task_id: int, _rl: None = Depends(crawl_rate_limit),
                 targets=targets_arg, trigger_type="retry",
             )
         else:
+            # 重跑不能绕过触发时的合规预检：原配置里的数据源仍须经
+            # validate_source 校验（源被禁用 / 非法 / 高德无 Key 都要拦下），
+            # 并复验 targets 只有 web 源可用，避免失败任务被当成任意注入入口。
+            raw_source = cfg.get("source") or task.source or "web"
+            try:
+                src = source_registry.validate_source(raw_source)
+            except ValueError as e:
+                raise HTTPException(
+                    status_code=400, detail=f"原采集配置的数据源不可用：{e}",
+                ) from e
+            if src == "manual":
+                raise HTTPException(
+                    status_code=400,
+                    detail="人工录入不是抓取任务，无法用失败任务一键重跑",
+                )
+            if target_list and src != "web":
+                raise HTTPException(status_code=400, detail="targets 仅适用于 web（网页爬虫）数据源")
             new_id = crawler.run_crawl(
                 cfg.get("category") or task.category or "bank",
                 cfg.get("city") or None, cfg.get("district") or None,
                 cfg.get("keyword") or None, trigger_type="retry",
-                source=cfg.get("source") or task.source or "web",
+                source=src,
                 max_pages=_int("max_pages", 20),
                 interval_ms=_int("interval_ms", 1000),
                 targets=target_list or None,
@@ -837,10 +993,12 @@ def closed_loop_stats(db: Session = Depends(get_db)):
 
 # ============ 用户反馈 / 纠错（业务闭环）============
 @router.post("/corrections", summary="提交纠错并生成 AI 审核建议")
-def submit_correction(body: CorrectionIn, db: Session = Depends(get_db)):
+def submit_correction(body: CorrectionIn, db: Session = Depends(get_db),
+                      _rl: None = Depends(correction_rate_limit)):
     """写入审核队列（pending）。返回 AI 建议文本与来源（llm / rules）。
 
-    AI 服务不可用时自动降级为规则引擎，接口永远可用。
+    AI 服务不可用时自动降级为规则引擎，接口永远可用。接口保持公开（无需管理
+    令牌），但挂了进程内滑动窗口限流（10 次/60 秒，按客户端 IP）防止刷爆。
     """
     try:
         return feedback_service.submit_correction(

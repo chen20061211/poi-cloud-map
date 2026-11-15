@@ -40,8 +40,31 @@ COLUMN_PATCHES = {
         ("items_json", "TEXT DEFAULT '[]'"),
         ("log_json", "TEXT DEFAULT '[]'"),
         ("config_json", "TEXT DEFAULT '{}'"),
+        # 过程可控与分类计数：停止采集标志、字段级更新数、合规/人工保护跳过数
+        ("updated_count", "INTEGER DEFAULT 0"),
+        ("skipped_count", "INTEGER DEFAULT 0"),
+        ("cancel_requested", "BOOLEAN DEFAULT FALSE"),
+        ("cancelled_at", "TIMESTAMP NULL"),
+    ],
+    # 原始凭证新增：页面片段与整页摘要，供逐条核对「页面数字 → 入库值」
+    "price_quotes": [
+        ("raw_snippet", "TEXT DEFAULT ''"),
+        ("page_sha256", "VARCHAR(64) DEFAULT ''"),
     ],
 }
+
+#: 高频过滤列的普通索引。旧库靠 create_all 不会补索引，这里幂等补齐；
+#: 名字与模型 ``index=True`` 生成的默认名一致，新库会被 IF NOT EXISTS 跳过。
+INDEX_PATCHES = [
+    ("ix_banks_is_active", "banks", "is_active"),
+    ("ix_communities_is_active", "communities", "is_active"),
+    ("ix_communities_price_origin", "communities", "price_origin"),
+    ("ix_crawl_tasks_created_at", "crawl_tasks", "created_at"),
+    ("ix_price_quotes_matched", "price_quotes", "matched"),
+    ("ix_price_quotes_applied", "price_quotes", "applied"),
+    ("ix_data_versions_created_at", "data_versions", "created_at"),
+    ("ix_crawl_items_action", "crawl_items", "action"),
+]
 
 
 def migrate_text_columns(bind):
@@ -86,8 +109,14 @@ def ensure_columns(bind):
     """
     try:
         with bind.begin() as conn:
+            inspector = inspect(conn)
+            tables = set(inspector.get_table_names())
             for table, patches in COLUMN_PATCHES.items():
-                existing = {c["name"] for c in inspect(conn).get_columns(table)}
+                if table not in tables:
+                    # 表还没建（例如裁剪过的测试库）时直接跳过，
+                    # 不让 inspect 抛「表不存在」拖垮整个启动迁移。
+                    continue
+                existing = {c["name"] for c in inspector.get_columns(table)}
                 for column, ddl_type in patches:
                     if column in existing:
                         continue
@@ -99,6 +128,37 @@ def ensure_columns(bind):
         # 列缺失会让对应写入接口 500，属于需要人处理的异常，用 warning 而非
         # debug 留痕；/api/health 的 schema_ok 字段同时显式暴露该状态。
         logger.warning("启动补列未完成（需人工处理）: %s", exc)
+        return False
+    return True
+
+
+def ensure_indexes(bind):
+    """幂等补齐高频过滤列的普通索引（PostgreSQL / SQLite 通用）。
+
+    ``create_all`` 只对新表建索引，已存在的旧表不会被 ALTER。列表查询、
+    停用清单、任务历史、凭证匹配率都依赖这些列，缺索引时数据一多就全表扫。
+    索引名与模型 ``index=True`` 的默认名一致，新库会被 IF NOT EXISTS 跳过。
+    """
+    try:
+        with bind.begin() as conn:
+            inspector = inspect(conn)
+            tables = set(inspector.get_table_names())
+            for name, table, column in INDEX_PATCHES:
+                if table not in tables:
+                    continue
+                columns = {c["name"] for c in inspector.get_columns(table)}
+                if column not in columns:
+                    continue
+                existing = {i["name"] for i in inspector.get_indexes(table)}
+                if name in existing:
+                    continue
+                conn.execute(text(
+                    f'CREATE INDEX IF NOT EXISTS "{name}" ON "{table}" ("{column}")'
+                ))
+                logger.info("补索引: %s", name)
+    except Exception as exc:  # noqa: BLE001
+        # 索引只影响性能，失败不阻断启动、也不影响 schema_ok（写入不依赖它）
+        logger.warning("启动补索引未完成（仅影响性能）: %s", exc)
         return False
     return True
 

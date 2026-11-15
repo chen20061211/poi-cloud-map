@@ -10,7 +10,7 @@
 | 赛题 | 四 · 银行/小区信息采集与查询系统（抽签锁定） |
 | 参赛单位 / 成员 | 25移动互联3-2班 · 陈家兴（学号 `2507040227`） |
 | 技术栈 | Vue 3 + Vite + 高德 JS API + supercluster ／ FastAPI + SQLAlchemy ／ PostgreSQL 15 + PostGIS 3 ／ Docker Compose |
-| 数据源 | 高德地图官方 Web 服务 API（合规、限频、增量去重）；三个高德 Key 与 `LLM_API_KEY` 自行申请 |
+| 数据源 | 四源采集：①高德官方 Web 服务 API（amap，合规限频增量去重）②合规网页爬虫（web：robots/Crawl-delay/域名白名单/SSRF 防护/串行限速，抓公开银行·小区·房价页面）③离线镜像（seed）④人工录入（manual）；房价以 `price_quotes` 原始凭证追溯，三层优先级 `user_verified > crawled > estimated`；三个高德 Key 与 `LLM_API_KEY` 自行申请 |
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`，**已公开**，2026-11-08 起可匿名 clone；公开前已完成全历史密钥扫描） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
@@ -20,11 +20,11 @@
 
 ## 一、核心能力
 
-- **数据抓取**：高德「搜索 POI」API，定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库
+- **数据抓取（四源）**：高德「搜索 POI」API + 合规网页爬虫 + 离线镜像 + 人工录入；定时（6h，热点区域优先）+ 手动 + 反馈触发；`poi_id` 增量去重、限频 0.4s/页、全局串行锁、`10021` 指数退避、失败原因落库；支持**协作式取消**（已入库保留）、**抓取内容明细**逐条动作/清洗对照、跨源同名去重、人工编辑字段锁定不被覆盖
 - **多维度查询**：地图标注与图层切换、列表筛选排序分页、PostGIS 空间索引组合关联（小区周边银行 / 银行服务范围小区）、区域密度与价格分布统计
 - **周边联动**：地图信息卡里的「查看周边小区 / 周边银行」列出按距离升序的结果，**点任意一条名称即弹出该点位的完整信息卡**（均价区间、可信度、物业费、配套、营业时间等），当前项高亮；换点即换卡、同时只保留一张，点地图空白处 / `Esc` / 关闭按钮即收起。周边接口会一次补齐弹窗字段（`_enrich_nearby`），图层未开启时点名称同样能看到完整卡片，并在地图上临时标出点位位置
 - **业务闭环**：用户纠错 → AI/规则引擎辅助审核 → 管理员通过 → 按字段白名单回写主表 → `data_versions` 留痕；查询行为写入 `query_logs` 反哺抓取策略
-- **合规**：不爬房产网站。高德不返回的房产字段由「公开价格区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕；`?force=true` 可按最新板块基准重估存量估算行）：基准为深圳 10 区县 / 50 居住板块的公开价格带（锚点期 **2026-10** 校准、系数 0.8952 / 相对结构期 **2024**，双期公开月报锚点 + 公开报道人工整理，`app/data/shenzhen_plates.py`；**住建部门月报不发布板块级均价**，来源分层、复核状态与「无公开基准不估价」规则见 `docs/房价数据口径与来源登记.md` 与 `app/data/price_baseline.py`），小区按坐标就近匹配板块，估价区间从区县级 ±3.5 万收窄到 ±1 万左右；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，`price_low/price_high` 经验波动带与 `confidence` 启发式评分随接口透出并如实标注为**非统计量**；**未登记公开基准的城市 / 区县一律不估价**（`avg_price` 留 NULL），绝不套用深圳价位；价格旁「来源」徽章点开可看双期锚点、8 条来源清单与口径边界（`GET /api/poi/price-baseline`，公开只读、前端零硬编码）
+- **合规**：房价以合规网页爬虫抓取公开汇总页（robots/Crawl-delay/域名白名单/SSRF 防护/串行限速），落 `price_quotes` 原始凭证，与高德官方 API、人工录入并列「四源」；对无公开基准的城市/区县，高德不返回的房产字段由「公开价格区间 + 特征加权」**合规预估**（`POST /poi/estate/estimate`，幂等、固定种子可复现、写 `data_versions` 留痕；`?force=true` 可按最新板块基准重估存量估算行）：基准为深圳 10 区县 / 50 居住板块的公开价格带（锚点期 **2026-10** 校准、系数 0.8952 / 相对结构期 **2024**，双期公开月报锚点 + 公开报道人工整理，`app/data/shenzhen_plates.py`；**住建部门月报不发布板块级均价**，来源分层、复核状态与「无公开基准不估价」规则见 `docs/房价数据口径与来源登记.md` 与 `app/data/price_baseline.py`），小区按坐标就近匹配板块，估价区间从区县级 ±3.5 万收窄到 ±1 万左右；仅当用户纠错审核通过（`source=user_verified`）后，才把这些真实价格作为 IDW 空间插值基准，估算值绝不回流，`price_low/price_high` 经验波动带与 `confidence` 启发式评分随接口透出并如实标注为**非统计量**；**未登记公开基准的城市 / 区县一律不估价**（`avg_price` 留 NULL），绝不套用深圳价位；价格旁「来源」徽章点开可看双期锚点、8 条来源清单与口径边界（`GET /api/poi/price-baseline`，公开只读、前端零硬编码）
 - **零配额搜索**：`/poi/search` 只查本地 PostgreSQL——中文子串 + `pg_trgm` 相似度兜错别字、拼音首字母 / 全拼（zs / zhaos）、坐标距离排序，不消耗高德输入提示配额
 - **地图流畅度**：图层按需载入后以内存缓存 + 响应 `ETag` 长期驻留，切图层零网络请求、切回页面 `If-None-Match` 协商（304 保留缓存、200 只重建变化图层），刷新只显示顶部非阻塞小 chip、不再全屏遮罩；拖动与缩放仅查询本地 `supercluster` 索引，Marker 池跨视野复用并差量更新属性；品蓝图钉（银行）/ 青色图钉（小区）纯图标，无数字聚合圈，点击聚合簇弹出该区域点位信息卡（放大改为卡内可选操作）；右下角可拖动缩放滑块 + 左下角比例尺；`AMap.HeatMap` 小区均价热力图（Canvas / 插件失败自动关闭，不影响点位图层）
 - **性能三件套**：`GZipMiddleware` 压缩全量点位响应（195KB→27KB，14.2%）、PostGIS `ST_DWithin + GiST`、`/poi/map` 结果内存缓存（map_cache 版本指纹）；`GET /poi/map` 另返回响应内容 + 查询维度 `ETag` + `Cache-Control: private, no-cache` + `Vary: Accept-Encoding`，未变返回 304 但每次仍回源校验，保证抓取 / 审核后地图立即更新；前端视图懒加载 + vendor 分包 + 带哈希资源 immutable 缓存
@@ -81,7 +81,9 @@
 │   │   │   ├── feedback_service.py # 纠错审核闭环（字段白名单）
 │   │   │   ├── map_cache.py      # /poi/map 全量结果内存缓存（版本指纹失效）
 │   │   │   └── ai_service.py     # AI 辅助审核 + 规则引擎降级
-│   │   └── api/poi_routes.py     # 18 个路径 / 20 个操作（Pydantic 契约）
+│   │   ├── api/poi_routes.py     # POI / 采集控制 / 明细接口（四源抓取 + 取消 + 内容明细）
+│   │   ├── api/price_routes.py    # 真实房价采集 / 凭证溯源 / 覆盖率 / 导出（/poi/prices/*）
+│   │   └── api/edit_routes.py     # 人工录入 / 直接编辑 / 字段级审计 / 批量导入 / 停用恢复（/poi/edit/*）
 │   ├── scripts/fill_community_fields.py # 房产预估脚本入口（与接口共用 service）
 │   ├── tests/test_poi.py         # 后端自动化测试（含空间/缓存/简称搜索回归）
 │   └── .env.example
@@ -205,7 +207,7 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 
 ---
 
-## 五、API 概览（18 个路径 / 20 个操作）
+## 五、API 概览（约 54 个路径，分 POI / 房价 / 编辑 / 采集控制 / 配置五组；完整定义见 Swagger `/api/docs`）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -228,6 +230,21 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 | GET | `/api/poi/corrections` | 纠错审核队列 |
 | POST | `/api/poi/corrections/{id}/review` | 审核并回写主表 |
 | GET | `/api/health` | 健康检查 |
+| POST | `/api/poi/crawl/tasks/{id}/cancel` | 请求停止采集任务（协作式取消，已入库保留） |
+| GET | `/api/poi/crawl/tasks/{id}/items` | 抓取内容明细（逐条动作 / 清洗对照 / 分页筛选） |
+| GET | `/api/poi/prices/sources` | 房价数据来源、三层优先级与合规说明 |
+| POST | `/api/poi/prices/crawl` | 触发合规房价采集任务 |
+| GET | `/api/poi/prices/tasks/{id}` | 房价采集任务详情（进度 / 内容 / 合规日志） |
+| GET | `/api/poi/prices/quotes` | 分页查询房价原始采集凭证 |
+| GET | `/api/poi/community/{id}/price-trace` | 单小区房价完整溯源 |
+| GET | `/api/poi/stats/price-coverage` | 房价三层来源覆盖率 |
+| POST | `/api/poi/edit/banks` · `/communities` | 人工录入一条银行 / 小区 |
+| PUT | `/api/poi/edit/banks/{id}` · `/communities/{id}` | 直接编辑一条记录（乐观锁 + 字段级审计） |
+| POST | `/api/poi/edit/import/{target_type}` | CSV 批量人工录入（逐行校验 / 错误行报告） |
+| GET | `/api/poi/edit/edits` | 字段级变更记录（data_edits 审计） |
+| GET | `/api/poi/edit/export/data-edits.csv` | 导出字段级变更审计 |
+
+> 上表为代表性接口；**完整约 54 路径以 Swagger `/api/docs` 为准**。另有「爬虫治理配置热更新」接口 `GET/PUT /api/poi/crawl/config` 与对应 `crawl_config_routes.py` 当前在研（分支 `wip/round3-upgrade`，尚未接线，见 `docs/改进工作进度.md` §17）。
 
 完整参数、响应模型与错误码见 Swagger；字段级表结构见 `docs/项目文档.md` §2.3。
 
@@ -244,7 +261,7 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 | 匿名演示边界 | 默认匿名只读 + 只能提交纠错进 `pending`；审核 / 抓取 / 重估必须令牌，避免匿名改主表 |
 | 有界抓取队列 | 写接口采用有界抓取队列，已有任务在跑时返回 `409`，避免并发叠加触发高德限流 |
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
-| 数据合规 | 仅用高德官方 API，限频 + 串行 + 退避；房产字段可解释预估（50 个板块的公开价格带，按 2026-10 最新公开锚点整体校准（系数 0.8952）/ 相对结构期 2024 / 来源分层登记 + 特征加权，仅 `user_verified` 真实标注启用 IDW）+ 用户纠错，不爬第三方站点，无公开基准的城市不估价 |
+| 数据合规 | 四源采集（高德官方 API + 合规网页爬虫 + 离线镜像 + 人工录入），爬虫严格走 robots/Crawl-delay/域名白名单/SSRF 防护/串行限速；房价以 `price_quotes` 原始凭证追溯，三层优先级 `user_verified > crawled > estimated`；无公开基准的城市/区县走可解释合规预估（50 板块公开价格带，2026-10 锚点校准系数 0.8952 / 结构期 2024，仅 `user_verified` 启用 IDW）+ 用户纠错，无公开基准不估价 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
 | 高可用 | 三服务 `restart: unless-stopped`；db / backend 分层 `healthcheck`（frontend 为 nginx 静态服务，无 healthcheck）、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |
