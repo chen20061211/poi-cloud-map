@@ -386,3 +386,15 @@ export function downloadEditsCsv(params = {}) {
 export function retryCrawlTask(id) {
   return http.post(`/poi/crawl/tasks/${id}/retry`).then((r) => r.data)
 }
+
+// 协作式停止：只置停止标志，后台在下一页前收尾，已入库数据保留不回滚。
+// reason 只进任务日志（后端脱敏），用于说明「为什么这次手动停了」。
+export function cancelCrawlTask(id, reason = '') {
+  return http.post(`/poi/crawl/tasks/${id}/cancel`, { reason }).then((r) => r.data)
+}
+
+// 抓取内容明细：逐条「页面原始值 → 清洗后入库值」与 inserted/updated/skipped/invalid。
+// 支持 action / page_no 过滤与分页，界面据此核对每条数据为何被跳过。
+export function getCrawlItems(id, params = {}) {
+  return http.get(`/poi/crawl/tasks/${id}/items`, { params }).then((r) => r.data)
+}

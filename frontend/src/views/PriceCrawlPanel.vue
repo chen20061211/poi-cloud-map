@@ -91,13 +91,24 @@
     <div class="pp-quotes">
       <h5>最近采集凭证 <span class="mono">{{ quoteTotal }} 条</span></h5>
       <div v-if="quotes.length" class="pp-quote-list">
-        <div v-for="q in quotes" :key="q.id" class="pp-quote">
-          <span class="pp-q-name">{{ q.name }}</span>
-          <span class="pp-q-price mono">{{ (q.avg_price / 10000).toFixed(1) }}万/㎡</span>
-          <span class="pp-q-period mono">{{ q.as_of || '期未登记' }}</span>
-          <span class="pp-q-district">{{ q.district }}</span>
-          <span class="pp-q-flag" :class="q.applied ? 'ok' : 'keep'">{{ q.applied ? '已回写' : q.matched ? '仅留凭证' : '未匹配' }}</span>
-          <span class="pp-q-url" :title="q.source_url">{{ q.source_url }}</span>
+        <div v-for="q in quotes" :key="q.id" class="pp-quote-item">
+          <div class="pp-quote">
+            <span class="pp-q-name">{{ q.name }}</span>
+            <span class="pp-q-price mono">{{ (q.avg_price / 10000).toFixed(1) }}万/㎡</span>
+            <span class="pp-q-period mono">{{ q.as_of || '期未登记' }}</span>
+            <span class="pp-q-district">{{ q.district }}</span>
+            <span class="pp-q-flag" :class="q.applied ? 'ok' : 'keep'">{{ q.applied ? '已回写' : q.matched ? '仅留凭证' : '未匹配' }}</span>
+            <span class="pp-q-url" :title="q.source_url">{{ q.source_url }}</span>
+          </div>
+          <!-- 可核对证据：白名单 data-* 原文 + 整页 SHA-256，供评委 / 运维复核「不是编的数字」 -->
+          <details v-if="q.raw_snippet || q.page_sha256" class="pp-q-evidence">
+            <summary>原文片段 / 页面指纹</summary>
+            <pre v-if="q.raw_snippet" class="pp-q-raw">{{ q.raw_snippet }}</pre>
+            <p v-if="q.page_sha256" class="pp-q-sha mono">整页 SHA-256：{{ q.page_sha256 }}</p>
+            <p class="pp-q-meta">
+              来源 {{ q.source_site }} · 采集任务 #{{ q.crawl_task_id }}<template v-if="q.captured_at"> · {{ fmtTime(q.captured_at) }}</template>
+            </p>
+          </details>
         </div>
       </div>
       <p v-else class="state-line empty">还没有采集凭证，点上方按钮跑一次即可（离线镜像无需外网）</p>
@@ -384,13 +395,22 @@ onBeforeUnmount(() => {
 .pp-bar-row .bar-track { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-muted); overflow: hidden; }
 .pp-bar-row .bar-fill { height: 100%; border-radius: 4px; }
 .pp-bar-row .bar-val { width: 42px; text-align: right; color: var(--t2); }
-.pp-quote-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-xs); }
+.pp-quote-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-xs); }
+.pp-quote-item { border-bottom: 1px solid var(--border); }
+.pp-quote-item:last-child { border-bottom: 0; }
 .pp-quote {
   display: grid; grid-template-columns: 1.2fr 0.8fr 0.8fr 0.7fr 0.8fr 1.4fr;
   gap: 6px; align-items: center; padding: 6px 8px; font-size: 11px;
-  border-bottom: 1px solid var(--border);
 }
-.pp-quote:last-child { border-bottom: 0; }
+.pp-q-evidence { padding: 0 8px 6px; }
+.pp-q-evidence > summary { cursor: pointer; font-size: 10.5px; color: var(--t3); }
+.pp-q-raw {
+  margin: 6px 0 4px; padding: 6px 8px; max-height: 120px; overflow: auto;
+  background: var(--surface-muted); border-radius: var(--radius-xs);
+  font-size: 10.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+}
+.pp-q-sha { font-size: 10px; color: var(--t3); word-break: break-all; margin: 2px 0; }
+.pp-q-meta { font-size: 10px; color: var(--t3); margin: 2px 0 0; }
 .pp-q-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-q-price { color: var(--accent); }
 .pp-q-period, .pp-q-district, .pp-q-url { color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

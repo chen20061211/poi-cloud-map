@@ -166,6 +166,36 @@ def test_quota_exhausted_short_circuits_without_thread(db_factory, monkeypatch):
     crawler.run_crawl("bank")
 
 
+def test_quota_block_only_applies_to_official_api(db_factory, monkeypatch):
+    """配额冷却只挡官方 API：web / seed 不发高德请求，不应被一起按死。
+
+    线上真实故障：高德 10044 触发冷却后，连离线网页镜像抓取都直接 failed，
+    演示与合规采集全部瘫痪。此用例把这条回归钉死。
+    """
+    monkeypatch.setattr(crawler, "_quota_block_remaining", lambda: 7200)
+    monkeypatch.setattr(crawler, "threading",
+                        type("shim", (), {"Thread": _InlineThread, "Lock": threading.Lock}))
+    ran = {"web": 0}
+
+    async def fake_web(db, cfg, prog):
+        ran["web"] += 1
+        return 0, 0, None
+
+    monkeypatch.setattr(crawler, "_crawl_web", fake_web)
+    crawler.run_crawl("bank", source="web")
+    web_task = _tasks(db_factory)[-1]
+    assert ran["web"] == 1, "网页爬虫必须真正执行，而不是被配额快速失败"
+    assert web_task.source == "web"
+    assert web_task.status == "done"
+    assert "配额" not in (web_task.error or "")
+
+    # 种子模式同样不消耗配额，冷却期内仍可确定性演示
+    crawler.run_crawl("bank", source="seed")
+    seed_task = _tasks(db_factory)[-1]
+    assert seed_task.source == "seed"
+    assert "配额" not in (seed_task.error or "")
+
+
 def test_crawl_slot_is_bounded(db_factory, monkeypatch):
     monkeypatch.setattr(crawler, "_crawl_slots", threading.BoundedSemaphore(1))
     monkeypatch.setattr(crawler, "_quota_block_remaining", lambda: 0)

@@ -1104,7 +1104,9 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             max_pages=max_pages, interval_ms=interval_ms,
             targets=list(targets or []), trigger_type=trigger_type,
         )
-        remaining = _quota_block_remaining()
+        # 配额冷却只约束官方 API：web（公开页面解析）与 seed（离线种子）根本不发
+        # 高德请求，若一刀切挡掉，配额耗尽日连离线演示与网页合规采集都跑不了。
+        remaining = _quota_block_remaining() if cfg.source == "amap" else 0.0
         if remaining:
             # 快速失败：明确告诉调用方「不是系统坏了，是外部配额用完了」，
             # 不再创建后台线程、不再消耗任何高德请求。此路径不启动线程，

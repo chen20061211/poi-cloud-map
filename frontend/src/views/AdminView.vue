@@ -129,6 +129,12 @@
           <span class="live-step">{{ activeTask.current_step || '准备中' }}</span>
           <span class="live-count">新增 {{ activeTask.new_count }} / 共 {{ activeTask.total_count }}</span>
           <strong class="live-pct">{{ activeTask.progress || 0 }}%</strong>
+          <button v-if="isCancellable(activeTask)" class="btn btn-ghost t-cancel"
+                  :disabled="cancellingId === activeTask.id"
+                  title="协作式停止：下一页前收尾，已入库数据保留不回滚"
+                  @click="cancelTask(activeTask)">
+            {{ cancellingId === activeTask.id ? '停止中…' : '停止采集' }}
+          </button>
         </div>
         <div class="track" role="progressbar" :aria-valuenow="activeTask.progress || 0" aria-valuemin="0" aria-valuemax="100">
           <div class="track-fill" :class="{ done: activeTask.status === 'done', failed: activeTask.status === 'failed' }" :style="{ width: (activeTask.progress || 0) + '%' }"></div>
@@ -148,6 +154,58 @@
         <details v-if="taskConfig" class="cfg-echo">
           <summary>本次任务配置（核对「爬了什么、怎么爬的」）</summary>
           <pre>{{ JSON.stringify(taskConfig, null, 2) }}</pre>
+        </details>
+
+        <!-- 逐条明细：原始值 → 清洗后值 + 动作 + 跳过原因，是「抓到了什么」的可核对证据 -->
+        <details class="items-detail" @toggle="onItemsToggle">
+          <summary>抓取内容明细（{{ itemsTotal ? `共 ${itemsTotal} 条` : '点击加载' }}，可按动作 / 页号筛选）</summary>
+          <div class="items-filters">
+            <select v-model="itemsAction" class="inp sel" aria-label="按动作筛选" @change="loadItems(1)">
+              <option value="">全部动作</option>
+              <option value="inserted">新增 inserted</option>
+              <option value="updated">更新 updated</option>
+              <option value="skipped">跳过 skipped</option>
+              <option value="invalid">无效 invalid</option>
+            </select>
+            <input v-model.number="itemsPageNo" class="inp inp-num" type="number" min="0"
+                   placeholder="页号（留空=全部）" aria-label="按抓取页号筛选" @change="loadItems(1)" />
+            <button class="btn btn-ghost" :disabled="itemsLoading" title="重新读取明细" @click="loadItems(itemsPage)">
+              {{ itemsLoading ? '读取中…' : '刷新明细' }}
+            </button>
+            <span class="items-total" v-if="itemsTotal">共 {{ itemsTotal }} 条</span>
+          </div>
+          <div v-if="itemsError" class="state-line err" role="alert">{{ itemsError }}</div>
+          <div v-else-if="itemsRows.length" class="items-table-wrap">
+            <table class="items-table">
+              <thead>
+                <tr><th>页</th><th>动作</th><th>名称</th><th>页面原始值 → 清洗后值</th><th>原因 / 变更</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in itemsRows" :key="row.id">
+                  <td class="mono">{{ row.page_no }}</td>
+                  <td><span class="act" :class="actionTone(row.action)">{{ actionLabel(row.action) }}</span></td>
+                  <td class="nm" :title="row.name">{{ row.name }}</td>
+                  <td class="vals">
+                    <div class="raw" :title="row.raw_value">{{ row.raw_value || '—' }}</div>
+                    <div class="clean" :title="row.clean_value">→ {{ row.clean_value || '—' }}</div>
+                  </td>
+                  <td class="why">
+                    <span v-if="itemReason(row)">{{ itemReason(row) }}</span>
+                    <span v-if="changeSummary(row.detail && row.detail.changes)" class="chg">
+                      {{ changeSummary(row.detail && row.detail.changes) }}
+                    </span>
+                    <a v-if="row.source_url" :href="row.source_url" target="_blank" rel="noopener" class="src-link">来源页</a>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="items-pager">
+              <button class="btn btn-ghost" :disabled="itemsPage <= 1 || itemsLoading" @click="loadItems(itemsPage - 1)">上一页</button>
+              <span class="mono">第 {{ itemsPage }} / {{ itemsPageCount }} 页</span>
+              <button class="btn btn-ghost" :disabled="itemsPage >= itemsPageCount || itemsLoading" @click="loadItems(itemsPage + 1)">下一页</button>
+            </div>
+          </div>
+          <p v-else class="state-line empty">{{ itemsLoading ? '正在读取明细…' : '该任务还没有落明细（旧任务只有条名与日志，新抓取会自动逐条记录）' }}</p>
         </details>
       </div>
       <div v-else-if="crawlProgress" class="progress-bar" role="status" aria-live="polite">
@@ -169,6 +227,11 @@
                   :disabled="retryingTaskId === t.id" :title="`用原配置重跑任务 ${t.id}`"
                   @click.stop="retryTask(t)">
             {{ retryingTaskId === t.id ? '重跑中…' : '重跑' }}
+          </button>
+          <button v-if="isCancellable(t)" class="btn btn-ghost t-cancel"
+                  :disabled="cancellingId === t.id" title="协作式停止该任务，已入库数据保留"
+                  @click.stop="cancelTask(t)">
+            {{ cancellingId === t.id ? '停止中…' : '停止' }}
           </button>
         </div>
       </div>
@@ -356,6 +419,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { describeError } from '../utils/apiError.js'
+import { actionLabel, actionTone, changeSummary, itemReason } from '../utils/crawlItems.js'
 import PriceCrawlPanel from './PriceCrawlPanel.vue'
 import {
   triggerCrawl, listCrawlTasks, listCrawlSources, getCrawlTask,
@@ -363,7 +427,7 @@ import {
   fetchCorrections, reviewCorrection, submitCorrection,
   fetchDataVersions, setAdminToken, getAdminToken, fetchEdits,
   retryCrawlTask, fetchInactive, setPoiActive, downloadEditsCsv,
-  getCrawlConfig, updateCrawlConfig,
+  getCrawlConfig, updateCrawlConfig, cancelCrawlTask, getCrawlItems,
 } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
@@ -431,6 +495,82 @@ const exportingEdits = ref(false)
 const retryingTaskId = ref(null)
 const inactiveRows = ref([])
 const inactiveLoading = ref(false)
+
+// 协作式停止：同时只允许一个在飞的取消请求，避免连点
+const cancellingId = ref(null)
+const CANCELLABLE = new Set(['pending', 'running'])
+function isCancellable(task) {
+  return !!task && CANCELLABLE.has(task.status) && !task.cancel_requested
+}
+
+// 抓取内容明细（crawl_items）：按需懒加载，切换任务时重置
+const itemsRows = ref([])
+const itemsTotal = ref(0)
+const itemsPage = ref(1)
+const itemsPageSize = 10
+const itemsAction = ref('')
+const itemsPageNo = ref(null)
+const itemsLoading = ref(false)
+const itemsError = ref('')
+const itemsPageCount = computed(() => Math.max(1, Math.ceil(itemsTotal.value / itemsPageSize)))
+
+function resetItems() {
+  itemsRows.value = []
+  itemsTotal.value = 0
+  itemsPage.value = 1
+  itemsAction.value = ''
+  itemsPageNo.value = null
+  itemsError.value = ''
+}
+
+async function loadItems(page = 1) {
+  const id = activeTask.value && activeTask.value.id
+  if (!id) return
+  itemsLoading.value = true
+  itemsError.value = ''
+  try {
+    const params = { page, page_size: itemsPageSize }
+    if (itemsAction.value) params.action = itemsAction.value
+    if (itemsPageNo.value !== null && itemsPageNo.value !== '' && !Number.isNaN(itemsPageNo.value)) {
+      params.page_no = itemsPageNo.value
+    }
+    const res = await getCrawlItems(id, params)
+    itemsRows.value = res.items || []
+    itemsTotal.value = res.total || 0
+    itemsPage.value = res.page || page
+  } catch (e) {
+    itemsError.value = adminErrText(e, '抓取明细读取失败')
+  } finally {
+    itemsLoading.value = false
+  }
+}
+
+// details 展开时才请求，避免每次轮询都打一次明细接口
+function onItemsToggle(event) {
+  if (event.target.open && !itemsRows.value.length) loadItems(1)
+}
+
+async function cancelTask(task) {
+  if (!isCancellable(task) || cancellingId.value != null) return
+  cancellingId.value = task.id
+  try {
+    await cancelCrawlTask(task.id, '运营页手动停止')
+    showToast('success', `已请求停止任务 ${task.id}：下一页前收尾，已入库数据保留不回滚`)
+    // 取消接口只回 {task_id,status:"cancelling"}，不能当成任务详情覆盖 activeTask；
+    // 先本地打标让按钮立即置灰，再拉一次真实详情（轮询会继续跟进到 cancelled）。
+    if (activeTask.value && activeTask.value.id === task.id) {
+      activeTask.value = { ...activeTask.value, cancel_requested: true }
+      try {
+        applyTaskDetail(await getCrawlTask(task.id))
+      } catch { /* 详情由后续轮询刷新 */ }
+    }
+    await loadTasks()
+  } catch (e) {
+    showToast('error', adminErrText(e, '停止采集失败'))
+  } finally {
+    cancellingId.value = null
+  }
+}
 const inactiveError = ref('')
 const restoringId = ref(null)
 
@@ -590,10 +730,13 @@ async function saveCrawlConfig() {
 }
 
 function applyTaskDetail(d) {
+  const prevId = activeTask.value && activeTask.value.id
   activeTask.value = d
   taskItems.value = d.items || []
   taskLogs.value = d.logs || []
   taskConfig.value = d.config || null
+  // 换任务才清空明细；轮询同一任务时保留用户正在看的筛选与页码
+  if (prevId !== d.id) resetItems()
 }
 
 // 点击历史任务：回看该次抓取的进度、抓到了什么、合规检查做了什么
@@ -1238,4 +1381,35 @@ function fmtTime(iso) {
   .toast { max-width: calc(100vw - 32px); }
   .live-grid { grid-template-columns: 1fr; }
 }
+
+/* 协作式停止按钮（与「重跑」同一视觉层级，避免抢占主按钮注意力） */
+.t-cancel { padding: 3px 10px; font-size: 11px; margin-left: 6px; color: var(--danger); }
+
+/* 抓取内容明细：原始值 → 清洗后值 + 动作 + 原因 */
+.items-detail { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.items-detail > summary { cursor: pointer; font-size: 12px; color: var(--t2); font-weight: 600; }
+.items-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 8px; }
+.items-filters .sel { max-width: 170px; }
+.inp-num { width: 150px; }
+.items-total { font-size: 11px; color: var(--t3); }
+.items-table-wrap { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.items-table { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
+.items-table th, .items-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+.items-table thead th { background: var(--bg-soft, #f6f8fc); font-weight: 600; color: var(--t2); }
+.items-table tbody tr:last-child td { border-bottom: none; }
+.items-table th:nth-child(1), .items-table td:nth-child(1) { width: 34px; }
+.items-table th:nth-child(2), .items-table td:nth-child(2) { width: 52px; }
+.items-table th:nth-child(3), .items-table td:nth-child(3) { width: 150px; }
+.items-table .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.items-table .raw { color: var(--t3); word-break: break-all; }
+.items-table .clean { color: var(--t1); word-break: break-all; }
+.items-table .why { font-size: 11px; color: var(--t2); }
+.items-table .chg { display: block; color: var(--t3); margin-top: 2px; }
+.act { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; }
+.act.ok { background: rgba(13, 148, 136, .12); color: var(--success); }
+.act.warn { background: rgba(217, 119, 6, .12); color: #b45309; }
+.act.bad { background: rgba(220, 38, 38, .10); color: var(--danger); }
+.src-link { display: inline-block; margin-top: 3px; font-size: 10.5px; }
+.items-pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding: 6px 8px; }
+.items-pager .mono { font-size: 11px; color: var(--t3); }
 </style>
