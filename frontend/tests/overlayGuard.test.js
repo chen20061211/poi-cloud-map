@@ -9,6 +9,14 @@ const css = readFileSync(new URL('../src/styles/global.css', import.meta.url), '
 const badge = readFileSync(new URL('../src/components/PriceSourceBadge.vue', import.meta.url), 'utf8')
 const listView = readFileSync(new URL('../src/views/ListView.vue', import.meta.url), 'utf8')
 const adminView = readFileSync(new URL('../src/views/AdminView.vue', import.meta.url), 'utf8')
+// 列表页的本地 toast 已改为全站 useToast，渲染出口统一在 ToastHost；
+// 护栏检查随之指向真正的宿主，而不是为了迁就旧断言把已删除的本地 toast 加回来。
+const toastHost = readFileSync(new URL('../src/components/ToastHost.vue', import.meta.url), 'utf8')
+// 运营页的任务详情已从内联块改为 Teleport 到 body 的右侧抽屉：它是压在地图上的
+// 大块浮层，必须带 data-overlay，否则会触发遮挡剔除、让抽屉背后地图发白。
+const taskDrawer = readFileSync(new URL('../src/components/TaskDetailDrawer.vue', import.meta.url), 'utf8')
+const tokenBanner = readFileSync(new URL('../src/components/TokenBanner.vue', import.meta.url), 'utf8')
+const taskPill = readFileSync(new URL('../src/components/GlobalTaskPill.vue', import.meta.url), 'utf8')
 
 test('统一护栏覆盖五类浮层位置：页头 / 抽屉 / 地图页覆盖层 / Teleport 到 body', () => {
   for (const sel of ['.app > .topbar', '.app > .drawer', '.map-view > :not(.map-canvas)', 'body > :not(#app)']) {
@@ -37,10 +45,16 @@ test('价格来源卡 .ps-pop 带 data-overlay，且未把 opacity 写回 1', ()
   }
 })
 
-test('列表 / 运营页的 fixed 浮层（toast、纠错遮罩）都带 data-overlay', () => {
-  assert.match(listView, /class="toast"[^>]*data-overlay/, 'ListView 的 .toast 缺少 data-overlay')
+test('所有新增浮层都带 data-overlay（提示宿主 / 纠错遮罩 / 任务抽屉 / 授权条 / 进度胶囊）', () => {
+  assert.match(toastHost, /class="toast-host"[^>]*data-overlay/, 'ToastHost 的提示宿主缺少 data-overlay')
   assert.match(listView, /class="feedback-mask"[^>]*data-overlay/, 'ListView 的 .feedback-mask 缺少 data-overlay')
-  assert.match(adminView, /class="toast"[^>]*data-overlay/, 'AdminView 的 .toast 缺少 data-overlay')
+  // 运营页任务详情抽屉：Teleport 到 body 的大块浮层，缺了它抽屉背后的地图会发白
+  assert.match(taskDrawer, /class="td-mask"[^>]*data-overlay/, 'TaskDetailDrawer 的遮罩缺少 data-overlay')
+  // 授权引导条与进度胶囊常驻在页面上（可能一直开着），同样在护栏范围内
+  assert.match(tokenBanner, /class="auth-bar"[^>]*data-overlay/, 'TokenBanner 缺少 data-overlay')
+  assert.match(taskPill, /class="task-pill"[^>]*data-overlay/, 'GlobalTaskPill 缺少 data-overlay')
+  // 本地 toast 已全部迁到全局宿主：运营页里不应再残留自建 .toast 节点
+  assert.ok(!/class="toast"/.test(adminView), 'AdminView 不应再保留本地 .toast 节点，应使用全局 ToastHost')
 })
 
 test('全局样式里不允许出现 position: fixed 的浮层绕过护栏（白名单：ps-pop / toast / feedback-mask）', () => {

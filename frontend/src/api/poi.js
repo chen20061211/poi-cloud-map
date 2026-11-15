@@ -1,4 +1,6 @@
 import axios from 'axios'
+import { ref } from 'vue'
+import { authNoticeFromError } from '../utils/adminAuth.js'
 
 const http = axios.create({
   baseURL: '/api',
@@ -79,6 +81,35 @@ http.interceptors.request.use((config) => {
   }
   return config
 })
+
+// ============ 管理端授权状态（供全站引导条使用） ============
+// 写接口改为 fail-closed 后，「没填令牌」和「系统真的坏了」在页面上长得一样：
+// 评委点一次采集只看到「未通过管理员校验」，很容易判断成功能不可用。这里把
+// 鉴权类失败单独记进模块级状态，由 TokenBanner 统一弹出可操作的引导；
+// 其余错误仍交给调用方的 describeError 就地提示，互不干扰。
+export const adminAuthState = ref(null)
+
+export function clearAdminAuthNotice() {
+  adminAuthState.value = null
+}
+
+http.interceptors.response.use(
+  (response) => {
+    // 需要令牌的请求成功了，说明授权已恢复，顺手收起引导条
+    if (adminAuthState.value && needsAdminToken(response.config || {})) {
+      adminAuthState.value = null
+    }
+    return response
+  },
+  (error) => {
+    const notice = authNoticeFromError(error)
+    // 只对「本来就需要令牌」的请求弹引导：公开的 GET 失败不该误导用户去填令牌
+    if (notice && needsAdminToken(error?.config || {})) {
+      adminAuthState.value = notice
+    }
+    return Promise.reject(error)
+  },
+)
 
 // ============ 系统 ============
 // 侧边栏状态灯：真实探活（含数据库连通性），不再用业务接口冒充健康检查

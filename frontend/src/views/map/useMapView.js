@@ -7,8 +7,9 @@
 //
 // 约定：本模块不做任何 DOM 查询，全部通过模板 ref（mapEl / searchEl / nearbyEl / sliderEl）
 // 拿元素；所有对外副作用都经过高德实例 map 与 utils/ 下的纯函数。
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
+import { computeRowScroll, resolveListLink } from './mapLink.js'
 import { describeError } from '../../utils/apiError.js'
 import { loadAMap } from '../../utils/amap.js'
 import { createRequestGate } from '../../utils/requestGate.js'
@@ -25,6 +26,7 @@ export function useMapView() {
 const mapEl = ref(null)
 const searchEl = ref(null)
 const nearbyEl = ref(null) // 周边面板：从列表点开的卡片贴着它摆位
+const nearbyListEl = ref(null) // 周边列表滚动容器：点击图钉后把对应行滚进可见区
 const loading = ref(false)
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
@@ -62,6 +64,8 @@ const layerTotals = reactive({ bank: 0, community: 0 }) // 已载入点位总量
 const updating = ref(false) // 非阻塞更新中（顶部小 chip，地图保持可交互）
 let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
 let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
+let pinIconsActive = null // 强调态（琥珀描边）图钉：列表悬停 / 键盘聚焦时替换使用
+let emphasizedMarker = null // 当前被列表强调的图钉，hover 结束只还原它
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
@@ -102,6 +106,7 @@ const nearby = reactive({
   type: '',
   data: null, // 保存查询参数，便于「重试」
   activeKey: '', // 当前展示信息卡的列表项，同一时刻只有一张卡
+  collapsed: false, // 列表折叠（只留标题栏）：窄屏省空间，点击图钉命中时会自动展开
 })
 // 框选查询状态
 const boxing = ref(false)
@@ -223,6 +228,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKeyDown)
   clearSelectedPoint()
+  emphasizedMarker = null // 图钉随地图销毁，别再对已销毁实例写 setIcon
   // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
   window.removeEventListener('pointermove', onSliderMove)
   window.removeEventListener('pointerup', onSliderUp)
@@ -978,13 +984,24 @@ function renderFromIndex() {
         if (!cur) return
         // 点聚合簇弹「这个区域有哪些点」的信息卡，不再默认放大地图；
         // 放大改为信息卡里的可选操作，避免「点图标只是把地图变大」的困惑。
-        if (cur.isCluster) openClusterPopup(cur)
-        else openPopup(cur._type, cur._raw)
+        if (cur.isCluster) {
+          openClusterPopup(cur)
+          return
+        }
+        openPopup(cur._type, cur._raw)
+        // 反向联动：若该点位正好在周边结果里，滚到对应行并高亮（折叠时先展开）
+        linkListToPoint(cur._type, cur._raw)
       })
+      // 图钉自身的悬停也给一点强调反馈：与列表悬停共用同一套强调态图标，
+      // 用户在地图与列表之间来回移动时视觉语言保持一致。
+      marker.on('mouseover', () => setMarkerEmphasis(marker, true))
+      marker.on('mouseout', () => setMarkerEmphasis(marker, false))
       markerPool.set(key, marker)
     } else if (marker._clusterState !== p.isCluster) {
-      // 簇 ↔ 单点形态翻转时才需要更新气泡文案、层级与基础透明度
+      // 簇 ↔ 单点形态翻转时才需要更新气泡文案、层级与基础透明度；
+      // icon 一并写回基础图钉：如果翻转前正处于强调态，避免琥珀描边留在簇上
       marker.setOptions({
+        icon: icons[p._type],
         title: p.isCluster ? `该区域有 ${p.clusterCountText} 个点位，点击查看` : (p._raw?.name || ''),
         zIndex: p.isCluster ? 90 : 100,
         opacity: p.isCluster ? 0.6 : 1,
@@ -1031,8 +1048,10 @@ function clearMarkers() {
   counts.community = 0
 }
 
-// 自定义图志点位：银行=品蓝，小区=青，白描边 + 底部软阴影，尖端对准坐标
-function pinIcon(kind) {
+// 自定义图志点位：银行=品蓝，小区=青，白描边 + 底部软阴影，尖端对准坐标。
+// active=true 生成强调态：同样的几何形状，外描边换成琥珀色并加一圈光晕，
+// 列表悬停 / 键盘聚焦时临时替换（AMap.Marker 支持 setIcon，无需重建 marker）。
+function pinIcon(kind, active = false) {
   const isBank = kind === 'bank'
   const color = isBank ? '#2563eb' : '#0d9488'
   const glyph = isBank
@@ -1044,7 +1063,11 @@ function pinIcon(kind) {
     + `<defs><filter id="s" x="-20%" y="-20%" width="140%" height="150%">`
     + `<feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#0f172a" flood-opacity="0.35"/>`
     + `</filter></defs>`
-    + `<g filter="url(#s)"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="#ffffff" stroke-width="1.6"/>${glyph}</g></svg>`
+    + (active
+      // 强调态：先垫一圈半透明琥珀光晕，再把描边换成实心琥珀
+      ? `<circle cx="14" cy="14" r="13" fill="#f59e0b" fill-opacity="0.18"/>`
+      : '')
+    + `<g filter="url(#s)"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="${active ? '#f59e0b' : '#ffffff'}" stroke-width="${active ? 2.6 : 1.6}"/>${glyph}</g></svg>`
   return new window.AMap.Icon({
     size: new window.AMap.Size(28, 38),
     image: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
@@ -1058,6 +1081,94 @@ function getPinIcons() {
     pinIcons = { bank: pinIcon('bank'), community: pinIcon('community') }
   }
   return pinIcons
+}
+
+function getActivePinIcons() {
+  if (!pinIconsActive) {
+    pinIconsActive = { bank: pinIcon('bank', true), community: pinIcon('community', true) }
+  }
+  return pinIconsActive
+}
+
+// 强调 / 取消强调单个图钉。聚合簇没有具体点位语义，直接跳过；
+// setIcon / setzIndex 任一不被当前高德版本支持时静默退化——列表高亮与卡片仍然生效。
+function setMarkerEmphasis(marker, on) {
+  if (!marker) return
+  const p = marker.getExtData?.() || null
+  if (!p || p.isCluster) return
+  try {
+    marker.setIcon((on ? getActivePinIcons() : getPinIcons())[p._type])
+    if (typeof marker.setzIndex === 'function') marker.setzIndex(on ? 300 : 100)
+  } catch {
+    // 忽略旧版本不支持的方法
+  }
+}
+
+// 列表行悬停 / 聚焦：在已渲染的图钉里找同类型同 id 的点放大强调。
+// 点位被聚类进簇、或图层未开时找不到图钉——此时不报错也不移动地图，
+// 仅靠列表行自身的高亮反馈（退化路径已在测试与报告里说明）。
+function emphasizeNearbyItem(item) {
+  if (!item || !nearby.visible) return
+  const kind = nearbyItemType()
+  const target = String(item.id)
+  const marker = markers.find((m) => {
+    const p = m.getExtData?.() || null
+    return p && !p.isCluster && p._type === kind && String(p._raw?.id) === target
+  })
+  if (!marker) return
+  clearNearbyEmphasis()
+  emphasizedMarker = marker
+  setMarkerEmphasis(marker, true)
+}
+
+function clearNearbyEmphasis() {
+  if (!emphasizedMarker) return
+  setMarkerEmphasis(emphasizedMarker, false)
+  emphasizedMarker = null
+}
+
+// 点击图钉 → 周边列表滚到对应行并高亮；列表被折叠时先展开。
+// 列表未打开时不做任何事：没有「周边结果」上下文，凭空重建一份列表反而误导。
+function linkListToPoint(kind, raw) {
+  if (!nearby.visible || !raw) return
+  const { index, key } = resolveListLink(nearbyItemType(), kind, nearby.items, raw.id)
+  if (index < 0) return
+  nearby.collapsed = false
+  nearby.activeKey = key
+  scrollNearbyRowIntoView(key)
+}
+
+// 滚动位置计算交给纯函数（tests/mapLink.test.js 覆盖首末行边界），
+// 这里只负责把 DOM 矩形换算成滚动内容坐标。
+async function scrollNearbyRowIntoView(key) {
+  await nextTick()
+  const list = nearbyListEl.value
+  if (!list) return
+  const row = Array.from(list.querySelectorAll('[data-link-key]'))
+    .find((el) => el.dataset.linkKey === key)
+  if (!row) return
+  const listRect = list.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  const target = computeRowScroll({
+    rowTop: rowRect.top - listRect.top + list.scrollTop,
+    rowHeight: rowRect.height,
+    viewHeight: list.clientHeight,
+    scrollTop: list.scrollTop,
+    maxScroll: list.scrollHeight - list.clientHeight,
+  })
+  if (target == null) return
+  // 尊重系统「减弱动态效果」：减少动画时直接跳转，不做平滑滚动
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (typeof list.scrollTo === 'function') {
+    list.scrollTo({ top: target, behavior: reduce ? 'auto' : 'smooth' })
+  } else {
+    list.scrollTop = target
+  }
+}
+
+function toggleNearbyCollapse() {
+  nearby.collapsed = !nearby.collapsed
 }
 
 // 依据 highlightIds 淡化未命中的点（框选高亮）；null 表示恢复全部。
@@ -1418,6 +1529,7 @@ async function showNearby(type, data) {
   nearby.items = []
   nearby.error = ''
   nearby.activeKey = '' // 新列表与旧卡片不再对应，清掉旧高亮
+  nearby.collapsed = false // 新结果默认展开，避免用户以为查询失败
   nearby.loading = true
   try {
     const res = type === 'bank'
@@ -1440,6 +1552,8 @@ function closeNearby() {
   nearbyGate.invalidate()
   nearby.visible = false
   nearby.activeKey = ''
+  nearby.collapsed = false
+  clearNearbyEmphasis() // 面板都关了，图钉不该留着强调态
   if (popup.anchor === 'panel') closePopup()
 }
 
@@ -1649,9 +1763,13 @@ function closeBox() {
     myPos,
     nearby,
     nearbyEl,
+    nearbyListEl,
     nearbyGate,
     nearbyItemKey,
     nearbyItemType,
+    clearNearbyEmphasis,
+    emphasizeNearbyItem,
+    toggleNearbyCollapse,
     onDocClick,
     onKeyDown,
     onSliderDown,

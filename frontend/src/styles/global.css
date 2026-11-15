@@ -278,3 +278,122 @@ textarea::placeholder {
 body > :not(#app) {
   opacity: 0.9999;
 }
+
+/* ============ 移动端适配（max-width: 720px）============
+   只追加断点内规则：桌面端所有取值（抽屉 620px / top 76px、顶栏单行等）保持原样。
+   顶栏与左侧抽屉的桌面样式写在 App.vue 的 scoped 块里，scoped 编译后会多一个
+   属性选择器；这里用 `.app > .topbar` / `.app > .drawer`（两个类 + 子选择器）
+   保证同等权重下仍能覆盖，避免为了改样式去动 App.vue。
+   注意：上面 0.9999 的浮层护栏不受本段影响，切勿在这里给浮层写回 opacity: 1。 */
+@media (max-width: 720px) {
+  /* ---- 顶栏：折成两行，第二行导航可横向滚动 ---- */
+  .app > .topbar {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 6px 10px;
+  }
+
+  .app > .topbar .brand {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* 副标题在窄屏只会挤压导航，直接隐藏（标题本身已说明产品） */
+  .app > .topbar .brand-text p {
+    display: none;
+  }
+
+  .app > .topbar .seg {
+    order: 3;
+    flex: 0 0 100%;
+    width: 100%;
+    margin: 0;
+    justify-content: flex-start;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .app > .topbar .seg::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 导航按钮不压缩、不换行，放不下就横向滑，避免每个 tab 被挤到只剩两个字 */
+  .app > .topbar .seg-item {
+    flex: 0 0 auto;
+    min-width: 64px;
+    min-height: 40px;
+    padding: 8px 14px;
+    text-align: center;
+  }
+
+  .app > .topbar .status-btn {
+    min-height: 40px;
+  }
+
+  .app > .topbar .date-chip {
+    display: none;
+  }
+
+  /* ---- 左侧抽屉：让开两行顶栏，左右贴边、底部贴底，圆角收敛 ---- */
+  .app > .drawer {
+    top: 104px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .app > .drawer .drawer-head {
+    padding: 14px 14px 10px;
+  }
+
+  .app > .drawer .drawer-body {
+    padding: 10px;
+  }
+
+  /* ---- 触达尺寸：可点元素不小于 40px（触屏最小可靠点击区）---- */
+  .app button {
+    min-height: 40px;
+  }
+
+  .app .close {
+    min-width: 40px;
+  }
+
+  /* ---- 表格：窄屏改为横向滚动容器，关键列不再被 table-layout: fixed 裁掉 ---- */
+  .app > .drawer .items-table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 10px;
+  }
+
+  .app > .drawer .items-table {
+    min-width: 560px;
+  }
+
+  .app > .drawer .quality-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app > .drawer table {
+    min-width: 520px;
+  }
+}
+
+/* 尊重系统「减弱动态效果」：除全局把时长压到 0.01ms 外，
+   地图侧的循环动画（状态灯呼吸、更新 spinner）与抽屉滑入直接关闭。 */
+@media (prefers-reduced-motion: reduce) {
+  .app > .drawer.drawer-enter-active,
+  .app > .drawer.drawer-leave-active,
+  .drawer-enter-active,
+  .drawer-leave-active {
+    transition: none !important;
+  }
+
+  .app .sys-dot,
+  .app .chip-spinner {
+    animation: none !important;
+  }
+}

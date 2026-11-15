@@ -1,13 +1,26 @@
 <template>
-  <div class="admin-view">
-    <!-- 页面内操作反馈条（替代 alert） -->
-    <div v-if="toast" class="toast" :class="toast.type" role="status" data-overlay>
-      <span>{{ toast.text }}</span>
-      <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
-    </div>
+  <!-- 注意：.admin-view 自己就是滚动容器（overflow-y: auto；App 的 .drawer-body 只负责定高），
+       所以粘性分区导航必须放在它内部，滚动监听的 root 也得用这个元素，不能用 window。 -->
+  <div ref="scrollRoot" class="admin-view">
+    <!-- 分区导航：8 个功能区原来一页纵向堆叠，用户要一路往下滚才能找到入口。
+         这里用粘性 chips 做「目录」，点击平滑跳转、滚动时高亮当前区。 -->
+    <nav class="admin-toc" aria-label="运营页分区导航">
+      <button
+        v-for="s in sections"
+        :key="s.key"
+        type="button"
+        class="toc-chip"
+        :class="{ on: activeSection === s.key }"
+        :aria-current="activeSection === s.key ? 'true' : undefined"
+        :title="`跳到「${s.title}」`"
+        @click="scrollToSection(s.key)"
+      >
+        {{ s.label }}
+      </button>
+    </nav>
 
     <!-- 管理令牌：仅本次会话（sessionStorage），公网启用 ADMIN_TOKEN 后填写 -->
-    <div class="panel">
+    <div class="panel" data-section="token">
       <h4>管理令牌（仅本次会话）</h4>
       <div class="token-controls">
         <input
@@ -21,12 +34,20 @@
         />
         <button class="btn btn-primary" :disabled="!adminTokenInput.trim()" title="保存到本次会话" @click="saveAdminToken">保存</button>
       </div>
-      <p class="hint">公网部署启用 ADMIN_TOKEN 后，在此填写令牌，抓取 / 审核等写操作才会附带 X-Admin-Token 请求头。令牌只保存在本次会话（sessionStorage），不写入 localStorage，关闭标签页即失效。</p>
+      <p class="hint">
+        公网部署启用 ADMIN_TOKEN 后，在此填写令牌，抓取 / 审核等写操作才会附带 X-Admin-Token 请求头。
+        <strong>这不是唯一入口</strong>：授权失败时页面底部会自动弹出引导条，也可以直接在那里填写并保存，
+        保存后本页会自动重新加载管理数据，不用手动刷新。
+      </p>
+      <p class="hint">令牌只保存在<strong>当前标签页</strong>（sessionStorage），不写入 localStorage，关闭标签页即失效。</p>
+      <p v-if="!adminTokenInput.trim()" class="hint note">
+        未填写令牌时，采集 / 编辑 / 导入等写操作会被后端拒绝（这是 fail-closed 的安全默认值，不是系统故障）。
+      </p>
       <p v-if="tokenSaved" class="hint ok">已保存，当前会话生效。</p>
     </div>
 
     <!-- 数据采集控制台：来源可配置 / 手动与自动触发 / 过程与内容可见 -->
-    <div class="panel">
+    <div class="panel" data-section="crawl">
       <h4>数据采集控制台</h4>
       <div class="crawl-controls">
         <select v-model="selectedSource" class="inp sel" aria-label="数据源" @change="onSourceChange">
@@ -122,100 +143,25 @@
         </details>
       </div>
 
-      <!-- 实时进度 + 抓取内容 + 逐页日志 -->
-      <div v-if="activeTask" class="crawl-live">
-        <div class="live-head">
-          <span class="live-title">任务 #{{ activeTask.id }} · {{ activeTask.source_label || activeTask.source }}</span>
-          <span class="live-step">{{ activeTask.current_step || '准备中' }}</span>
-          <span class="live-count">新增 {{ activeTask.new_count }} / 共 {{ activeTask.total_count }}</span>
-          <strong class="live-pct">{{ activeTask.progress || 0 }}%</strong>
-          <button v-if="isCancellable(activeTask)" class="btn btn-ghost t-cancel"
-                  :disabled="cancellingId === activeTask.id"
-                  title="协作式停止：下一页前收尾，已入库数据保留不回滚"
-                  @click="cancelTask(activeTask)">
-            {{ cancellingId === activeTask.id ? '停止中…' : '停止采集' }}
-          </button>
-        </div>
-        <div class="track" role="progressbar" :aria-valuenow="activeTask.progress || 0" aria-valuemin="0" aria-valuemax="100">
-          <div class="track-fill" :class="{ done: activeTask.status === 'done', failed: activeTask.status === 'failed' }" :style="{ width: (activeTask.progress || 0) + '%' }"></div>
-        </div>
-        <div class="live-grid">
-          <div class="live-col">
-            <h5>本次抓取内容（{{ taskItems.length }} 条）</h5>
-            <div class="item-chips"><span v-for="(n, i) in taskItems.slice(-12)" :key="i" class="item-chip">{{ n }}</span></div>
-            <p v-if="!taskItems.length" class="state-line empty">等待抓取到第一条数据…</p>
-          </div>
-          <div class="live-col">
-            <h5>逐页日志 / 合规检查</h5>
-            <div class="log-box"><div v-for="(l, i) in taskLogs" :key="i" class="log-line">{{ l }}</div></div>
-            <p v-if="!taskLogs.length" class="state-line empty">等待任务启动…</p>
-          </div>
-        </div>
-        <details v-if="taskConfig" class="cfg-echo">
-          <summary>本次任务配置（核对「爬了什么、怎么爬的」）</summary>
-          <pre>{{ JSON.stringify(taskConfig, null, 2) }}</pre>
-        </details>
-
-        <!-- 逐条明细：原始值 → 清洗后值 + 动作 + 跳过原因，是「抓到了什么」的可核对证据 -->
-        <details class="items-detail" @toggle="onItemsToggle">
-          <summary>抓取内容明细（{{ itemsTotal ? `共 ${itemsTotal} 条` : '点击加载' }}，可按动作 / 页号筛选）</summary>
-          <div class="items-filters">
-            <select v-model="itemsAction" class="inp sel" aria-label="按动作筛选" @change="loadItems(1)">
-              <option value="">全部动作</option>
-              <option value="inserted">新增 inserted</option>
-              <option value="updated">更新 updated</option>
-              <option value="skipped">跳过 skipped</option>
-              <option value="invalid">无效 invalid</option>
-            </select>
-            <input v-model.number="itemsPageNo" class="inp inp-num" type="number" min="0"
-                   placeholder="页号（留空=全部）" aria-label="按抓取页号筛选" @change="loadItems(1)" />
-            <button class="btn btn-ghost" :disabled="itemsLoading" title="重新读取明细" @click="loadItems(itemsPage)">
-              {{ itemsLoading ? '读取中…' : '刷新明细' }}
-            </button>
-            <span class="items-total" v-if="itemsTotal">共 {{ itemsTotal }} 条</span>
-          </div>
-          <div v-if="itemsError" class="state-line err" role="alert">{{ itemsError }}</div>
-          <div v-else-if="itemsRows.length" class="items-table-wrap">
-            <table class="items-table">
-              <thead>
-                <tr><th>页</th><th>动作</th><th>名称</th><th>页面原始值 → 清洗后值</th><th>原因 / 变更</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in itemsRows" :key="row.id">
-                  <td class="mono">{{ row.page_no }}</td>
-                  <td><span class="act" :class="actionTone(row.action)">{{ actionLabel(row.action) }}</span></td>
-                  <td class="nm" :title="row.name">{{ row.name }}</td>
-                  <td class="vals">
-                    <div class="raw" :title="row.raw_value">{{ row.raw_value || '—' }}</div>
-                    <div class="clean" :title="row.clean_value">→ {{ row.clean_value || '—' }}</div>
-                  </td>
-                  <td class="why">
-                    <span v-if="itemReason(row)">{{ itemReason(row) }}</span>
-                    <span v-if="changeSummary(row.detail && row.detail.changes)" class="chg">
-                      {{ changeSummary(row.detail && row.detail.changes) }}
-                    </span>
-                    <a v-if="row.source_url" :href="row.source_url" target="_blank" rel="noopener" class="src-link">来源页</a>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div class="items-pager">
-              <button class="btn btn-ghost" :disabled="itemsPage <= 1 || itemsLoading" @click="loadItems(itemsPage - 1)">上一页</button>
-              <span class="mono">第 {{ itemsPage }} / {{ itemsPageCount }} 页</span>
-              <button class="btn btn-ghost" :disabled="itemsPage >= itemsPageCount || itemsLoading" @click="loadItems(itemsPage + 1)">下一页</button>
-            </div>
-          </div>
-          <p v-else class="state-line empty">{{ itemsLoading ? '正在读取明细…' : '该任务还没有落明细（旧任务只有条名与日志，新抓取会自动逐条记录）' }}</p>
-        </details>
-      </div>
-      <div v-else-if="crawlProgress" class="progress-bar" role="status" aria-live="polite">
+      <!-- 过程与内容（进度 / 抓取明细 / 日志 / 停止 / 重跑）已搬到右侧浮层抽屉，
+           采集面板高度保持稳定：跑一次任务不会再把下面的审核、版本区整体顶下去。 -->
+      <p v-if="activeTask" class="hint drawer-entry">
+        最近查看：任务 #{{ activeTask.id }}（{{ statusText(activeTask.status) }}）
+        <button type="button" class="link-btn" @click="openTaskDrawer(activeTask.id, $event)">重新打开详情抽屉</button>
+      </p>
+      <div v-if="crawlProgress" class="progress-bar" role="status" aria-live="polite">
         <span class="spinner"></span> {{ crawlProgress }}
       </div>
 
       <!-- 抓取任务历史：来源徽章 + 运行中迷你进度，点击可查看过程 -->
       <div class="task-list" v-if="tasks.length" role="list" aria-label="抓取任务历史">
         <div v-for="t in tasks" :key="t.id" class="task-row clickable" role="listitem"
-             title="点击查看该任务的进度、抓取内容与合规日志" @click="openTask(t.id)">
+             tabindex="0"
+             :aria-label="`任务 #${t.id}，${statusText(t.status)}，点击查看进度、抓取内容与合规日志`"
+             title="点击查看该任务的进度、抓取内容与合规日志"
+             @click="openTaskDrawer(t.id, $event)"
+             @keydown.enter.prevent="openTaskDrawer(t.id, $event)"
+             @keydown.space.prevent="openTaskDrawer(t.id, $event)">
           <span class="t-cat">{{ t.category === 'bank' ? '银行' : '小区' }}</span>
           <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
           <span class="t-source" :class="t.source">{{ t.source_label || t.source }}</span>
@@ -240,15 +186,19 @@
         <span>{{ tasksError }}</span>
         <button class="btn btn-ghost" title="重新加载任务列表" @click="loadTasks">重试</button>
       </div>
-      <p v-else-if="!tasks.length" class="state-line empty">还没有抓取记录，配置好上方参数后点「手动触发抓取」</p>
+      <p v-else-if="!tasks.length" class="state-line empty">
+        还没有采集任务，点上方「手动触发抓取」开始一次；跑起来后点任务行就能看过程与抓取内容。
+      </p>
     </div>
 
     <!-- 房价采集：独立链路（公开汇总页合规爬虫 + 原始凭证 + 三层优先级） -->
-    <PriceCrawlPanel />
+    <!-- data-section 用属性透传挂在组件根节点（PriceCrawlPanel 单根 .panel）上，
+         分区导航才能定位到它；不额外包一层 div，避免多一层盒模型影响布局。 -->
+    <PriceCrawlPanel data-section="price" />
 
     <!-- 新增 POI：用户发现系统里没有的银行/小区，提交后进审核队列；
          审核通过会自动按该名称重新抓取，把真实坐标与字段补进来 -->
-    <div class="panel">
+    <div class="panel" data-section="new">
       <h4>新增 POI 申请</h4>
       <div class="new-controls">
         <select v-model="newType" class="inp sel" aria-label="新增类别">
@@ -283,7 +233,7 @@
     </div>
 
     <!-- 审核队列 -->
-    <div class="panel">
+    <div class="panel" data-section="review">
       <h4>纠错审核队列</h4>
       <div class="correction-list" role="list" aria-label="纠错审核队列">
         <div v-for="c in corrections" :key="c.id" class="correction-item" role="listitem">
@@ -326,12 +276,14 @@
           <span>{{ corrError }}</span>
           <button class="btn btn-ghost" title="重新加载审核队列" @click="loadCorrections">重试</button>
         </div>
-        <p v-else-if="!corrections.length" class="state-line empty">审核队列是空的，暂时没有待处理的纠错</p>
+        <p v-else-if="!corrections.length" class="state-line empty">
+          审核队列是空的：用户提交的纠错或「新增 POI 申请」会排到这里，通过后系统会按名称重新采集补齐字段。
+        </p>
       </div>
     </div>
 
     <!-- 数据版本记录：每次抓取 / 纠错对主表的影响条数，闭环可追溯 -->
-    <div class="panel">
+    <div class="panel" data-section="version">
       <h4>数据版本记录</h4>
       <div class="version-list" v-if="versions.length" role="list" aria-label="数据版本记录">
         <div v-for="v in versions" :key="v.id" class="version-row" role="listitem">
@@ -346,11 +298,13 @@
         <span>{{ verError }}</span>
         <button class="btn btn-ghost" title="重新加载版本记录" @click="loadVersions">重试</button>
       </div>
-      <p v-else-if="!versions.length" class="state-line empty">暂无版本记录</p>
+      <p v-else-if="!versions.length" class="state-line empty">
+        暂无版本记录：完成一次采集、审核或人工编辑后，这里会记下「哪次操作改了多少条」。
+      </p>
     </div>
 
     <!-- 人工录入 / 直接编辑的字段级变更审计：回答「谁在什么时候把哪个字段从什么改成什么」 -->
-    <div class="panel">
+    <div class="panel" data-section="edits">
       <div class="panel-title-row">
         <h4>人工录入 / 直接编辑记录</h4>
         <div class="panel-title-actions">
@@ -388,7 +342,7 @@
 
     <!-- 已停用记录：公共查询只显示有效行，这里补上管理端的反向视图。
          停用不删行，历史审计与房价凭证都还在，恢复后数据原样回到列表和地图。 -->
-    <div class="panel">
+    <div class="panel" data-section="inactive">
       <div class="panel-title-row">
         <h4>已停用记录（可恢复）</h4>
         <button class="btn btn-ghost" :disabled="inactiveLoading" title="重新加载已停用记录" @click="loadInactive">刷新</button>
@@ -411,15 +365,54 @@
         <span>{{ inactiveError }}</span>
         <button class="btn btn-ghost" title="重新加载已停用记录" @click="loadInactive">重试</button>
       </div>
-      <p v-else-if="!inactiveRows.length" class="state-line empty">暂无已停用记录</p>
+      <p v-else-if="!inactiveRows.length" class="state-line empty">
+        暂无已停用记录：在「列表查询」编辑抽屉里点「停用此记录」后，可在这里逐条恢复。
+      </p>
     </div>
+
+    <!-- 抓取任务详情抽屉：Teleport 到 body 的右侧浮层，带 data-overlay 走地图遮挡护栏。
+         进度 / 停止 / 抓取内容明细 / 日志 / 重跑都由它承载，运营页主体不再被顶长。 -->
+    <TaskDetailDrawer
+      :open="drawerOpen"
+      :task="activeTask"
+      :loading="taskDetailLoading"
+      :error="taskDetailError"
+      :items="taskItems"
+      :logs="taskLogs"
+      :config="taskConfig"
+      :cancellable="!!activeTask && isCancellable(activeTask)"
+      :cancelling="!!activeTask && cancellingId === activeTask.id"
+      :retrying="!!activeTask && retryingTaskId === activeTask.id"
+      :items-rows="itemsRows"
+      :items-total="itemsTotal"
+      :items-page="itemsPage"
+      :items-page-count="itemsPageCount"
+      :items-loading="itemsLoading"
+      :items-error="itemsError"
+      :items-action="itemsAction"
+      :items-page-no="itemsPageNo"
+      @close="closeTaskDrawer"
+      @reload="reloadTaskDetail"
+      @cancel="cancelTask"
+      @retry="retryTask"
+      @load-items="loadItems"
+      @toggle-items="onItemsToggle"
+      @update:items-action="itemsAction = $event"
+      @update:items-page-no="itemsPageNo = $event"
+    />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { describeError } from '../utils/apiError.js'
-import { actionLabel, actionTone, changeSummary, itemReason } from '../utils/crawlItems.js'
+import {
+  ADMIN_SECTIONS, pickActiveSection, isScrolledToBottom,
+} from '../utils/adminSections.js'
+import { useToast } from '../composables/useToast.js'
+// 任务详情抽屉独立成组件：Teleport / 焦点陷阱 / 滚动锁都是「浮层」自己的职责，
+// 留在 AdminView 里会让本来就很长的运营页更难读，也容易和地图遮挡护栏打架。
+import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 import PriceCrawlPanel from './PriceCrawlPanel.vue'
 import {
   triggerCrawl, listCrawlTasks, listCrawlSources, getCrawlTask,
@@ -428,6 +421,7 @@ import {
   fetchDataVersions, setAdminToken, getAdminToken, fetchEdits,
   retryCrawlTask, fetchInactive, setPoiActive, downloadEditsCsv,
   getCrawlConfig, updateCrawlConfig, cancelCrawlTask, getCrawlItems,
+  clearAdminAuthNotice,
 } from '../api/poi.js'
 
 const crawlCategory = ref('bank')
@@ -473,7 +467,41 @@ const corrections = ref([])
 const corrLoading = ref(false)
 const corrError = ref('')
 const reviewingId = ref(null)
-const toast = ref(null)
+
+// ============ 统一提示 ============
+// 原先这里自带一套 toast（ref + 4 秒定时器 + 模板顶部 .toast 节点 + 一段 CSS）。
+// 删掉的理由：同一类失败在列表页/运营页停留时间与样式都不一样，用户学不会，
+// 而且 .toast 是 fixed 浮层，还要额外挂 data-overlay 才不压白地图。现在统一由
+// App 挂载的 ToastHost 渲染，这里只负责「发一条消息」。
+const {
+  success: toastSuccess, error: toastError, warning: toastWarning, info: toastInfo,
+} = useToast()
+
+// 保留同名薄包装：页面里有三十多处 showToast('success', ...) 调用，
+// 保持签名不变可以把改动收敛到「谁来渲染」这一件事上，降低回归风险。
+const TOAST_SENDERS = {
+  success: toastSuccess, error: toastError, warning: toastWarning, info: toastInfo,
+}
+function showToast(type, text) {
+  const send = TOAST_SENDERS[type] || toastInfo
+  send(text)
+}
+
+// ============ 分区导航 ============
+// 滚动容器是 .admin-view 自己（overflow-y: auto），不是 window：App 的
+// .drawer-body 只负责 flex 定高 + overflow: hidden，真正的滚动发生在运营页内部。
+const sections = ADMIN_SECTIONS
+const scrollRoot = ref(null)
+const activeSection = ref(ADMIN_SECTIONS[0].key)
+let sectionObserver = null
+let syncRaf = 0
+// 视线上沿放在粘性导航下方，否则区块上沿刚滚到容器顶部时高亮会慢一拍
+const TOC_LINE = 52
+
+// ============ 任务详情抽屉 ============
+const drawerOpen = ref(false)
+const taskDetailLoading = ref(false)
+const taskDetailError = ref('')
 
 // 新增 POI 表单
 const newType = ref('new_bank')
@@ -565,6 +593,8 @@ async function cancelTask(task) {
       } catch { /* 详情由后续轮询刷新 */ }
     }
     await loadTasks()
+    // 右上角进度胶囊据此立刻知道「有过任务变更」，不必等下一个 15s 周期
+    window.dispatchEvent(new CustomEvent('poi:crawl-changed'))
   } catch (e) {
     showToast('error', adminErrText(e, '停止采集失败'))
   } finally {
@@ -584,7 +614,6 @@ let pollTimer = null
 let pollCount = 0
 let pollGeneration = 0 // 每轮轮询的自增代号，卸载 / 重启时让旧回调失效
 let destroyed = false // 组件是否已卸载
-let toastTimer = null
 
 onMounted(() => {
   loadSources()
@@ -595,6 +624,10 @@ onMounted(() => {
   loadVersions()
   loadEdits()
   loadInactive()
+  setupSectionSpy()
+  // 底部引导条里保存令牌后，本页要立刻按新令牌重拉管理数据，
+  // 否则用户看到的仍是上次 401 留下的「加载失败」，会以为令牌无效。
+  window.addEventListener('poi:admin-token-saved', onAdminTokenSaved)
 })
 
 onBeforeUnmount(() => {
@@ -602,14 +635,94 @@ onBeforeUnmount(() => {
   destroyed = true
   pollGeneration++
   stopPolling()
-  // 组件卸载时清理定时器，避免内存泄漏
-  if (toastTimer) clearTimeout(toastTimer)
+  teardownSectionSpy()
+  window.removeEventListener('poi:admin-token-saved', onAdminTokenSaved)
 })
 
-function showToast(typeText, text) {
-  toast.value = { type: typeText, text }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { toast.value = null }, 4000)
+// ============ 分区导航：滚动定位与高亮 ============
+// 锚点用 data-section 找，而不是 id：PriceCrawlPanel 的锚点是靠属性透传挂在
+// 子组件根节点上的，data-* 比 id 更不容易和子组件/第三方库的 id 撞车。
+function sectionEl(key) {
+  const root = scrollRoot.value
+  return root ? root.querySelector(`[data-section="${key}"]`) : null
+}
+
+// 把每个锚点相对滚动容器顶部的偏移量量出来，交给纯函数判定当前区。
+// 用相对偏移而不是视口坐标：容器本身也在随抽屉动画移动。
+function measureSections() {
+  const root = scrollRoot.value
+  if (!root) return []
+  const rootTop = root.getBoundingClientRect().top
+  const entries = []
+  for (const s of ADMIN_SECTIONS) {
+    const el = sectionEl(s.key)
+    if (!el) continue
+    const rect = el.getBoundingClientRect()
+    entries.push({ key: s.key, top: rect.top - rootTop, bottom: rect.bottom - rootTop })
+  }
+  return entries
+}
+
+function syncActiveSection() {
+  const root = scrollRoot.value
+  if (!root) return
+  const atBottom = isScrolledToBottom(root.scrollTop, root.clientHeight, root.scrollHeight)
+  const next = pickActiveSection(measureSections(), TOC_LINE, { atBottom })
+  if (next && next !== activeSection.value) activeSection.value = next
+}
+
+function scheduleSync() {
+  if (syncRaf) return
+  // rAF 合并：IntersectionObserver 与 scroll 可能在同一帧里各触发一次
+  syncRaf = requestAnimationFrame(() => {
+    syncRaf = 0
+    syncActiveSection()
+  })
+}
+
+function setupSectionSpy() {
+  teardownSectionSpy()
+  const root = scrollRoot.value
+  if (!root) return
+  // 用 IntersectionObserver 当触发源：只在容器顶部一条窄带内的区块进出时回调，
+  // 正好对应「当前区切换」的时刻；判定逻辑仍走纯函数，便于单测。
+  if (typeof IntersectionObserver !== 'undefined') {
+    sectionObserver = new IntersectionObserver(scheduleSync, {
+      root,
+      rootMargin: `-${TOC_LINE}px 0px -88% 0px`,
+      threshold: 0,
+    })
+    for (const s of ADMIN_SECTIONS) {
+      const el = sectionEl(s.key)
+      if (el) sectionObserver.observe(el)
+    }
+  }
+  // scroll 兜底：末区比视口矮时它上沿永远进不了窄带，只有滚到底才该高亮它
+  root.addEventListener('scroll', scheduleSync, { passive: true })
+  syncActiveSection()
+}
+
+function teardownSectionSpy() {
+  if (sectionObserver) {
+    sectionObserver.disconnect()
+    sectionObserver = null
+  }
+  if (syncRaf) {
+    cancelAnimationFrame(syncRaf)
+    syncRaf = 0
+  }
+  if (scrollRoot.value) scrollRoot.value.removeEventListener('scroll', scheduleSync)
+}
+
+function scrollToSection(key) {
+  const el = sectionEl(key)
+  if (!el) return
+  // 粘性导航会盖住区块上沿，偏移量由 CSS 的 scroll-margin-top 统一处理
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  // 立即高亮，不用等平滑滚动结束（否则点击后有一瞬间「点了没反应」）
+  activeSection.value = key
 }
 
 // 三态鉴权下的错误翻译：直接把 axios 的英文消息贴给用户，管理端看不懂
@@ -735,19 +848,54 @@ function applyTaskDetail(d) {
   taskItems.value = d.items || []
   taskLogs.value = d.logs || []
   taskConfig.value = d.config || null
+  // 详情一到就收起抽屉里的「正在读取…」，失败文案也一并清掉
+  taskDetailLoading.value = false
+  taskDetailError.value = ''
   // 换任务才清空明细；轮询同一任务时保留用户正在看的筛选与页码
   if (prevId !== d.id) resetItems()
 }
 
-// 点击历史任务：回看该次抓取的进度、抓到了什么、合规检查做了什么
-async function openTask(id) {
-  try {
-    const detail = await getCrawlTask(id)
-    activeTaskId.value = id
-    applyTaskDetail(detail)
-  } catch (e) {
-    showToast('error', adminErrText(e, '任务详情加载失败'))
+// 点击历史任务：先开抽屉（立刻有反馈），再拉详情填进去。
+// 详情接口慢或失败时，用户看到的是「正在读取…/失败原因」，而不是点了没反应。
+async function openTaskDrawer(id, event) {
+  // 记录触发元素，关闭抽屉时把焦点还回去（键盘用户不会丢失位置）。
+  // 抽屉组件也会在打开瞬间兜底记录 document.activeElement。
+  if (event && event.currentTarget && typeof event.currentTarget.focus === 'function') {
+    event.currentTarget.focus({ preventScroll: true })
   }
+  drawerOpen.value = true
+  activeTaskId.value = id
+  // 换任务时先把旧详情清掉，避免抽屉里短暂显示上一个任务的数据
+  if (!activeTask.value || activeTask.value.id !== id) {
+    activeTask.value = null
+    taskItems.value = []
+    taskLogs.value = []
+    taskConfig.value = null
+    resetItems()
+  }
+  await loadTaskDetail(id)
+}
+
+// 详情加载抽成独立函数：抽屉里的「重试」与「保存令牌后自动刷新」都复用它
+async function loadTaskDetail(id) {
+  if (id == null) return
+  taskDetailLoading.value = true
+  taskDetailError.value = ''
+  try {
+    applyTaskDetail(await getCrawlTask(id))
+  } catch (e) {
+    taskDetailError.value = adminErrText(e, '任务详情加载失败')
+  } finally {
+    taskDetailLoading.value = false
+  }
+}
+
+function reloadTaskDetail() {
+  loadTaskDetail(activeTaskId.value)
+}
+
+function closeTaskDrawer() {
+  drawerOpen.value = false
 }
 
 function kindText(k) {
@@ -807,8 +955,14 @@ async function doCrawl() {
     const res = await triggerCrawl(params)
     // 后端返回 { task_id, status }：记住本次任务，轮询按 id 精确查找，不取列表第一项
     activeTaskId.value = res?.task_id ?? res?.id ?? null
-    showToast('success', '抓取任务已启动，正在跟踪进度与抓取内容')
+    showToast('success', '抓取任务已启动，右侧抽屉会实时显示进度与抓取内容')
     await loadTasks() // 立即拉一次，拿到最新任务
+    // 触发即开抽屉：过程要「看得见」，不用用户再点一次任务行
+    drawerOpen.value = true
+    taskDetailLoading.value = true
+    taskDetailError.value = ''
+    // 通知右上角全局进度胶囊立刻刷新（它按 poi:crawl-changed 事件拉一次任务列表）
+    window.dispatchEvent(new CustomEvent('poi:crawl-changed'))
     startPolling() // 启动轻量轮询跟踪进度
   } catch (e) {
     showToast('error', adminErrText(e, '抓取启动失败，请检查配置或管理令牌'))
@@ -921,6 +1075,7 @@ async function retryTask(t) {
     const res = await retryCrawlTask(t.id)
     showToast('success', `已按原配置重跑任务 ${t.id}，新任务号 ${res.task_id}`)
     await loadTasks()
+    window.dispatchEvent(new CustomEvent('poi:crawl-changed'))
   } catch (e) {
     showToast('error', adminErrText(e, '重跑失败'))
   } finally {
@@ -1038,13 +1193,35 @@ function saveAdminToken() {
   const t = adminTokenInput.value.trim()
   setAdminToken(t)
   tokenSaved.value = !!t
+  if (t) {
+    // 手动填的是「同一份授权」的另一条路径：填完就把底部引导条收起，
+    // 否则引导条会一直挂着，看起来像「保存了也没用」。
+    clearAdminAuthNotice()
+  }
   showToast(t ? 'success' : 'info', t ? '管理令牌已保存到本次会话' : '已清除管理令牌')
-  // 立刻按新令牌重拉三个管理端只读接口：
-  // 抓取任务 / 纠错队列 / 版本留痕现在都要 X-Admin-Token，若只保存不重载，
-  // 用户填完令牌看到的仍是上次 401 留下的「加载失败」，会以为令牌无效。
+  // 立刻按新令牌重拉管理端只读接口（任务 / 审核 / 版本 / 停用 / 变更 / 采集配置）：
+  // 若只保存不重载，用户填完令牌看到的仍是上次 401 留下的「加载失败」，会以为令牌无效。
+  refreshAdminData()
+}
+
+// 令牌保存后的统一重拉：手动保存与底部引导条保存都走这里，行为保持一致
+function refreshAdminData() {
   loadTasks()
   loadCorrections()
   loadVersions()
+  loadInactive()
+  loadEdits()
+  loadCrawlConfig()
+  loadSchedule()
+}
+
+// 底部 TokenBanner 保存成功会广播 poi:admin-token-saved（模块级事件，不依赖状态管理）
+function onAdminTokenSaved() {
+  adminTokenInput.value = getAdminToken() || ''
+  tokenSaved.value = !!adminTokenInput.value
+  refreshAdminData()
+  // 抽屉正开着且上次详情加载失败（多半是 401）：换了令牌立刻重试，不用手动关掉再点开
+  if (drawerOpen.value && taskDetailError.value) reloadTaskDetail()
 }
 
 function sourceText(s) {
@@ -1068,6 +1245,57 @@ function fmtTime(iso) {
 
 <style scoped>
 .admin-view { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-width: 0; }
+
+/* 定位锚点：scrollIntoView 时给粘性导航留出高度，否则区块标题会被导航条盖住。
+   用 :deep() 是因为「房价」区的锚点挂在 PriceCrawlPanel 的根节点上（属性透传），
+   它带的是子组件自己的 scope id。 */
+.admin-view :deep([data-section]) { scroll-margin-top: 58px; }
+
+/* 粘性分区导航：横向 chips，窄屏可横向滚动而不是换行挤压内容。
+   sticky 生效的前提是它就在滚动容器（.admin-view）内部，且祖先没有 overflow: hidden。 */
+.admin-toc {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  /* 关键：设置 overflow 后 flex 项的自动最小尺寸会变成 0，导航会被同列的
+     长面板挤扁（chips 只露出下半截）。明确不参与收缩。 */
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px) saturate(120%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-1);
+}
+.admin-toc::-webkit-scrollbar { display: none; }
+
+.toc-chip {
+  flex: 0 0 auto;
+  /* 32px 以上：鼠标 / 触屏都好点，键盘聚焦轮廓也有足够空间 */
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--t2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.toc-chip:hover { background: var(--brand-50); color: var(--brand); }
+.toc-chip.on {
+  background: var(--brand-grad);
+  color: var(--brand-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.35);
+}
+/* 键盘可见焦点：chips 是导航入口，必须能看清「现在停在哪个分区」 */
+.toc-chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .panel {
   background: var(--surface-grad, var(--surface));
   border: 1px solid var(--border);
@@ -1139,27 +1367,8 @@ function fmtTime(iso) {
   font-size: 12px; display: flex; flex-direction: column; gap: 4px;
 }
 
-/* 实时进度 / 抓取内容 / 合规日志 */
-.crawl-live { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
-.live-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
-.live-title { font-weight: 600; }
-.live-step { color: var(--brand); min-width: 0; word-break: break-word; }
-.live-count { color: var(--t2); font-family: var(--mono); }
-.live-pct { margin-left: auto; color: var(--brand); font-variant-numeric: tabular-nums; }
-.track { height: 8px; margin-top: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
-.track-fill { height: 100%; border-radius: 999px; background: var(--brand); transition: width 0.3s ease; }
-.track-fill.done { background: var(--success); }
-.track-fill.failed { background: var(--danger); }
-.live-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
-.live-col { min-width: 0; }
-.live-col h5 { font-size: 12px; margin: 0 0 8px; color: var(--t2); font-weight: 600; }
-.item-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.item-chip { padding: 3px 8px; font-size: 11.5px; border-radius: 999px; background: var(--brand-50); color: var(--brand); border: 1px solid var(--brand-100); }
-.log-box { max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--surface-2); }
-.log-line { font-size: 11.5px; line-height: 1.7; color: var(--t2); font-family: var(--mono); word-break: break-word; }
-.cfg-echo { margin-top: 12px; font-size: 12px; }
-.cfg-echo summary { cursor: pointer; color: var(--brand); }
-.cfg-echo pre { max-height: 180px; overflow: auto; padding: 10px; background: var(--surface-2); border-radius: var(--radius-sm); font-size: 11.5px; color: var(--t2); }
+/* 实时进度 / 抓取内容 / 日志的样式已随详情块搬进 TaskDetailDrawer.vue，
+   这里只保留采集面板自己的进度提示条。 */
 
 /* 任务历史：数据来源徽章 + 运行中迷你进度 */
 .t-source { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: var(--brand-50); color: var(--brand); }
@@ -1192,6 +1401,17 @@ function fmtTime(iso) {
 }
 .hint { font-size: 12px; color: var(--t3); margin-top: 10px; }
 .hint.ok { color: var(--success); }
+/* 「未填令牌会被拒绝」只是温和提示，不用错误红，避免像故障 */
+.hint.note {
+  color: var(--t2);
+  background: var(--surface-muted);
+  border-left: 2px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  padding: 7px 10px;
+}
+/* 最近查看的任务入口：一行提示 + 文字按钮，不重新撑高面板 */
+.drawer-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.drawer-entry .link-btn { min-height: 32px; }
 
 /* 抓取进度 */
 .progress-bar {
@@ -1226,6 +1446,8 @@ function fmtTime(iso) {
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .task-row:hover { border-color: var(--border-strong); box-shadow: var(--shadow-1); }
+/* 任务行改成可 Tab 聚焦（tabindex=0）后，必须有可见焦点环，否则键盘用户不知道停在哪 */
+.task-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .t-cat { font-weight: 600; }
 .t-status { padding: 2px 9px; border-radius: 999px; font-size: 11px; }
 .t-status.done { background: rgba(22, 163, 74, 0.12); color: var(--success); }
@@ -1350,66 +1572,12 @@ function fmtTime(iso) {
 .corr-status.rejected { color: var(--danger); }
 .corr-status-text { font-size: 12px; color: var(--t3); }
 
-/* 操作反馈条 */
-.toast {
-  position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-2);
-  font-size: 13px;
-  background: var(--glass);
-  backdrop-filter: blur(10px) saturate(120%);
-  border: 1px solid var(--border);
-  max-width: calc(100vw - 32px);
-  word-break: break-word;
-}
-.toast.success { border-color: var(--success); color: var(--success); }
-.toast.error { border-color: var(--danger); color: var(--danger); }
-.toast.info { border-color: var(--brand); color: var(--brand); }
-.toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
-
 @media (max-width: 768px) {
   .panel { padding: 14px; }
   .t-time { margin-left: 0; }
-  .toast { max-width: calc(100vw - 32px); }
-  .live-grid { grid-template-columns: 1fr; }
 }
 
 /* 协作式停止按钮（与「重跑」同一视觉层级，避免抢占主按钮注意力） */
 .t-cancel { padding: 3px 10px; font-size: 11px; margin-left: 6px; color: var(--danger); }
 
-/* 抓取内容明细：原始值 → 清洗后值 + 动作 + 原因 */
-.items-detail { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; }
-.items-detail > summary { cursor: pointer; font-size: 12px; color: var(--t2); font-weight: 600; }
-.items-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 8px; }
-.items-filters .sel { max-width: 170px; }
-.inp-num { width: 150px; }
-.items-total { font-size: 11px; color: var(--t3); }
-.items-table-wrap { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.items-table { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
-.items-table th, .items-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
-.items-table thead th { background: var(--bg-soft, #f6f8fc); font-weight: 600; color: var(--t2); }
-.items-table tbody tr:last-child td { border-bottom: none; }
-.items-table th:nth-child(1), .items-table td:nth-child(1) { width: 34px; }
-.items-table th:nth-child(2), .items-table td:nth-child(2) { width: 52px; }
-.items-table th:nth-child(3), .items-table td:nth-child(3) { width: 150px; }
-.items-table .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.items-table .raw { color: var(--t3); word-break: break-all; }
-.items-table .clean { color: var(--t1); word-break: break-all; }
-.items-table .why { font-size: 11px; color: var(--t2); }
-.items-table .chg { display: block; color: var(--t3); margin-top: 2px; }
-.act { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; }
-.act.ok { background: rgba(13, 148, 136, .12); color: var(--success); }
-.act.warn { background: rgba(217, 119, 6, .12); color: #b45309; }
-.act.bad { background: rgba(220, 38, 38, .10); color: var(--danger); }
-.src-link { display: inline-block; margin-top: 3px; font-size: 10.5px; }
-.items-pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding: 6px 8px; }
-.items-pager .mono { font-size: 11px; color: var(--t3); }
 </style>

@@ -1,10 +1,20 @@
 <template>
   <Teleport to="body">
     <div v-if="open" class="ped-mask" data-overlay @click.self="close">
-      <aside class="ped-drawer" role="dialog" aria-modal="true" :aria-label="title">
+      <aside
+        ref="drawerEl"
+        class="ped-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ped-title"
+        :aria-label="title"
+        tabindex="-1"
+      >
         <header class="ped-head">
           <div>
-            <h3 class="ped-title">{{ title }}</h3>
+            <!-- 打开时焦点先落在这里：读屏会先播报标题，Tab 再进入第一个字段，
+                 比直接把焦点丢到「×」上更符合「先知道这是什么」的阅读顺序 -->
+            <h3 id="ped-title" ref="titleEl" class="ped-title" tabindex="-1">{{ title }}</h3>
             <p class="ped-sub">{{ mode === 'create' ? '人工录入将写入主表并标记来源为 manual' : '逐字段修改，改前 / 改后自动写入变更审计' }}</p>
           </div>
           <button class="ped-x" aria-label="关闭编辑抽屉" @click="close">×</button>
@@ -98,11 +108,13 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   fetchEditFields, createPoi, updatePoi, fetchEditTrace, fetchHealth, setPoiActive,
 } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
+import { getFocusable, nextFocusIndex } from '../utils/focusTrap.js'
+import { lockScroll, unlockScroll } from '../utils/scrollLock.js'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -131,6 +143,56 @@ const historyError = ref('')
 // /api/health 的 auth 三态，保证 fail-closed 提示在任何入口都能出现。
 const healthAuth = ref('')
 const effectiveAuth = computed(() => props.authState || healthAuth.value)
+
+// ============ 焦点管理 ============
+// Teleport 到 body 后抽屉仍是 modal：焦点必须在内部循环，关闭后回到打开它的按钮，
+// 否则键盘用户点「编辑」后焦点留在被遮住的列表上，只能靠盲猜 Tab。
+const drawerEl = ref(null)
+const titleEl = ref(null)
+let lastFocusedEl = null // 打开抽屉前的焦点元素，关闭时还原
+let scrollLocked = false // 本组件是否已持有滚动锁（避免重复加锁导致计数不平）
+
+function lockBodyScroll() {
+  // 打开抽屉时禁止背景滚动：地图 / 长列表在遮罩后面跟着滚会让人失去位置感。
+  // 用共享计数锁而不是直接改 style：本抽屉可能与任务详情抽屉同时存在，
+  // 各自保存/还原会让先关的那个提前解锁（见 utils/scrollLock.js）。
+  if (scrollLocked) return
+  lockScroll()
+  scrollLocked = true
+}
+
+function unlockBodyScroll() {
+  if (!scrollLocked) return
+  unlockScroll()
+  scrollLocked = false
+}
+
+async function focusIntoDrawer() {
+  await nextTick()
+  // 优先聚焦标题（tabindex=-1）：读屏先播报「编辑小区：XXX」，Tab 再进表单
+  const target = titleEl.value || getFocusable(drawerEl.value)[0] || drawerEl.value
+  try {
+    target?.focus()
+  } catch {
+    // 元素已卸载 / 不支持 focus 时忽略
+  }
+}
+
+watch(() => props.open, async (open) => {
+  if (open) {
+    lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lockBodyScroll()
+    await focusIntoDrawer()
+    return
+  }
+  unlockBodyScroll()
+  // 关闭后把焦点还给触发元素；元素已从 DOM 移除时不再强行聚焦
+  const back = lastFocusedEl
+  lastFocusedEl = null
+  if (back && document.contains(back) && typeof back.focus === 'function') {
+    try { back.focus() } catch { /* 忽略不可聚焦元素 */ }
+  }
+}, { immediate: true })
 
 const typeMeta = computed(() => schema.value?.types?.[props.targetType] || null)
 const fields = computed(() => typeMeta.value?.fields || [])
@@ -219,7 +281,23 @@ function close() {
 }
 
 function onKeyDown(e) {
-  if (e.key === 'Escape' && props.open) close()
+  if (!props.open) return
+  if (e.key === 'Escape') {
+    close()
+    return
+  }
+  if (e.key !== 'Tab') return
+  // Tab / Shift+Tab 在抽屉内循环：首尾用 nextFocusIndex 计算，永不把焦点漏到背景
+  const list = getFocusable(drawerEl.value)
+  if (!list.length) {
+    e.preventDefault()
+    drawerEl.value?.focus()
+    return
+  }
+  const next = nextFocusIndex(list.indexOf(document.activeElement), list.length, e.shiftKey)
+  if (next < 0) return
+  e.preventDefault()
+  list[next].focus()
 }
 
 onMounted(() => {
@@ -229,7 +307,11 @@ onMounted(() => {
     fetchHealth().then((h) => { healthAuth.value = h?.auth || '' }).catch(() => {})
   }
 })
-onBeforeUnmount(() => document.removeEventListener('keydown', onKeyDown))
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeyDown)
+  // 打开状态下被卸载（切视图）也要放开滚动锁，否则页面永远滚不动
+  unlockBodyScroll()
+})
 
 // 切换「新建 / 编辑」或换一条记录时，表单必须重新按元数据初始化；
 // 同时清掉上一条记录的变更历史，避免串台。
@@ -369,6 +451,8 @@ function fmtTime(s) {
   background: var(--surface-2);
 }
 .ped-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--t1); }
+/* 打开时脚本把焦点放到标题上（读屏先播报），不需要给标题画焦点框 */
+.ped-title:focus { outline: none; }
 .ped-sub { margin: 6px 0 0; font-size: 12px; color: var(--t2); line-height: 1.5; }
 .ped-x {
   border: 0; background: transparent; color: var(--t2);
@@ -460,4 +544,27 @@ function fmtTime(s) {
 }
 .ped-state { padding: 18px 0; font-size: 12px; color: var(--t2); }
 .ped-state.err { color: var(--danger); }
+
+/* 移动端：抽屉整屏（Teleport 到 body，所以规则写在这里而不是 global.css）。
+   100dvh 跟随移动端地址栏收放，避免底部按钮被浏览器工具栏挡住。 */
+@media (max-width: 720px) {
+  .ped-drawer {
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    border-left: 0;
+  }
+  .ped-head { padding: 14px 14px 10px; }
+  .ped-body { padding: 12px 14px 20px; }
+  /* 触控热区：关闭 / 保存 / 取消都不小于 40px */
+  .ped-x { min-width: 40px; min-height: 40px; }
+  .ped-btn { min-height: 40px; padding: 10px 14px; }
+  .ped-link { min-height: 40px; display: inline-flex; align-items: center; }
+  /* iOS 对 font-size < 16px 的输入框会在聚焦时强制放大页面 */
+  .ped-inp { padding: 10px 12px; font-size: 16px; }
+  /* 底部操作区换行：窄屏上「停用 / 取消 / 保存」一行放不下 */
+  .ped-foot { flex-wrap: wrap; row-gap: 8px; }
+  .ped-actions { width: 100%; }
+  .ped-actions .ped-btn { flex: 1 1 auto; }
+}
 </style>

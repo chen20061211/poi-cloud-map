@@ -1,11 +1,5 @@
 <template>
   <div class="list-view">
-    <!-- 页面内操作反馈条（替代 alert） -->
-    <div v-if="toast" class="toast" :class="toast.type" role="status" data-overlay>
-      <span>{{ toast.text }}</span>
-      <button class="toast-close" aria-label="关闭提示" @click="toast = null">×</button>
-    </div>
-
     <!-- 筛选栏 -->
     <div class="filter-bar">
       <div class="tabs" role="tablist" aria-label="数据类型切换">
@@ -33,7 +27,7 @@
           {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
         </button>
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
-        <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV`">导出 CSV</a>
+        <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV（后端全量，导出当前区县全部记录）`">导出 CSV</a>
         <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
         <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
       </div>
@@ -43,11 +37,58 @@
          把两条路径直接写在列表上方，评委不用猜。管理端可直接编辑，用户侧走纠错审核。 -->
     <div class="list-guide" role="note">
       <span class="guide-tag">列表式查询</span>
-      <span>按上方条件筛选 / 排序 / 分页查看，或导出 CSV；每条记录均可</span>
+      <span>按上方条件筛选 / 排序 / 分页查看，或导出 CSV；勾选多条后可</span>
+      <strong>批量停用</strong>
+      <span>或</span>
+      <strong>导出选中</strong>
+      <span>；每条记录均可</span>
       <strong>直接编辑</strong>
       <span>（管理端，逐字段留痕）或</span>
       <strong>提交纠错</strong>
       <span>（用户侧，进入审核队列）。数据来源在编辑抽屉中可查。</span>
+    </div>
+
+    <!-- 批量操作条：放在滚动区之外（列表本身是内部滚动容器），
+         翻卡片时它不会被滚走，选中状态随时可见可操作。 -->
+    <div v-if="!loading && !error && items.length" class="bulk-bar">
+      <label class="bulk-check">
+        <input
+          type="checkbox"
+          :checked="allSelected"
+          :indeterminate="someSelected"
+          :disabled="batching"
+          :aria-label="`全选当前页 ${items.length} 条`"
+          @change="toggleSelectAll"
+        />
+        <span>全选当前页（{{ items.length }} 条）</span>
+      </label>
+      <div v-if="selectedCount" class="bulk-actions">
+        <span class="bulk-count" role="status" aria-live="polite">
+          {{ batching ? progressText : `已选 ${selectedCount} 条` }}
+        </span>
+        <button class="btn btn-ghost" :disabled="batching" title="只导出当前勾选的记录（前端生成，含 BOM）" @click="exportSelected">
+          导出选中
+        </button>
+        <button class="btn btn-ghost bulk-stop" :disabled="batching" title="停用勾选的记录（软停用，可在运营页恢复）" @click="confirmBatchDeactivate">
+          {{ batching ? '处理中…' : `批量停用 ${selectedCount} 条` }}
+        </button>
+        <button class="btn btn-ghost" :disabled="batching" title="清空当前勾选" @click="clearSelection">取消选择</button>
+      </div>
+    </div>
+
+    <!-- 批量结果：失败明细就地保留，不像 toast 那样几秒后消失，方便逐条核对后刷新重试 -->
+    <div v-if="batchReport" class="batch-report" :class="{ ok: !batchReport.failed }" role="status">
+      <div class="br-head">
+        <strong>{{ batchReport.headline }}</strong>
+        <button class="link-btn" title="收起本次批量结果" @click="batchReport = null">知道了</button>
+      </div>
+      <p v-if="batchReport.reasonText" class="br-reason">{{ batchReport.reasonText }}</p>
+      <ul v-if="batchReport.failures.length" class="br-list">
+        <li v-for="f in batchReport.failures" :key="f.id">
+          <span class="br-name">{{ f.name || `id=${f.id}` }}</span>
+          <span class="br-why">{{ f.reason }}</span>
+        </li>
+      </ul>
     </div>
 
     <!-- 列表 -->
@@ -65,21 +106,37 @@
         <p>{{ error }}</p>
         <button class="btn btn-ghost" title="重新加载列表" @click="load">重试</button>
       </div>
-      <!-- 空态 -->
+      <!-- 空态：不只说「没有」，也给两条能马上走通的路（清条件 / 去采集） -->
       <div v-else-if="!items.length" class="state-block empty">
         <p class="empty-title">还没有找到相关{{ type === 'bank' ? '银行网点' : '小区' }}</p>
         <p class="empty-sub">试试调整筛选条件，或到「数据运营」触发一次抓取</p>
+        <div class="empty-actions">
+          <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
+          <button class="btn btn-primary" title="切到数据运营页，触发一次采集" @click="gotoAdmin">去运营页触发采集</button>
+        </div>
       </div>
       <!-- 数据 -->
       <template v-else>
-        <div v-for="item in items" :key="item.id" class="card" :class="type" role="listitem">
+        <div v-for="item in items" :key="item.id" class="card" :class="[type, { on: isSelected(item.id) }]" role="listitem">
           <div class="card-head">
+            <!-- 单条勾选：不改变卡片原有的点击行为，只有复选框参与批量选择 -->
+            <label class="row-check" :title="`选择「${item.name}」`">
+              <input
+                type="checkbox"
+                :checked="isSelected(item.id)"
+                :disabled="batching"
+                :aria-label="`选择 ${item.name}`"
+                @change="toggleRow(item.id)"
+              />
+            </label>
             <span class="c-name">{{ item.name }}</span>
             <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
-            <span v-else-if="type === 'community' && item.avg_price" class="c-price">
-              {{ (item.avg_price / 10000).toFixed(1) }}<em>万/㎡</em>
-              <!-- 经验波动带：来自板块级公开统计基准，非统计置信区间 -->
-              <span v-if="item.price_low && item.price_high" class="c-band mono">{{ (item.price_low / 10000).toFixed(1) }}~{{ (item.price_high / 10000).toFixed(1) }}万</span>
+            <span v-else-if="type === 'community' && item.avg_price" class="c-price" :title="`均价 ${formatPrice(item.avg_price)}`">
+              {{ formatWan(item.avg_price) }}<em>万/㎡</em>
+              <!-- 经验波动带：来自板块级公开统计基准，非统计置信区间。
+                   列表与地图弹窗 / 统计分档 / 来源解释统一用「万/㎡」，
+                   元/㎡ 只出现在导出文件与悬停提示里（数据要能直接求和）。 -->
+              <span v-if="item.price_low && item.price_high" class="c-band mono" :title="`区间 ${formatMoney(item.price_low)} ~ ${formatMoney(item.price_high)} 元/㎡`">{{ formatWan(item.price_low) }}~{{ formatWan(item.price_high) }}万</span>
               <!-- 三层来源徽章：估算看公开锚点登记；实采 / 人工核实看原始凭证与来源页 -->
               <PriceSourceBadge v-if="item.source === 'estimated'" compact />
               <PriceOriginBadge v-else-if="item.price_origin === 'crawled' || item.price_origin === 'user_verified'"
@@ -90,7 +147,7 @@
           <p class="c-addr" v-if="item.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ item.address }}</p>
           <!-- 周边配套：由高德 place/around 按小区坐标 1km 内抓取 -->
           <div v-if="type === 'community' && item.facilities && item.facilities.length" class="c-fac">
-            <span v-for="f in item.facilities.slice(0, 5)" :key="f.type + f.name" class="c-tag" :title="`${f.type}：${f.name}${f.distance ? ' · ' + f.distance + '米' : ''}`">
+            <span v-for="f in item.facilities.slice(0, 5)" :key="f.type + f.name" class="c-tag" :title="`${f.type}：${f.name}${f.distance ? ' · ' + formatDistance(f.distance) : ''}`">
               {{ f.type }} · {{ f.name }}
             </span>
           </div>
@@ -163,9 +220,19 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { fetchBanks, fetchCommunities, submitCorrection, exportUrl } from '../api/poi.js'
+import {
+  fetchBanks, fetchCommunities, submitCorrection, exportUrl, setPoiActive,
+} from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 import { createRequestGate } from '../utils/requestGate.js'
+import { useToast } from '../composables/useToast.js'
+import { toCsv, downloadCsv } from '../utils/csvExport.js'
+import {
+  chunk, summarizeBatch, batchErrorText, progressLabel, DEFAULT_BATCH_SIZE,
+} from '../utils/batchOps.js'
+import {
+  formatMoney, formatPrice, formatDistance, formatWan,
+} from '../utils/formatUnits.js'
 import PriceExplain from '../components/PriceExplain.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
@@ -219,8 +286,18 @@ const SORT_OPTIONS = {
 const loading = ref(false)
 const error = ref('')
 const submitting = ref(false)
-const toast = ref(null) // 页面内操作反馈：{ type: success/error, text }
-let toastTimer = null
+
+// 全站统一提示：列表页不再自己维护 toast 状态与 4 秒定时器，
+// 样式、停留时长、同文案去重与无障碍播报交给 useToast 统一处理。
+const { success: toastSuccess, error: toastError, warning: toastWarning, info: toastInfo } = useToast()
+
+// 保留原来的 (type, text) 调用签名，页面里已有的几十处提示不用逐条改写
+function showToast(type, text) {
+  if (type === 'success') toastSuccess(text)
+  else if (type === 'error') toastError(text)
+  else if (type === 'warning') toastWarning(text)
+  else toastInfo(text)
+}
 
 const feedback = ref({ visible: false, item: {}, targetType: '', field: 'name', newValue: '', note: '' })
 
@@ -280,15 +357,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshOnFocus)
   // 卸载后让在途的 load 响应失效，避免回写已销毁组件的状态
   listGate.invalidate()
-  // 组件卸载时清理定时器，避免内存泄漏
-  if (toastTimer) clearTimeout(toastTimer)
 })
-
-function showToast(typeText, text) {
-  toast.value = { type: typeText, text }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { toast.value = null }, 4000)
-}
 
 function switchType(t) {
   type.value = t
@@ -302,6 +371,8 @@ function switchType(t) {
   yearMax.value = ''
   sortBy.value = ''
   order.value = 'asc'
+  // 切换数据类别后上一批的失败明细不再适用，一并收起
+  batchReport.value = null
   load()
 }
 
@@ -319,10 +390,196 @@ function applyFilters() {
   load()
 }
 
+const typeLabel = computed(() => (type.value === 'bank' ? '银行网点' : '小区'))
+
+// ============ 勾选与批量操作 ============
+// 选择态用 id 数组：一页最多 20 条，数组比 Set 更好写模板判断，
+// 且每次 load 都会整体清空，不存在「跨页残留了已看不见的行」的风险。
+const selectedIds = ref([])
+const selectedSet = computed(() => new Set(selectedIds.value))
+const selectedCount = computed(() => selectedIds.value.length)
+const selectedItems = computed(() => items.value.filter((it) => selectedSet.value.has(it.id)))
+const allSelected = computed(() => items.value.length > 0 && selectedCount.value === items.value.length)
+// 半选态：有勾选但不是全选，表头复选框显示「—」而不是「✓」
+const someSelected = computed(() => selectedCount.value > 0 && !allSelected.value)
+
+const batching = ref(false)
+const batchDone = ref(0)
+const batchTotal = ref(0)
+const batchReport = ref(null)
+const progressText = computed(() => progressLabel(batchDone.value, batchTotal.value))
+
+// 写进审计的停用原因：统一口径，运营页按原因检索时能一次找全这批
+const BATCH_REASON = '批量停用（列表页）'
+
+function isSelected(id) {
+  return selectedSet.value.has(id)
+}
+
+function toggleRow(id) {
+  if (batching.value) return
+  selectedIds.value = isSelected(id)
+    ? selectedIds.value.filter((x) => x !== id)
+    : [...selectedIds.value, id]
+}
+
+function toggleSelectAll() {
+  if (batching.value) return
+  // 半选 / 未选 → 全选当前页；已全选 → 全部取消
+  selectedIds.value = allSelected.value ? [] : items.value.map((it) => it.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+function resetFilters() {
+  keyword.value = ''
+  district.value = ''
+  bankType.value = ''
+  priceMin.value = ''
+  priceMax.value = ''
+  yearMin.value = ''
+  yearMax.value = ''
+  sortBy.value = ''
+  order.value = 'asc'
+  page.value = 1
+  load()
+}
+
+// 不引入路由：运营页由 App 统一切换视图，浮层与列表页只负责「请求跳转」
+function gotoAdmin() {
+  window.dispatchEvent(new CustomEvent('poi:goto-admin'))
+}
+
+// ============ 导出选中（前端生成，不是后端全量） ============
+// 值保持原始数字 / 文本，单位写在表头：数值列在 Excel 里仍可求和排序
+const PRICE_ORIGIN_TEXT = { crawled: '实采', estimated: '估算', user_verified: '人工核实' }
+
+const CSV_COLUMNS = {
+  bank: [
+    { key: 'name', label: '名称' },
+    { key: 'district', label: '区县' },
+    { key: 'address', label: '地址' },
+    { key: 'bank_type', label: '银行类型' },
+    { key: 'phone', label: '电话' },
+    { key: 'business_hours', label: '营业时间' },
+    { key: 'lng', label: '经度' },
+    { key: 'lat', label: '纬度' },
+    { key: 'updated_at', label: '更新时间' },
+  ],
+  community: [
+    { key: 'name', label: '名称' },
+    { key: 'district', label: '区县' },
+    { key: 'address', label: '地址' },
+    { key: 'avg_price', label: '均价(元/㎡)' },
+    { key: 'price_low', label: '区间下限(元/㎡)' },
+    { key: 'price_high', label: '区间上限(元/㎡)' },
+    { key: 'built_year', label: '建成年份' },
+    { key: 'property_fee', label: '物业费(元/㎡·月)' },
+    {
+      key: 'price_origin',
+      label: '价格来源',
+      format: (row) => PRICE_ORIGIN_TEXT[row.price_origin] || row.price_origin || '',
+    },
+    { key: 'updated_at', label: '更新时间' },
+  ],
+}
+
+function dateStamp() {
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`
+}
+
+function exportSelected() {
+  const rows = selectedItems.value
+  if (!rows.length) {
+    showToast('warning', '请先勾选要导出的记录')
+    return
+  }
+  const csv = toCsv(rows, CSV_COLUMNS[type.value])
+  const name = `POI_${typeLabel.value}_选中${rows.length}条_${dateStamp()}.csv`
+  if (downloadCsv(name, csv)) {
+    showToast('success', `已导出选中的 ${rows.length} 条（UTF-8 BOM，Excel 可直接打开）`)
+  } else {
+    showToast('error', '当前环境不支持前端下载，请改用「导出 CSV」走后端导出')
+  }
+}
+
+// ============ 批量停用 ============
+// 逐条串行调用 setPoiActive：后端每次写都会校验 revision 并写审计，
+// 并发 Promise.all 只会让多条互相争锁、失败成片，失败原因也分不清是哪条。
+// 每 10 条一批，批内顺序等待，批间也不并发，进度能稳定推进。
+async function confirmBatchDeactivate() {
+  if (batching.value) return
+  const targets = selectedItems.value.slice()
+  if (!targets.length) {
+    showToast('warning', '请先勾选要停用的记录')
+    return
+  }
+  const ok = window.confirm(
+    `确认停用选中的 ${targets.length} 条${typeLabel.value}？\n`
+    + '停用后不在列表 / 地图 / 统计中出现，但数据不删除，可在「数据运营 → 已停用记录」恢复。',
+  )
+  if (!ok) return
+
+  batching.value = true
+  batchDone.value = 0
+  batchTotal.value = targets.length
+  batchReport.value = null
+
+  const results = []
+  for (const group of chunk(targets, DEFAULT_BATCH_SIZE)) {
+    for (const item of group) {
+      try {
+        await setPoiActive(type.value, item.id, false, BATCH_REASON, item.revision)
+        results.push({ id: item.id, name: item.name, ok: true })
+      } catch (e) {
+        // 单条失败不中断整批：记下原因，继续处理后面的记录
+        results.push({
+          id: item.id,
+          name: item.name,
+          ok: false,
+          status: e?.response?.status,
+          reason: batchErrorText(e),
+        })
+      }
+      batchDone.value += 1
+    }
+  }
+
+  const report = summarizeBatch(results)
+  batchReport.value = report
+  batching.value = false
+  batchDone.value = 0
+  batchTotal.value = 0
+
+  if (report.failed) {
+    // 失败条目不静默吞掉：toast 给结论，报告面板留逐条明细
+    showToast('warning', `${report.headline}：${report.reasonText}`)
+  } else {
+    showToast('success', `已停用 ${report.ok} 条，可在「数据运营 → 已停用记录」恢复`)
+  }
+
+  // 停用后这些行不该再留在当前页的勾选里：刷当前页并清空选择
+  clearSelection()
+  await load()
+  // 整页都被停用时，页码会停在空页上；回退一页让用户看到还有数据的那一页
+  if (!items.value.length && page.value > 1) {
+    page.value -= 1
+    await load()
+  }
+}
+
 async function load() {
   const listRequestSeq = listGate.next()
   loading.value = true
   error.value = ''
+  // 每次换页 / 换筛选 / 刷新都清空勾选：否则上一页的 id 会留下来，
+  // 用户以为只停用了眼前 3 条，实际把已经翻走的那几条也算进去了。
+  // 批量执行中的刷新（切回标签页会触发）例外：清空会让进度条直接消失。
+  if (!batching.value) selectedIds.value = []
   try {
     const params = {
       page: page.value,
@@ -546,29 +803,90 @@ async function submitFeedback() {
 }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
-/* 操作反馈条 */
-.toast {
-  position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 200;
+/* ============ 批量操作条 ============ */
+/* 位置在滚动容器之外（列表自己滚），所以它天然常驻，不需要 sticky 也不会被滚走 */
+.bulk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-2);
-  font-size: 13px;
-  background: var(--glass);
-
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  background: var(--surface-grad);
   border: 1px solid var(--border);
-  max-width: calc(100vw - 32px);
-  word-break: break-word;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-1);
 }
-.toast.success { border-color: var(--success); color: var(--success); }
-.toast.error { border-color: var(--danger); color: var(--danger); }
-.toast-close { background: none; font-size: 16px; color: var(--t3); line-height: 1; flex-shrink: 0; }
+.bulk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--t2);
+  cursor: pointer;
+  user-select: none;
+}
+.bulk-check input,
+.row-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--brand);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.bulk-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bulk-stop { color: var(--danger); }
+.bulk-stop:hover { color: var(--danger); border-color: var(--danger); background: rgba(220, 38, 38, 0.06); }
+.bulk-stop:disabled { color: var(--danger); }
+
+/* 批量结果面板：失败明细留在原地，用户可逐条核对后再刷新重试 */
+.batch-report {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: rgba(217, 119, 6, 0.06);
+  font-size: 12px;
+  color: var(--t2);
+}
+.batch-report.ok { border-color: var(--success); background: rgba(22, 163, 74, 0.06); }
+.br-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.br-head strong { color: var(--t1); font-size: 12.5px; }
+.br-reason { margin-top: 4px; color: var(--warning); }
+.batch-report.ok .br-reason { color: var(--success); }
+.br-list { margin-top: 6px; padding-left: 18px; max-height: 132px; overflow-y: auto; }
+.br-list li { margin-top: 2px; line-height: 1.5; }
+.br-name { color: var(--t1); margin-right: 6px; }
+.br-why { color: var(--t3); }
+
+/* 卡片勾选与选中态：选中行左侧色条加粗、底色微亮，扫一眼就知道哪几条会被操作 */
+.card.on {
+  border-color: var(--brand);
+  background: linear-gradient(180deg, #ffffff 0%, var(--brand-50) 100%);
+  box-shadow: 0 0 0 1px var(--brand-100), var(--shadow-1);
+}
+.card.on.bank { border-left: 3px solid var(--brand); }
+.card.on.community { border-left: 3px solid var(--accent); }
+.row-check { display: inline-flex; align-items: center; align-self: center; }
+
+/* 空态的两个可点操作：不只告诉用户「没有」，而是给出下一步 */
+.empty-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 
 .feedback-mask {
   position: fixed; inset: 0; background: rgba(15, 23, 42, 0.38);
@@ -589,5 +907,29 @@ async function submitFeedback() {
 @media (max-width: 768px) {
   .inp.num { width: 100%; }
   .card { padding: 12px 14px; }
+}
+
+/* 窄屏（手机）：列表本来就是卡片式，这里只做「不横向溢出 + 可点」的退化：
+   - 价格从标题右侧独占一行，避免和名称挤在一起被截断；
+   - 筛选控件与批量按钮铺满一行，触控目标不缩成小方块；
+   - 批量结果里的失败明细限高滚动，不把卡片挤出屏幕。 */
+@media (max-width: 640px) {
+  .card-list { overflow-x: hidden; }
+  .card-head { align-items: flex-start; }
+  .c-price {
+    margin-left: 0;
+    width: 100%;
+    flex-wrap: wrap;
+    font-size: 19px;
+  }
+  .c-band { max-width: 100%; overflow-wrap: anywhere; }
+  .filters > .inp,
+  .filters > .sel { width: 100%; }
+  .bulk-bar { padding: 8px 10px; }
+  .bulk-actions { width: 100%; margin-left: 0; }
+  .bulk-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .bulk-count { width: 100%; }
+  .pager { gap: 8px; }
+  .pager .page-info { width: 100%; text-align: center; }
 }
 </style>

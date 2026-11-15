@@ -246,9 +246,20 @@
     <div v-if="nearby.visible" ref="nearbyEl" class="nearby-panel" role="region" :aria-label="nearby.title">
       <div class="nearby-head">
         <strong>{{ nearby.title }}</strong>
-        <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
+        <div class="nearby-head-actions">
+          <!-- 折叠只收起列表、保留标题：窄屏上给地图让出空间；点击图钉命中时会自动展开 -->
+          <button
+            class="nearby-toggle"
+            type="button"
+            :aria-expanded="!nearby.collapsed"
+            aria-controls="nearby-list"
+            :title="nearby.collapsed ? '展开周边列表' : '收起周边列表，给地图让出空间'"
+            @click="toggleNearbyCollapse"
+          >{{ nearby.collapsed ? '展开' : '收起' }}</button>
+          <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
+        </div>
       </div>
-      <div class="nearby-list" role="list" aria-label="周边结果列表">
+      <div id="nearby-list" ref="nearbyListEl" v-show="!nearby.collapsed" class="nearby-list" role="list" aria-label="周边结果列表">
         <!-- 加载态 -->
         <p v-if="nearby.loading" class="empty">正在查询周边数据…</p>
         <!-- 错误态 -->
@@ -258,15 +269,21 @@
         </div>
         <!-- 空态 -->
         <p v-else-if="!nearby.items.length" class="empty">附近暂时没有找到相关点位，换个点试试吧</p>
-        <!-- 数据列表：点名称看详情；当前展示卡片的那一项高亮 -->
+        <!-- 数据列表：点名称看详情；当前展示卡片的那一项高亮；
+             悬停 / 键盘聚焦时强调地图上对应的图钉（图钉被聚合时退化为仅列表高亮） -->
         <template v-else>
           <div v-for="item in nearby.items" :key="item.id" class="nearby-row" role="listitem">
             <button
               type="button"
               class="nearby-item is-link"
               :class="{ active: nearby.activeKey === nearbyItemKey(nearbyItemType(), item) }"
+              :data-link-key="nearbyItemKey(nearbyItemType(), item)"
               :aria-label="`查看 ${item.name} 的信息`"
               :title="`查看 ${item.name} 的信息`"
+              @mouseenter="emphasizeNearbyItem(item)"
+              @mouseleave="clearNearbyEmphasis"
+              @focus="emphasizeNearbyItem(item)"
+              @blur="clearNearbyEmphasis"
               @click.stop="selectNearbyItem(item)"
             >
               <span class="n-name"><span class="s-dot" :class="nearbyItemType()" aria-hidden="true"></span>{{ item.name }}</span>
@@ -397,6 +414,7 @@ const {
   city,
   clearHeatmap,
   clearMarkers,
+  clearNearbyEmphasis,
   clearSelectedPoint,
   closeBox,
   closeNearby,
@@ -407,6 +425,7 @@ const {
   doAsk,
   doSearch,
   dropView,
+  emphasizeNearbyItem,
   fetchLayers,
   focusSelectedPoint,
   geoPermissionState,
@@ -443,6 +462,7 @@ const {
   nearbyGate,
   nearbyItemKey,
   nearbyItemType,
+  nearbyListEl,
   onDocClick,
   onKeyDown,
   onSliderDown,
@@ -493,6 +513,7 @@ const {
   toggleBoxSelect,
   toggleHeatmap,
   toggleLayer,
+  toggleNearbyCollapse,
   updateHeatmap,
   updating,
   view,
@@ -518,3 +539,141 @@ function onMapPoiSaved() {
 </script>
 
 <style scoped src="../styles/mapview.css"></style>
+
+<style scoped>
+/* 周边面板头部的「收起 / 关闭」按钮组。
+   mapview.css 里的 .close 是绝对定位（贴面板右上角），放进 flex 容器后要改回静态流，
+   否则会压住新加的「收起」按钮。 */
+.nearby-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.nearby-head-actions .close {
+  position: static;
+  top: auto;
+  right: auto;
+}
+.nearby-toggle {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--t2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.nearby-toggle:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--brand-50);
+}
+
+/* ============ 移动端（≤720px）============
+   只覆盖断点内的取值，桌面端的浮层位置 / 尺寸一律不动。
+   顶部顺序：顶栏两行（约 96px）→ 搜索栏 → 图层按钮条 → 周边面板。 */
+@media (max-width: 720px) {
+  .map-search {
+    top: 112px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    gap: 6px;
+  }
+  /* 触控输入框至少 44px 高，手指点得准 */
+  .search-box {
+    height: 44px;
+  }
+  .search-inp {
+    font-size: 14px;
+    padding: 0 10px;
+  }
+  .search-btn {
+    padding: 0 14px;
+    min-width: 64px;
+  }
+  .layer-btn.locate {
+    height: 44px;
+    padding: 0 10px;
+  }
+  .search-drop {
+    max-height: 50vh;
+  }
+  .search-item {
+    min-height: 44px;
+    align-items: center;
+  }
+  /* 图层按钮一行放不下：改为横向滚动，不换行堆高去挤占地图可视区 */
+  .layer-switch {
+    top: 164px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  .layer-switch::-webkit-scrollbar {
+    display: none;
+  }
+  .layer-btn {
+    height: 40px;
+    flex: 0 0 auto;
+  }
+  /* 周边 / 框选结果：左右贴边，高度受限，面板内部滚动。
+     top 接在图层按钮条（164 + 44）下方，避免两者叠在一起 */
+  .nearby-panel,
+  .box-panel {
+    top: 216px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    max-height: 42vh;
+  }
+  .nearby-item.is-link,
+  .nearby-item {
+    min-height: 40px;
+    padding: 10px 14px;
+  }
+  .nearby-head {
+    padding: 10px 12px;
+  }
+  .nearby-toggle,
+  .nearby-head-actions .close {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  /* 信息卡占满可用宽度，内部滚动，长字段（地址 / 配套）不被裁切 */
+  .info-popup {
+    padding: 14px 14px 12px;
+    max-width: calc(100vw - 24px);
+  }
+  .info-popup .close {
+    min-width: 40px;
+    min-height: 40px;
+    font-size: 22px;
+  }
+  .mini-btn {
+    min-height: 40px;
+    padding: 8px 14px;
+  }
+  .cluster-item {
+    min-height: 40px;
+    padding: 10px 2px;
+  }
+  .map-hint,
+  .map-error {
+    top: 226px;
+  }
+  /* 图例挪到左下：右下已被缩放滑块占用，两个浮层叠在一起会互相挡 */
+  .heatmap-legend {
+    left: 8px;
+    right: auto;
+    bottom: 88px;
+  }
+}
+</style>

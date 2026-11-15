@@ -69,6 +69,12 @@
         </div>
       </section>
     </transition>
+
+    <!-- 全局浮层：采集进度胶囊（右上）/ 授权引导条（底部居中）/ 统一提示（右下）。
+         三者都带 data-overlay 走 global.css 的地图遮挡护栏，避免压住 canvas 发白。 -->
+    <GlobalTaskPill />
+    <TokenBanner />
+    <ToastHost />
   </div>
 </template>
 
@@ -76,6 +82,9 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchHealth } from './api/poi.js'
 import MapView from './views/MapView.vue'
+import ToastHost from './components/ToastHost.vue'
+import TokenBanner from './components/TokenBanner.vue'
+import GlobalTaskPill from './components/GlobalTaskPill.vue'
 import './styles/global.css'
 
 // 非首屏视图按需懒加载：列表 / 统计 / 运营只在用户切到对应 tab 时才下载对应 chunk，
@@ -183,12 +192,19 @@ function onKeyDown(e) {
   if (active.value !== 'map') active.value = 'map'
 }
 
+// 跨组件的「跳转运营页」请求：进度胶囊等浮层不持有路由/视图状态，
+// 通过自定义事件请 App 切换视图，避免为了一次跳转引入全局 store。
+function onGotoAdmin() {
+  active.value = 'admin'
+}
+
 onMounted(() => {
   // 真实探活：后端 /api/health 会连库检查，数据库异常时状态灯变红
   probeHealth()
   healthTimer = setInterval(probeHealth, HEALTH_INTERVAL)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('keydown', onKeyDown)
+  window.addEventListener('poi:goto-admin', onGotoAdmin)
 })
 
 onBeforeUnmount(() => {
@@ -196,6 +212,7 @@ onBeforeUnmount(() => {
   if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('poi:goto-admin', onGotoAdmin)
 })
 </script>
 
