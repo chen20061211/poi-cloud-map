@@ -1,10 +1,10 @@
 {
-  "as_of": "2026-11-14",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。",
-  "backend_tests": 281,
+  "as_of": "2026-11-22",
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。覆盖率 85% 仍是 11-14 实测口径，本轮新增功能未重跑覆盖率，故不改。",
+  "backend_tests": 595,
   "coverage_pct": 85,
   "http_smoke": 30,
-  "frontend_tests": 65,
+  "frontend_tests": 158,
   "e2e_tests": 12,
   "ci_steps": 10,
   "build_modules": 106

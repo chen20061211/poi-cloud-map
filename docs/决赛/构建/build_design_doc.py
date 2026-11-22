@@ -75,6 +75,9 @@ normal.paragraph_format.line_spacing = 1.15
 normal.paragraph_format.space_before = Pt(0)
 normal.paragraph_format.space_after = Pt(0)
 
+# 注意：TOC 样式在 Word 更新域时才生成，行距等设置放在 update_and_export.py 中，
+# 否则 40 条目录占两页、正文被推到 16 页，触发「≤15 页」红线。
+
 # 页脚居中页码；封面不显示页码（首页页眉页脚不同）
 sec.different_first_page_header_footer = True
 _footer = sec.footer.paragraphs[0]
@@ -410,7 +413,7 @@ h2("3.1　分层结构")
 body("系统分五层：浏览器层、前端层、接入层、后端层、数据层，外部依赖只有高德（Web 服务与 JS API）"
      "和可选的大模型服务。层与层之间只有两种关系——同步 REST 调用和数据库读写，没有隐藏的旁路，"
      "所以任何一个模块都可以被单独替换或降级（图 2）。")
-figure(IMG / "architecture.png", 15.2, "图 2　系统架构与模块交互图（本地 final 分支实测接口面：22 路径 / 23 操作）")
+figure(IMG / "architecture.png", 15.2, "图 2　系统架构与模块交互图（接口面以运行期 /api/docs 为准）")
 
 h2("3.2　模块职责")
 table_caption('表 3　后端模块职责与关键设计')
@@ -422,11 +425,11 @@ table(
         ["services/crawler.py", "抓取、限频、去重、失败可观测", "分页去重按 poi_id；失败原因落库，配额耗尽可解释"],
         ["services/poi_service.py", "列表 / 地图 / 框选 / 附近关联", "排序字段白名单；附近查询下推 PostGIS，缺扩展时降级 Haversine"],
         ["services/search_service.py", "中文子串 + pg_trgm + 拼音", "零高德配额的本地搜索，别名展开（招行→招商银行）"],
-        ["services/map_cache.py", "全量点位缓存 + ETag 指纹", "以 data_versions 最新 id 为指纹，抓取/审核/估价后主动失效"],
+        ["services/map_cache.py", "点位缓存 / 统计缓存 / 拼音索引", "版本 id 作 ETag 指纹，写入即失效；统计 LRU 短缓存，pinyin 列下推 SQL"],
         ["services/estate_service.py", "房产三字段合规预估", "公开锚点校准 + 固定随机种子可复现；核实后标 user_verified"],
-        ["services/feedback_service.py", "纠错提交、审核、回写", "字段白名单 + 版本留痕；采纳率进闭环指标"],
-        ["services/ask_service.py", "一句话查解析与执行", "模型只输出白名单条件、无 SQL 权限；三层降级"],
-        ["services/ai_service.py", "审核建议、NL 解析", "失败一律降级不抛异常，主流程永不被 AI 拖死"],
+        ["services/feedback_service.py", "纠错审核 / 闭环指标 / 异常巡检", "白名单 + 版本留痕，支持批量审核；指标由真实表聚合，异常自动扫描"],
+        ["services/ask_service.py", "一句话查解析与执行", "模型只输出白名单条件、无 SQL 权限；支持半径与球面距离排序"],
+        ["services/ai_service.py", "审核建议、NL、SSE 进度", "降级不抛异常；抓取进度状态变化实时推、终态断开且反代禁缓冲"],
     ],
     widths=[4.6, 5.4, 6.2],
 )
@@ -454,7 +457,8 @@ body("反馈回写：用户提交纠错 → AI 或规则给出建议 → 令牌�
 h1("4　核心接口定义")
 
 h2("4.1　接口面与字段级契约")
-body("决赛版本共 22 路径 / 23 操作（本地 TestClient 导出 OpenAPI 实测）。六个高频读接口全部挂了具名响应模型，"
+body("决赛版本在初赛接口面之上新增空间查询、金融便利度、批量审核、SSE 进度与质量巡检等能力，"
+     "完整路由以运行期 /api/docs 的 OpenAPI 为准。高频读接口全部挂了具名响应模型，"
      "Swagger 上是字段级契约而不是自由 dict；其余写接口的入参用 Pydantic 模型约束。下表是团队与前端对接时"
      "真正在用的六个接口。")
 table_caption('表 4　六个高频查询接口')
@@ -471,11 +475,15 @@ table(
          "BoundsOut：矩形范围内点位与计数；边界非法直接 400"],
         ["GET /api/poi/search", "keyword、lng/lat（成对）、layers、limit≤50",
          "SearchOut：items[] 带 distance（传了坐标才有），零高德配额"],
-        ["POST /api/poi/ask", "body：q（1–120 字）、lng/lat 可选成对",
-         "AskOut：interpreted（intent/filters/chips/notes）+ results + source/degraded/fallback + latency_ms"],
+        ["POST /api/poi/ask", "body：q（1–120 字）、lng/lat 可选、radius_m（100–50000）",
+         "AskOut：interpreted + results（带 distance）+ source/degraded/fallback"],
     ],
     widths=[4.2, 6.4, 5.6],
 )
+body("本轮另增四个接口：GET /community/{id}/finance-score 给三项可解释分与等级、"
+     "POST /corrections/batch-review（≤50 条逐条容错）、"
+     "GET /crawl/tasks/{id}/stream 以 SSE 实时推进度（终态推 done 并断开、反代禁缓冲）、"
+     "GET /stats/anomalies 自动扫坐标 / 字段 / 均价异常与跨源重复。")
 
 h2("4.2　接口层的三条硬规矩")
 body("第一，字段全部可空。数据库里存在大量历史 NULL（老抓取没有营业时间、估价只有区间没有单值），"
@@ -681,9 +689,9 @@ table(
     ["检查", "覆盖什么", "实测结果"],
     [
         ["静态检查", "后端 ruff（E9+F）、前端 ESLint（no-undef / no-unreachable 等）", "双端 0 问题"],
-        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 一句话查 / 启动迁移 / 限流 / 路由级 HTTP；--cov=app", "281 passed，总覆盖 85%"],
+        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 空间查询 / 批量审核 / SSE / 异常巡检 / 限流 / 路由级 HTTP；--cov=app", "595 passed，总覆盖 85%"],
         ["HTTP 冒烟", "临时 SQLite 真起应用，7 组 30 项断言（含 ETag 304、fail-closed 503）", "30 项全通过"],
-        ["前端单测", "请求门闩、周边卡片、地图浮层护栏、一句话查回显、错误文案、模板绑定完整性", "65 passed"],
+        ["前端单测", "请求门闩、周边卡片、地图浮层护栏、一句话查回显、鉴权与缓存、错误文案、模板绑定完整性", "158 passed"],
         ["浏览器级 e2e", "Playwright 12 条：主流程 / 样式表 / 错误文案 3 / 地图 4 / 价格与性能 3", "12 passed"],
         ["依赖扫描", "pip-audit / npm audit", "两端零已知漏洞"],
         ["部署制品检查", "两份 compose 解析 + 高可用配置断言 + 演练脚本语法", "通过"],
@@ -719,6 +727,11 @@ table(
     ],
     widths=[3.0, 6.0, 7.8],
 )
+
+body("本轮增强围绕「查得准、看得见」：一句话查补上 radius_m（100–50000 米）与球面距离过滤排序，每条附 distance，"
+     "缺坐标则忽略并提示；金融便利度评分把「周边有没有银行」拆成密度 40 / 多样性 35 / 可达性 25 三项可解释分。"
+     "性能与治理同轮落地：统计按版本指纹做 LRU 短缓存（TTL 120 秒）写入即失效、拼音下推 SQL 索引、CSV 流式导出保留 BOM 与防注入；"
+     "抓取进度改 SSE 实时推送，异常巡检自动扫坐标 / 字段 / 均价问题，均带专项回归用例。")
 
 h2("9.2　合规边界与已知限制")
 body("合规三条：只用高德官方接口并守配额；房产三字段不碰房产网站，只做公开基准区间预估并标 estimated；"
