@@ -565,3 +565,84 @@ def crawl_priority_regions(db: Session, limit: int = 3,
             "reason": r["reason"],
         })
     return result
+
+
+def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> dict:
+    """数据质量异常自动巡检：坐标异常 / 关键字段缺失 / 均价异常 / 疑似跨源重复。
+
+    公开只读，用于支撑「发现问题 → 人工编辑 / 停用 / 定向重抓」的数据治理闭环。
+    """
+    from app.core.text import normalize_poi_name_loose
+    from app.services.poi_service import _city_names, _visible
+
+    city_names = _city_names(city) if city else ()
+    summary = {
+        "invalid_coord": 0,
+        "missing_fields": 0,
+        "abnormal_price": 0,
+        "suspected_duplicate": 0,
+    }
+    items: list[dict] = []
+
+    def _add(kind: str, target_type: str, row, reason: str) -> None:
+        summary[kind] += 1
+        if len(items) < limit:
+            items.append({
+                "kind": kind,
+                "target_type": target_type,
+                "id": row.id,
+                "name": row.name or "",
+                "district": row.district or "",
+                "source": row.source or "",
+                "reason": reason,
+            })
+
+    def _coord_invalid(lng, lat) -> bool:
+        try:
+            x, y = float(lng), float(lat)
+        except (TypeError, ValueError):
+            return True
+        if x == 0.0 and y == 0.0:
+            return True
+        return not (73.0 <= x <= 135.0 and 3.0 <= y <= 54.0)
+
+    for target_type, model in (("bank", Bank), ("community", Community)):
+        q = _visible(db.query(model).filter(model.is_active.is_(True)), model)
+        if city_names:
+            q = q.filter(model.city.in_(city_names))
+        rows = q.order_by(model.id.asc()).all()
+
+        seen_names: dict[tuple[str, str], object] = {}
+        for row in rows:
+            if _coord_invalid(row.lng, row.lat):
+                _add("invalid_coord", target_type, row,
+                     f"经纬度缺失或越界（lng={row.lng}, lat={row.lat}）")
+
+            if target_type == "bank":
+                if not (row.address or "").strip() and not (row.phone or "").strip():
+                    _add("missing_fields", target_type, row, "银行地址与电话均为空")
+            else:
+                if row.avg_price is not None and not (1000.0 <= float(row.avg_price) <= 300_000.0):
+                    _add("abnormal_price", target_type, row,
+                         f"小区均价 {row.avg_price} 超出合理范围（1000~300000 元/㎡）")
+                if not (row.address or "").strip():
+                    _add("missing_fields", target_type, row, "小区地址为空")
+
+            norm = normalize_poi_name_loose(row.name)
+            dist = (row.district or "").strip()
+            if norm:
+                key = (dist, norm)
+                first = seen_names.get(key)
+                if first is None:
+                    seen_names[key] = row
+                else:
+                    _add("suspected_duplicate", target_type, row,
+                         f"与记录 #{first.id}（{first.name}）同区县归一化名相同，疑似跨源重复")
+
+    total = sum(summary.values())
+    return {
+        "total": total,
+        "summary": summary,
+        "items": items,
+        "truncated": total > len(items),
+    }

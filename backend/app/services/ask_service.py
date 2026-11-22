@@ -32,6 +32,7 @@ import re
 import time
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -59,18 +60,19 @@ BANK_NAMES: tuple[str, ...] = (
     "工商银行", "建设银行", "农业银行",
 )
 
-# 排序字段白名单：只允许两张主表真实存在的列，且按意图再收窄。
+# 排序字段白名单：只允许两张主表真实存在的列以及空间距离，且按意图再收窄。
 # both 取交集，保证同一个 sort_by 能同时喂给 banks 与 communities 两个查询。
 SORTABLE: dict[str, set[str]] = {
-    "bank": {"name", "district", "bank_type", "updated_at", "created_at"},
+    "bank": {"name", "district", "bank_type", "updated_at", "created_at", "distance"},
     "community": {"name", "district", "built_year", "avg_price",
-                  "property_fee", "updated_at", "created_at"},
-    "both": {"name", "district", "updated_at", "created_at"},
+                  "property_fee", "updated_at", "created_at", "distance"},
+    "both": {"name", "district", "updated_at", "created_at", "distance"},
 }
 
-# 数值边界：均价 30 万/㎡、建成年代 1900~2100 之外一律视为模型/用户口误
+# 数值边界：均价 30 万/㎡、建成年代 1900~2100、空间半径 100~50000 米
 PRICE_CEIL = 300_000.0
 YEAR_LO, YEAR_HI = 1900, 2100
+RADIUS_LO, RADIUS_HI = 100, 50_000
 LIMIT_LO, LIMIT_HI = 1, 20
 
 # 意图关键词
@@ -82,7 +84,7 @@ INTENT_LABEL = {"bank": "银行网点", "community": "住宅小区", "both": "�
 SORT_LABEL = {
     "avg_price": "均价", "built_year": "建成年代", "property_fee": "物业费",
     "name": "名称", "district": "区县", "updated_at": "更新时间",
-    "created_at": "入库时间",
+    "created_at": "入库时间", "distance": "距离",
 }
 
 
@@ -106,6 +108,7 @@ class AskPlan(BaseModel):
     price_max: float | None = None
     year_min: int | None = None
     year_max: int | None = None
+    radius_m: int | None = None
     sort_by: str | None = None
     order: Literal["asc", "desc"] = "asc"
     limit: int = 10
@@ -167,7 +170,9 @@ def _llm_parse(text: str) -> dict | None:
     # 正式回答变成空串，表现为「模型不可用」而误降级。
     if settings.LLM_DISABLE_THINKING:
         payload["thinking"] = {"type": "disabled"}
-    with httpx.Client(timeout=settings.LLM_TIMEOUT) as client:
+    host = (urlsplit(base).hostname or "").lower()
+    is_local = host in ("127.0.0.1", "localhost", "::1")
+    with httpx.Client(timeout=settings.LLM_TIMEOUT, trust_env=not is_local) as client:
         resp = client.post(
             f"{base}/chat/completions",
             headers={
@@ -199,8 +204,15 @@ _YEAR_BEFORE_RE = re.compile(r"((?:19|20)\d{2})\s*年?\s*(?:以前|之前|前)")
 _DECADE_RE = re.compile(r"(\d{2})\s*年代")
 _NEAR_YEARS_RE = re.compile(r"(?:近|最近|过去)\s*(\d+)\s*年|(\d+)\s*年(?:以内|内)")
 
+# 空间距离半径（如「附近 1 公里」「周围 500 米」「2km 以内」）
+_RADIUS_RE = re.compile(
+    r"(?:附近|周边|周围|方圆|距离|离我)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)(?:以内|之内|内|范围)?",
+    re.IGNORECASE,
+)
+
 # 排序意图
 _SORT_RULES: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("离我最近", "距离最近", "最近的", "由近到远", "就近"), "distance", "asc"),
     (("最便宜", "价格最低", "最低价", "便宜", "低价", "实惠", "划算"), "avg_price", "asc"),
     (("最贵", "价格最高", "最高价", "贵", "高价", "高端"), "avg_price", "desc"),
     (("最新建成", "最新建", "较新", "新房", "次新", "最新"), "built_year", "desc"),
@@ -421,6 +433,15 @@ def _rules_plan(text: str, notes: list[str], now_year: int | None = None) -> Ask
     year_min, year_max, year_spans = _parse_years(text, now_year)
     spans += year_spans
 
+    # ---- 空间距离半径（如「附近 1 公里」「500 米以内」）
+    radius_m = None
+    rm = _RADIUS_RE.search(text)
+    if rm:
+        val = float(rm.group(1))
+        unit = rm.group(2).lower()
+        radius_m = int(round(val * 1000)) if unit in ("公里", "千米", "km") else int(round(val))
+        spans.append(rm.span())
+
     # ---- 意图：银行词 / 小区词都出现就是 both
     has_bank = any(k in text for k in BANK_HINTS)
     has_comm = any(k in text for k in COMMUNITY_HINTS)
@@ -454,13 +475,13 @@ def _rules_plan(text: str, notes: list[str], now_year: int | None = None) -> Ask
     return AskPlan(
         intent=intent, district=district, bank_type=bank_type,
         keyword=keyword, price_min=price_min, price_max=price_max,
-        year_min=year_min, year_max=year_max,
+        year_min=year_min, year_max=year_max, radius_m=radius_m,
         sort_by=sort_by, order=order, limit=10,
     )
 
 
 # ============ 白名单校验（两种来源共用）============
-def _normalize(plan: AskPlan, notes: list[str]) -> AskPlan:
+def _normalize(plan: AskPlan, notes: list[str], *, has_coord: bool = True) -> AskPlan:
     """把模型 / 规则给出的条件逐项收进白名单与数值边界。
 
     这里假设输入一定不可信：模型可能吐出「西湖区」「price=1」「sort_by=sql」，
@@ -537,6 +558,14 @@ def _normalize(plan: AskPlan, notes: list[str]) -> AskPlan:
         plan.year_min = plan.year_max = None
         notes.append("银行网点没有价格 / 建成年代字段，已忽略这两类条件")
 
+    # ---- 空间距离半径校验
+    if plan.radius_m is not None:
+        try:
+            r_val = int(plan.radius_m)
+            plan.radius_m = max(RADIUS_LO, min(r_val, RADIUS_HI))
+        except (TypeError, ValueError):
+            plan.radius_m = None
+
     # ---- 排序白名单（按意图收窄）
     if plan.sort_by:
         sb = plan.sort_by.strip()
@@ -544,6 +573,13 @@ def _normalize(plan: AskPlan, notes: list[str]) -> AskPlan:
             notes.append(f"「{sb}」不是可排序字段，已回退默认排序")
             sb = ""
         plan.sort_by = sb or None
+
+    # 未提供定位坐标时，距离筛选与距离排序无法计算：友好忽略并说明
+    if not has_coord and (plan.radius_m is not None or plan.sort_by == "distance"):
+        plan.radius_m = None
+        if plan.sort_by == "distance":
+            plan.sort_by = None
+        notes.append("未提供当前位置坐标，已忽略距离筛选/排序条件")
 
     if plan.order not in ("asc", "desc"):
         plan.order = "asc"
@@ -560,8 +596,9 @@ def _normalize(plan: AskPlan, notes: list[str]) -> AskPlan:
 def _filters(plan: AskPlan) -> dict:
     """只回传真正生效的条件：没设的字段不出现，前端 chips 才不会被 null 刷屏。"""
     out: dict = {"intent": plan.intent}
-    for key in ("city", "district", "bank_type", "keyword", "sort_by", "order",
-                "limit", "price_min", "price_max", "year_min", "year_max"):
+    for key in ("city", "district", "bank_type", "keyword", "radius_m",
+                "sort_by", "order", "limit",
+                "price_min", "price_max", "year_min", "year_max"):
         value = getattr(plan, key)
         if value is not None:
             out[key] = value
@@ -595,6 +632,9 @@ def _chips(plan: AskPlan) -> list[str]:
         chips.append(f"建成 ≤ {plan.year_max} 年")
     if plan.keyword:
         chips.append(f"关键词「{plan.keyword}」")
+    if plan.radius_m is not None:
+        r_label = f"{plan.radius_m / 1000:.1f}km" if plan.radius_m >= 1000 else f"{plan.radius_m}m"
+        chips.append(f"半径 ≤ {r_label}")
     if plan.sort_by:
         direction = "降序" if plan.order == "desc" else "升序"
         chips.append(f"按{SORT_LABEL.get(plan.sort_by, plan.sort_by)}{direction}")
@@ -606,6 +646,7 @@ def _has_condition(plan: AskPlan) -> bool:
     """是否抓到了任何可用于筛选的条件（intent 本身不算）。"""
     return any((
         plan.city, plan.district, plan.bank_type, plan.keyword, plan.sort_by,
+        plan.radius_m is not None,
         plan.price_min is not None, plan.price_max is not None,
         plan.year_min is not None, plan.year_max is not None,
     ))
@@ -613,19 +654,20 @@ def _has_condition(plan: AskPlan) -> bool:
 
 # ============ 复用现有查询（不另起 SQL）============
 def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
-    """把校验后的条件喂给已有的列表查询，不再自己拼查询语句。
-
-    这一点是刻意的：一条查询路径只允许存在一份实现，否则「一句话查」与
-    列表页会出现两套口径（分页、排序、种子数据过滤、字段裁剪不一致）。
-    这里只做两件事：按意图决定查哪张表、给每条结果打上 type 供前端渲染。
-    """
-    per = plan.limit if plan.intent in ("bank", "community") else max(1, plan.limit // 2)
+    """把校验后的条件喂给已有的列表查询，不再自己拼查询语句；支持按坐标距离过滤/排序。"""
+    has_coord = lng is not None and lat is not None
+    spatial_mode = has_coord and (plan.radius_m is not None or plan.sort_by == "distance")
+    # 空间筛选/排序模式下扩大候选池，确保按距离过滤与排序后结果完整准确
+    fetch_limit = 500 if spatial_mode else (
+        plan.limit if plan.intent in ("bank", "community") else max(1, plan.limit // 2)
+    )
+    sql_sort = "id" if plan.sort_by == "distance" else (plan.sort_by or "id")
     items: list[dict] = []
     total = 0
     if plan.intent in ("bank", "both"):
         res = poi_service.list_banks(
             db, plan.city, plan.district, plan.bank_type, plan.keyword,
-            1, per, plan.sort_by or "id", plan.order, log_query=False,
+            1, fetch_limit, sql_sort, plan.order, log_query=False,
         )
         total += int(res["total"])
         items += [{**x, "type": "bank"} for x in res["items"]]
@@ -633,10 +675,25 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
         res = poi_service.list_communities(
             db, plan.city, plan.district,
             plan.price_min, plan.price_max, plan.year_min, plan.year_max,
-            plan.keyword, 1, per, plan.sort_by or "id", plan.order, log_query=False,
+            plan.keyword, 1, fetch_limit, sql_sort, plan.order, log_query=False,
         )
         total += int(res["total"])
         items += [{**x, "type": "community"} for x in res["items"]]
+
+    if spatial_mode:
+        enriched: list[dict] = []
+        for item in items:
+            i_lng, i_lat = item.get("lng"), item.get("lat")
+            if i_lng is None or i_lat is None or (i_lng == 0 and i_lat == 0):
+                continue
+            dist = round(poi_service._haversine(lng, lat, float(i_lng), float(i_lat)), 1)
+            if plan.radius_m is not None and dist > plan.radius_m:
+                continue
+            enriched.append({**item, "distance": dist})
+        if plan.sort_by == "distance" or plan.sort_by is None:
+            enriched.sort(key=lambda x: x["distance"], reverse=(plan.order == "desc"))
+        return {"total": len(enriched), "items": enriched[:plan.limit]}
+
     return {"total": total, "items": items[:plan.limit]}
 
 
@@ -656,11 +713,12 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None) -> dict:
     source: Literal["llm", "rules"] = "rules"
     degraded = False
 
+    has_coord = lng is not None and lat is not None
     if text and settings.LLM_API_KEY:
         try:
             raw = _llm_parse(text)
             if raw:
-                plan = _normalize(AskPlan.model_validate(raw), notes)
+                plan = _normalize(AskPlan.model_validate(raw), notes, has_coord=has_coord)
                 source = "llm"
             else:
                 degraded = True
@@ -670,7 +728,7 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None) -> dict:
             logger.warning("一句话查：大模型不可用，降级规则解析：%s", e)
 
     if plan is None:
-        plan = _normalize(_rules_plan(text, notes), notes)
+        plan = _normalize(_rules_plan(text, notes), notes, has_coord=has_coord)
         source = "rules"
 
     if not text:

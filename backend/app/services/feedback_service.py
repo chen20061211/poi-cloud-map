@@ -266,3 +266,37 @@ def hot_query_regions(db: Session, limit: int = 10) -> list[dict]:
         .all()
     )
     return [{"district": d, "count": c} for d, c in rows]
+
+
+def batch_review_corrections(
+    db: Session, ids: list[int], approve: bool, reviewer: str = "admin"
+) -> dict:
+    """批量审核纠错：去重保序逐条执行，单条失败不阻断其余条目。"""
+    unique_ids = list(dict.fromkeys(int(i) for i in ids))
+    results: list[dict] = []
+    succeeded = 0
+    failed = 0
+    for cid in unique_ids:
+        res = review_correction(db, cid, approve=approve, reviewer=reviewer)
+        if "error" in res:
+            failed += 1
+            results.append({
+                "id": cid,
+                "ok": False,
+                "error": res.get("detail") or res["error"],
+            })
+        else:
+            succeeded += 1
+            results.append({
+                "id": cid,
+                "ok": True,
+                "status": res.get("status", "approved" if approve else "rejected"),
+                "applied": bool(res.get("applied", False)),
+            })
+    return {
+        "ok": failed == 0,
+        "total": len(unique_ids),
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    }

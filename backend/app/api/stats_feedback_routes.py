@@ -1,0 +1,185 @@
+"""统计分析、数据版本、基准溯源与用户纠错审核闭环路由。"""
+from typing import Literal
+
+from fastapi import Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import (BatchReviewIn, CorrectionIn, ReviewIn,
+                          correction_rate_limit, poi_router as router,
+                          require_admin)
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.redaction import redact_text
+from app.data import price_baseline
+from app.services import feedback_service, poi_service, quality_service, stats_cache
+
+
+def _stats_cached(db: Session, name: str, city: str | None, compute):
+    """按 (engine_id, latest_version_id, seed_mode, endpoint, city) 命中统计短缓存。"""
+    try:
+        bind_id = id(db.get_bind())
+        ver = poi_service._latest_version_id(db)
+        key = (bind_id, ver, bool(settings.SEED_CRAWL_MODE), name, city or "")
+    except Exception:  # noqa: BLE001
+        return compute()
+    hit = stats_cache.get_stats_cache(key)
+    if hit is not None:
+        return hit
+    result = compute()
+    stats_cache.set_stats_cache(key, result)
+    return result
+
+
+# ============ 统计图表 ============
+@router.get("/stats/bank-density", summary="各区县银行网点密度")
+def bank_density(city: str | None = Query(None, max_length=64),
+                 db: Session = Depends(get_db)):
+    """各区县银行网点数量（``{district, count}``），供统计页柱状图使用。
+
+    只统计 ``is_active`` 的点位；区县为空的归入「未知」一组，不会被静默丢掉。
+    """
+    return _stats_cached(
+        db, "bank_density", city,
+        lambda: {"items": poi_service.bank_density_stats(db, city)},
+    )
+
+
+@router.get("/stats/price-distribution", summary="小区均价分布")
+def price_distribution(city: str | None = Query(None, max_length=64),
+                       db: Session = Depends(get_db)):
+    """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万）。
+
+    均价为 NULL 的小区不计入任何桶，各来源占比见 ``GET /stats/price-coverage``。
+    """
+    return _stats_cached(
+        db, "price_distribution", city,
+        lambda: {"items": poi_service.price_distribution(db, city)},
+    )
+
+
+@router.get("/price-baseline", summary="房价数据的公开来源与校准口径（可追溯）")
+def get_price_baseline():
+    """返回当前生效的房价基准登记：双期公开锚点、8 条来源清单、口径边界。
+
+    公开只读，不需要管理令牌、不查数据库：数据来自 ``app/data/price_baseline.py``。
+    """
+    return price_baseline.price_source_view()
+
+
+@router.get("/data-versions", summary="数据版本记录（变更留痕）",
+            dependencies=[Depends(require_admin)])
+def data_versions(
+    limit: int = Query(20, ge=1, le=100, description="返回条数"),
+    db: Session = Depends(get_db),
+):
+    """每次抓取 / 用户纠错对主表的影响条数与时间，供管理端追溯。"""
+    return {"items": poi_service.list_data_versions(db, limit)}
+
+
+@router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
+def hot_regions(db: Session = Depends(get_db)):
+    """查询次数最多的区县排名，驱动定时调度器挑选下一轮定向重抓区县。"""
+    return {"items": feedback_service.hot_query_regions(db)}
+
+
+@router.get("/stats/freshness", summary="数据质量与新鲜度（按区县四维指标 + 14 天趋势）")
+def data_freshness(city: str | None = Query(None, max_length=64),
+                   db: Session = Depends(get_db)):
+    """公开只读的数据质量度量：新鲜度 / 覆盖率 / 字段完整率 / 估算占比。"""
+    return _stats_cached(
+        db, "freshness", city,
+        lambda: quality_service.freshness_snapshot(db, city),
+    )
+
+
+@router.get("/stats/closed-loop", summary="业务闭环量化指标（采纳率 / 审核时长 / 真实值占比）")
+def closed_loop_stats(db: Session = Depends(get_db)):
+    """纠错采纳率、平均审核时长、真实值占比与查询驱动抓取证据。"""
+    return _stats_cached(
+        db, "closed_loop", None,
+        lambda: quality_service.closed_loop_metrics(db),
+    )
+
+
+@router.get("/stats/anomalies", summary="数据质量异常自动巡检（坐标 / 缺字段 / 异常价 / 疑似重复）")
+def data_anomalies(
+    city: str | None = Query(None, max_length=64),
+    limit: int = Query(50, ge=1, le=200, description="最多返回的异常明细条数"),
+    db: Session = Depends(get_db),
+):
+    """扫描活跃点位的坐标越界、关键字段缺失、异常均价与疑似同区县跨源重复记录。"""
+    return quality_service.detect_anomalies(db, city=city, limit=limit)
+
+
+# ============ 用户反馈 / 纠错（业务闭环）============
+@router.post("/corrections", summary="提交纠错并生成 AI 审核建议")
+def submit_correction(body: CorrectionIn, db: Session = Depends(get_db),
+                      _rl: None = Depends(correction_rate_limit)):
+    """写入审核队列（pending）。返回 AI 建议文本与来源（llm / rules）。
+
+    AI 服务不可用时自动降级为规则引擎，接口保持公开但挂有滑动窗口限流。
+    """
+    try:
+        return feedback_service.submit_correction(
+            db,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            poi_name=body.poi_name,
+            field=body.field,
+            old_value=body.old_value,
+            new_value=body.new_value,
+            note=body.note,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/corrections", summary="纠错审核队列",
+            dependencies=[Depends(require_admin)])
+def list_corrections(
+    status: Literal["pending", "approved", "rejected"] | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """管理端按状态查看队列，含字段、新旧值、AI 审核建议与审核人。"""
+    items = feedback_service.list_corrections(db, status)
+    return {
+        "items": [
+            {
+                "id": c.id, "target_type": c.target_type, "target_id": c.target_id,
+                "poi_name": c.poi_name, "field": c.field,
+                "old_value": redact_text(c.old_value), "new_value": redact_text(c.new_value),
+                "note": redact_text(c.note), "ai_suggestion": redact_text(c.ai_suggestion or ""),
+                "status": c.status, "reviewer": c.reviewer,
+                "created_at": poi_service.iso_utc(c.created_at),
+            }
+            for c in items
+        ]
+    }
+
+
+@router.post("/corrections/batch-review",
+             summary="批量审核纠错（逐条容错并回写主表）",
+             dependencies=[Depends(require_admin)])
+def batch_review_corrections(body: BatchReviewIn, db: Session = Depends(get_db)):
+    """批量通过或拒绝最多 50 条纠错记录；单条已审核或不存在时记入失败明细，不阻断其余条目。"""
+    return feedback_service.batch_review_corrections(
+        db, body.ids, approve=body.approve, reviewer=body.reviewer
+    )
+
+
+@router.post("/corrections/{correction_id}/review",
+             summary="审核纠错并通过后回写主表",
+             dependencies=[Depends(require_admin)])
+def review_correction(correction_id: int, body: ReviewIn,
+                      db: Session = Depends(get_db)):
+    """通过后按字段白名单更新 banks / communities，并写入 data_versions。"""
+    result = feedback_service.review_correction(
+        db, correction_id, approve=body.approve, reviewer=body.reviewer
+    )
+    if "error" in result:
+        if result["error"] == "correction not found":
+            raise HTTPException(status_code=404, detail="纠错记录不存在")
+        if result["error"] == "apply failed":
+            raise HTTPException(status_code=422, detail=result.get("detail", "纠错回写失败"))
+        raise HTTPException(status_code=409, detail="该纠错已审核，不能重复处理")
+    return result

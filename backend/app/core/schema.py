@@ -22,10 +22,16 @@ logger = logging.getLogger("main.schema")
 #: 类型写法在 PostgreSQL 与 SQLite 上都成立，因此不必按方言分支。
 COLUMN_PATCHES = {
     "corrections": [("ai_suggestion", "TEXT DEFAULT ''")],
-    # 乐观锁版本号：旧库补列时给 DEFAULT 1，已有行从 1 开始，不会与界面冲突。
-    "banks": [("revision", "INTEGER DEFAULT 1")],
+    # 乐观锁版本号 + 拼音索引列：旧库补列时自动幂等对齐
+    "banks": [
+        ("revision", "INTEGER DEFAULT 1"),
+        ("pinyin_initials", "VARCHAR(128) DEFAULT ''"),
+        ("pinyin_full", "VARCHAR(256) DEFAULT ''"),
+    ],
     "communities": [
         ("revision", "INTEGER DEFAULT 1"),
+        ("pinyin_initials", "VARCHAR(128) DEFAULT ''"),
+        ("pinyin_full", "VARCHAR(256) DEFAULT ''"),
         ("price_low", "FLOAT"),
         ("price_high", "FLOAT"),
         ("confidence", "FLOAT"),

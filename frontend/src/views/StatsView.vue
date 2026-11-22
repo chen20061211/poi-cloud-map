@@ -529,7 +529,19 @@ const donutSegs = computed(() => {
 }
 /* 热点区每行多一枚 20px 名次徽章 + 10px 间距，刻度尺要一起右移才对齐条形 */
 .hot-chart .axis { margin-left: 110px; }
-.bar-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  transition: background 0.14s ease;
+}
+.bar-row:hover {
+  background: rgba(37, 99, 235, 0.045);
+}
 .bar-label { width: 70px; font-size: 12.5px; color: var(--t2); text-align: right; flex-shrink: 0; word-break: break-word; }
 .bar-track {
   flex: 1;
@@ -664,15 +676,26 @@ const donutSegs = computed(() => {
 }
 .loop-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .metric {
-  background: var(--surface-muted);
+  background: linear-gradient(180deg, #ffffff 0%, #f6f9fe 100%);
   border: 1px solid var(--border);
+  border-top: 2px solid rgba(37, 99, 235, 0.28);
   border-radius: var(--radius-sm);
-  padding: 10px 6px; text-align: center; min-width: 0;
+  padding: 12px 8px;
+  text-align: center;
+  min-width: 0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  transition: transform 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out), border-color 0.16s var(--ease-out);
 }
-.metric span { display: block; font-size: 11px; color: var(--t3); margin-bottom: 4px; white-space: nowrap; }
+.metric:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  border-top-color: var(--brand);
+  box-shadow: var(--shadow-1);
+}
+.metric span { display: block; font-size: 11px; color: var(--t3); margin-bottom: 5px; white-space: nowrap; }
 .metric b {
   display: block; font-family: var(--mono); font-variant-numeric: tabular-nums;
-  font-size: 17px; color: var(--t1); white-space: nowrap;
+  font-size: 19px; font-weight: 700; color: var(--t1); white-space: nowrap;
 }
 .trend-box { margin-bottom: 14px; }
 .trend-head, .trend-axis-label {

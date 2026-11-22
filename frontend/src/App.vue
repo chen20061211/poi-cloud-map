@@ -6,7 +6,12 @@
     <!-- 顶部指挥条 -->
     <header class="topbar">
       <div class="brand">
-        <div class="seal" aria-hidden="true"><span>图</span></div>
+        <div class="seal" aria-hidden="true">
+          <svg class="seal-svg" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3.2c-3.75 0-6.8 3.05-6.8 6.8 0 4.85 5.45 9.85 6.45 10.72a.55.55 0 0 0 .7 0C13.35 19.85 18.8 14.85 18.8 10c0-3.75-3.05-6.8-6.8-6.8Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
+            <circle cx="12" cy="10" r="2.35" fill="currentColor" />
+          </svg>
+        </div>
         <div class="brand-text">
           <h1>POI 云图</h1>
           <p>银行·小区信息采集与查询</p>
@@ -260,29 +265,41 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* 品牌标：蓝→青渐变圆角块（与地图上银行/小区两种点位色同源） */
+/* 品牌标：蓝→青渐变圆角块 + 几何坐标图钉 SVG（与地图点位双色同源） */
 .seal {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #2f6bf0 0%, #0d9488 100%);
+  background: linear-gradient(135deg, #2563eb 0%, #0d9488 100%);
   color: #fff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28), 0 1px 0 rgba(255, 255, 255, 0.35) inset;
+  box-shadow:
+    0 3px 10px rgba(37, 99, 235, 0.28),
+    0 1px 0 rgba(255, 255, 255, 0.38) inset;
+  transition: transform 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out);
+}
+.seal:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 6px 16px rgba(37, 99, 235, 0.34),
+    0 1px 0 rgba(255, 255, 255, 0.45) inset;
 }
 
-.seal span {
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1;
+.seal-svg {
+  width: 20px;
+  height: 20px;
 }
 
 .brand-text h1 {
   font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.02em;
+  background: linear-gradient(135deg, #0b1220 35%, #1d4ed8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .brand-text p {
@@ -294,35 +311,40 @@ onBeforeUnmount(() => {
 /* 分段导航 */
 .seg {
   display: flex;
-  gap: 2px;
+  gap: 3px;
   margin: 0 auto;
   padding: 3px;
-  background: linear-gradient(180deg, #f4f6fb 0%, #eef2f9 100%);
+  background: linear-gradient(180deg, #f2f5fb 0%, #eaeff8 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) inset;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) inset;
 }
 
 .seg-item {
-  padding: 7px 20px;
+  padding: 7px 22px;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--t2);
   font-size: 13px;
-  transition: color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  font-weight: 500;
+  transition: color 0.18s var(--ease-out), background 0.18s var(--ease-out),
+    box-shadow 0.18s var(--ease-out), transform 0.14s var(--ease-out);
   white-space: nowrap;
 }
 
 .seg-item:hover {
   color: var(--t1);
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.8);
 }
 
 .seg-item.on {
   background: var(--brand-grad);
   color: var(--brand-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.4), 0 6px 14px rgba(37, 99, 235, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 2px 6px rgba(37, 99, 235, 0.34),
+    0 6px 14px rgba(37, 99, 235, 0.2);
 }
 
 /* 右侧状态 + 日期 */
@@ -341,15 +363,21 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: transparent;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.88);
   font-size: 12.5px;
+  font-weight: 500;
   color: var(--t2);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.16s var(--ease-out), background 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out);
 }
 
 .status-btn:hover {
-  background: var(--surface-muted);
+  background: #ffffff;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-1);
 }
 
 .sys-dot {
@@ -379,20 +407,21 @@ onBeforeUnmount(() => {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 248px;
+  width: 256px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-2);
+  border-radius: 14px;
+  box-shadow: var(--shadow-3);
   padding: 14px;
   z-index: 50;
-  /* 六类数据源全部列出后浮层变高，小屏也能完整滚动查看 */
   max-height: min(70vh, 420px);
   overflow-y: auto;
+  animation: fade-up 0.18s var(--ease-out) both;
 }
 
 .pop-title {
   font-size: 11px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.8px;
   color: var(--t3);
@@ -403,8 +432,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 6px 0;
+  padding: 6px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
   font-size: 13px;
+  transition: background 0.14s ease;
+}
+.platform-row:hover {
+  background: var(--surface-2);
 }
 
 .p-dot {
@@ -474,7 +509,9 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 18px 20px 14px;
-  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+  background:
+    radial-gradient(420px 120px at 0% 0%, rgba(37, 99, 235, 0.06), transparent 70%),
+    linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   border-bottom: 1px solid var(--border);
 }
 
@@ -483,8 +520,8 @@ onBeforeUnmount(() => {
   content: '';
   position: absolute;
   left: 0;
-  top: 20px;
-  bottom: 16px;
+  top: 18px;
+  bottom: 14px;
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--brand-grad);
@@ -503,19 +540,23 @@ onBeforeUnmount(() => {
 }
 
 .close {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   background: transparent;
   font-size: 18px;
   line-height: 1;
   color: var(--t3);
   flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out), transform 0.14s var(--ease-out);
 }
 
 .close:hover {
   background: var(--surface-muted);
   color: var(--t1);
+  transform: scale(1.04);
 }
 
 .drawer-body {
@@ -532,14 +573,14 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* 抽屉滑入 */
+/* 抽屉滑入：阻尼缓出曲线 */
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: transform 0.22s ease, opacity 0.22s ease;
+  transition: transform 0.24s var(--ease-out), opacity 0.2s ease;
 }
 .drawer-enter-from,
 .drawer-leave-to {
-  transform: translateX(-18px);
+  transform: translateX(-20px);
   opacity: 0;
 }
 

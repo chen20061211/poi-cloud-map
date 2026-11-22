@@ -716,12 +716,12 @@ async function submitFeedback() {
 .inp.area { width: 100%; resize: vertical; }
 .card-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .card {
-  background: var(--surface);
+  background: var(--surface-grad, var(--surface));
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px 18px;
+  padding: 15px 18px;
   box-shadow: var(--shadow-1);
-  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
 /* 左侧类型色条：银行=品蓝 / 小区=青，与地图图钉同一套语言 */
 .card.bank { border-left: 3px solid var(--brand); }
@@ -729,8 +729,10 @@ async function submitFeedback() {
 .card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-2);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
+.card.bank:hover { border-color: rgba(37, 99, 235, 0.35); border-left-color: var(--brand); }
+.card.community:hover { border-color: rgba(13, 148, 136, 0.38); border-left-color: var(--accent); }
 .card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
 .c-tag {
@@ -889,15 +891,17 @@ async function submitFeedback() {
 .empty-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 
 .feedback-mask {
-  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.38);
+  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
   display: flex; align-items: center; justify-content: center; z-index: 100;
   padding: 16px;
 }
 .feedback-dialog {
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 22px; width: min(360px, calc(100vw - 32px)); max-width: 100%;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  padding: 24px; width: min(380px, calc(100vw - 32px)); max-width: 100%;
   max-height: calc(100vh - 32px); overflow-y: auto;
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-3);
+  animation: fade-up 0.2s var(--ease-out) both;
   display: flex; flex-direction: column; gap: 8px;
 }
 .feedback-dialog h4 { font-size: 15px; margin-bottom: 6px; word-break: break-word; }

@@ -40,7 +40,7 @@ def main() -> int:
     mk.PDF_OUT = PDF_OUT
     mk.DOCX_OUT = DOCX_OUT
     mk.DOC_TITLE = "POI 云图 · 可行性分析"
-    mk.DOC_FOOTER = "POI 云图 · 可行性分析（2026-11-09）"
+    mk.DOC_FOOTER = "POI 云图 · 可行性分析（2026-11-16）"
 
     blocks = mk.parse_md(mk.submission_paths(SRC.read_text(encoding="utf-8")))
     kinds: dict[str, int] = {}

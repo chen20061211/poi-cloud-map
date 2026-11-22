@@ -23,7 +23,6 @@
 import asyncio
 import json
 import logging
-import math
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -36,11 +35,52 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redaction import redact_text
-from app.core.text import normalize_poi_name_loose
-from app.models.poi import (Bank, Community, Correction, CrawlItem, CrawlTask,
-                            DataEdit, DataVersion, SystemState)
-from app.services.sources.base import CrawlConfig
+from app.models.poi import CrawlTask, DataVersion, SystemState
+from app.services.crawl_cancel import (
+    _CancelEvent,
+    _cancel_events,
+    _cancel_registry_lock,
+    is_cancelled,
+    register_cancel,
+    request_cancel,
+    unregister_cancel,
+)
+from app.services.crawl_merge import (
+    _INTERNAL_FIELDS,
+    _PRICE_FIELDS,
+    _UNSET_PROTECTION,
+    PROTECTION_UNAVAILABLE,
+    PROTECTION_UNAVAILABLE_REASON,
+    _approved_bank_fields,
+    _find_cross_source,
+    _protected_fields,
+    merge_item,
+    upsert_poi,
+    write_crawl_item,
+)
+from app.services.crawl_normalizer import (
+    BANK_KEYWORDS,
+    COMMUNITY_KEYWORDS,
+    COMMUNITY_POI_TYPE,
+    DISTRICTS,
+    SHENZHEN_ADCODE,
+    SHENZHEN_ALIASES,
+    _clean_text,
+    _clean_value_text,
+    _clip,
+    _distance_m,
+    _normalize_name,
+    _parse_business_hours,
+    _parse_district,
+    _raw_text,
+    _safe_error,
+    _search_scope,
+    _to_float,
+    normalize_bank,
+    normalize_community,
+)
 from app.services.sources import web_crawler
+from app.services.sources.base import CrawlConfig
 from app.services.sources.registry import get_source
 
 logger = logging.getLogger("poi-crawler")
@@ -61,51 +101,6 @@ class CrawlBusy(RuntimeError):
 # 有界并发槽：最多 1 个任务在跑（_crawl_lock 串行）+ 1 个在等待，
 # 第 3 个及以后直接快速失败，避免无限堆积后台线程打爆高德 QPS。
 _crawl_slots = threading.BoundedSemaphore(2)
-
-
-# ============ 协作式取消注册表（POI 抓取 / 房价采集共用）============
-# 用「模块级 dict + threading.Lock」记录每个在跑任务的停止信号。取消接口只
-# set 事件，抓取线程在每页 / 每次 sleep 前检查，命中即停止翻页并保留已入库
-# 数据，不做暴力 kill、不回滚事务（收尾逻辑见 run_crawl 的取消分支）。
-# 注意：Event 类在模块导入时就绑定到 _CancelEvent —— 单测会把 crawler.threading
-# 替换成仅含 Thread/Lock 的 shim（test_crawler_flow / test_web_crawler），若运行期
-# 再取 threading.Event 会 AttributeError；捕获类引用可让取消能力始终可用。
-_CancelEvent = threading.Event
-_cancel_registry_lock = threading.Lock()
-_cancel_events: dict[int, threading.Event] = {}
-
-
-def register_cancel(task_id: int) -> threading.Event:
-    """为任务登记一个未触发的停止信号；返回该 Event 供调用方持有。"""
-    event = _CancelEvent()
-    with _cancel_registry_lock:
-        _cancel_events[task_id] = event
-    return event
-
-
-def request_cancel(task_id: int) -> bool:
-    """请求停止：任务在注册表里则 set 事件并返回 True，否则返回 False。"""
-    with _cancel_registry_lock:
-        event = _cancel_events.get(task_id)
-    if event is None:
-        return False
-    event.set()
-    return True
-
-
-def is_cancelled(task_id: int) -> bool:
-    """查询任务是否已收到停止请求；未登记 / 未触发均返回 False。"""
-    if task_id is None:
-        return False
-    with _cancel_registry_lock:
-        event = _cancel_events.get(task_id)
-    return bool(event is not None and event.is_set())
-
-
-def unregister_cancel(task_id: int) -> None:
-    """任务结束后注销停止信号，避免注册表无限增长。"""
-    with _cancel_registry_lock:
-        _cancel_events.pop(task_id, None)
 
 
 # ============ 抓取过程实时可见（赛题「界面展示抓取进度和内容」）============
@@ -232,22 +227,6 @@ class CrawlProgress:
         )
 
 
-def _safe_error(exc: Exception) -> str:
-    """把异常转成可持久化/可记录的安全文本，绝不泄露高德 URL 或 Key。
-
-    - httpx.HTTPStatusError：只保留「高德 HTTP <status>」，丢弃含 URL 的
-      原始消息（HTTPStatusError 的字符串里带完整请求 URL，含 key=）；
-    - 其它异常：只保留异常类型名 + 脱敏后的短文本。
-    """
-    if isinstance(exc, httpx.HTTPStatusError):
-        try:
-            status = exc.response.status_code
-        except Exception:  # noqa: BLE001
-            status = "unknown"
-        return f"高德 HTTP {status}"
-    detail = redact_text(str(exc))
-    return (type(exc).__name__ + ": " + detail)[:300]
-
 # 高德「日调用配额耗尽」(infocode=10044 / USER_DAILY_QUERY_OVER_LIMIT) 后，
 # 当天再怎么重试都必然失败。命中即停止本轮计划，并让后续任务快速失败，
 # 避免定时任务每 6 小时堆一批无效请求与 failed 任务记录。
@@ -335,87 +314,6 @@ def _mark_quota_exhausted() -> None:
 def _quota_block_remaining() -> float:
     """配额冷却剩余秒数；0 表示可正常抓取。"""
     return max(0.0, _quota_block_until - time.time())
-
-# 银行关键词（先按「银行」大类抓，再细分常见银行类型做补充）
-BANK_KEYWORDS = ["银行", "ATM", "中国工商银行", "中国建设银行", "中国农业银行",
-                 "中国银行", "招商银行", "交通银行", "中信银行", "平安银行",
-                 "浦发银行", "民生银行", "兴业银行", "中国邮政储蓄银行"]
-COMMUNITY_KEYWORDS = ["小区", "住宅小区"]
-
-# 深圳市各区县 adcode。高德 place/text 的 city 参数支持传 adcode，
-# 传入后检索范围即限定在该区县——这是「按热点区县动态抓取」真正生效的关键。
-# 不含大鹏新区：它没有独立 adcode（440343 实测 count=0，且带 keywords 时会
-# 忽略地域限制返回全国结果），高德把大鹏的 POI 归到龙岗区 440307，
-# 因此大鹏的小区会随龙岗区一起抓到。
-SHENZHEN_ADCODE = {
-    "罗湖区": "440303", "福田区": "440304", "南山区": "440305",
-    "宝安区": "440306", "龙岗区": "440307", "盐田区": "440308",
-    "龙华区": "440309", "坪山区": "440310", "光明区": "440311",
-}
-# 深圳城市别名，用于判断区县 adcode 映射是否适用
-SHENZHEN_ALIASES = ("深圳", "深圳市", "440300")
-DISTRICTS = list(SHENZHEN_ADCODE.keys())
-
-# 高德 POI 分类编码：120302 = 住宅小区。
-# 关键词「小区」只匹配名称里带「小区」二字的 POI，会漏掉「XX花园 / XX新村 / XX苑」
-# 等大量真实住宅，导致福田 238 个 vs 坪山 3 个的覆盖失衡；
-# 改用分类编码抓取，可覆盖该区县全部住宅小区。
-COMMUNITY_POI_TYPE = "120302"
-
-
-def _clean_text(value):
-    """清洗文本：去空白、统一空值为空串。
-
-    高德接口对缺失字段常返回 [] 而非 null/空串，这里统一归一化为空串，
-    避免数据库里出现字面量 "[]"（赛题「数据清洗」要求之一）。
-    """
-    if value is None or isinstance(value, (list, tuple, dict, set)):
-        return ""
-    text = str(value).strip()
-    return "" if text in ("[]", "{}", "None") else text
-
-
-def _to_float(value, default=None):
-    """安全转 float，失败返回 default（用于均价/物业费等缺失值处理）。"""
-    if value is None or value == "":
-        return default
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        return default
-
-
-def _parse_district(poi: dict) -> str:
-    """提取区县：高德 place/text 直接返回 adname（如「罗湖区」）。
-
-    旧实现从 adcode_info.district 取值，但该字段在文本搜索接口中并不返回，
-    导致 district 恒为空，进而使「按区域筛选」和「银行密度统计」失效。
-    """
-    district = _clean_text(poi.get("adname", ""))
-    if district:
-        return district
-    info = poi.get("adcode_info")
-    return _clean_text(info.get("district", "")) if isinstance(info, dict) else ""
-
-
-def _parse_business_hours(poi: dict) -> str:
-    """从 biz_ext 提取营业时间（需 extensions=all 才会返回）。"""
-    ext = poi.get("biz_ext")
-    if not isinstance(ext, dict):
-        return ""
-    # opentime2 含「周一至周五 / 对私对公」等完整描述，优先；否则退回简版 open_time
-    return _clean_text(ext.get("opentime2", "")) or _clean_text(ext.get("open_time", ""))
-
-
-def _search_scope(city: str, district: str | None) -> tuple[str, bool]:
-    """把（城市, 区县）解析为高德 city 参数，返回 (检索范围, 是否区县级)。
-
-    深圳十区映射到 adcode 后，检索范围才真正收窄到指定区县；
-    其它城市或未知区县退化为城市级检索，保证不因映射缺失而抓不到数据。
-    """
-    if district and city in SHENZHEN_ALIASES and district in SHENZHEN_ADCODE:
-        return SHENZHEN_ADCODE[district], True
-    return city, False
 
 
 # ============ 离线种子模式（SEED_CRAWL_MODE）============
@@ -516,74 +414,13 @@ def _seed_mode() -> bool:
 
 
 def _normalize_bank(poi: dict) -> dict:
-    """清洗单个银行 POI 为入库结构。"""
-    loc = _clean_text(poi.get("location", "")).split(",") if poi.get("location") else []
-    type_text = _clean_text(poi.get("type", ""))
-    tags = [t for t in type_text.split(";") if t]
-    return {
-        "poi_id": _clean_text(poi.get("id")),
-        "name": _clean_text(poi.get("name")),
-        "address": _clean_text(poi.get("address")),
-        "province": _clean_text(poi.get("pname")),
-        "city": _clean_text(poi.get("cityname")),
-        "district": _parse_district(poi),
-        "lng": _to_float(loc[0], 0.0) if len(loc) >= 2 else 0.0,
-        "lat": _to_float(loc[1], 0.0) if len(loc) >= 2 else 0.0,
-        # 取 type 最后一段（如「招商银行」）而非第一段「金融保险服务」，
-        # 这样前端「银行类型」输入具体银行名才能真正筛中
-        "bank_type": tags[-1] if tags else "",
-        "service_type": type_text,
-        "business_hours": _parse_business_hours(poi),
-        "phone": _clean_text(poi.get("tel", "")),
-        "tags": tags,
-        "source": _current_source(),
-    }
+    """清洗单个银行 POI 为入库结构（委托 crawl_normalizer 并注入当前线程来源）。"""
+    return normalize_bank(poi, _current_source())
 
 
 def _normalize_community(poi: dict) -> dict:
-    """清洗单个小区 POI 为入库结构。房产字段(建成年代/均价/物业费)高德无，
-    留 None 由「合规预估（estate_service）+ 用户纠错」补齐。"""
-    loc = _clean_text(poi.get("location", "")).split(",") if poi.get("location") else []
-    return {
-        "poi_id": _clean_text(poi.get("id")),
-        "name": _clean_text(poi.get("name")),
-        "address": _clean_text(poi.get("address")),
-        "province": _clean_text(poi.get("pname")),
-        "city": _clean_text(poi.get("cityname")),
-        "district": _parse_district(poi),
-        "lng": _to_float(loc[0], 0.0) if len(loc) >= 2 else 0.0,
-        "lat": _to_float(loc[1], 0.0) if len(loc) >= 2 else 0.0,
-        "built_year": None,
-        "avg_price": None,
-        "property_fee": None,
-        "facilities": [],
-        "source": _current_source(),
-    }
-
-
-def _approved_bank_fields(db) -> dict:
-    """返回「人工已核实」的银行字段：{bank.id: {field, ...}}。
-
-    只取 target_type='bank' AND status='approved' 的纠错记录。抓取重跑时
-    据此保护人工核实过的字段，不被高德返回值覆盖。查询异常或传入的是
-    MagicMock 等不可迭代对象时安全返回空 dict（退化为不保护）。
-    """
-    result: dict = {}
-    try:
-        rows = (
-            db.query(Correction.target_id, Correction.field)
-            .filter(Correction.target_type == "bank",
-                    Correction.status == "approved",
-                    Correction.target_id.isnot(None))
-            .all()
-        )
-        for target_id, field in rows:
-            if target_id is None or field is None:
-                continue
-            result.setdefault(int(target_id), set()).add(str(field))
-    except Exception:  # noqa: BLE001
-        return {}
-    return result
+    """清洗单个小区 POI 为入库结构（委托 crawl_normalizer 并注入当前线程来源）。"""
+    return normalize_community(poi, _current_source())
 
 
 async def _crawl_keyword(
@@ -707,360 +544,32 @@ async def _crawl_keyword(
     return total, new, " | ".join(dict.fromkeys(errors))
 
 
-# ============ 多源字段融合 / 人工编辑保护 / 抓取内容明细 ============
-# 内部列：融合时一律不碰（主键、坐标、版本、来源标记、JSON 集合列等）。
-_INTERNAL_FIELDS = {
-    "poi_id", "source", "id", "created_at", "updated_at", "revision",
-    "version_id", "is_active", "lng", "lat", "tags", "facilities",
-}
-# 价格相关字段：price_origin=user_verified 的人工核实价不允许被 POI 抓取覆盖。
-_PRICE_FIELDS = {
-    "avg_price", "price_low", "price_high", "confidence", "property_fee",
-    "built_year", "price_origin", "price_as_of", "price_ref_url",
-    "price_sample_count",
-}
-
-
-def _normalize_name(name) -> str:
-    """名称归一化（薄包装）：唯一实现在 ``app/core/text.py``，本处取**宽松档**。
-
-    去重场景刻意用宽松档（连括号内容一起剥掉）：「万科城（一期）」「万科城(南门)」
-    与「万科城」大概率是同一实体的不同表述，各建一行会让列表/地图/统计里出现
-    三个万科城。价格匹配侧则用严格档（保留括号内容），因为一期与二期是两个小区、
-    价格可差数千元——一侧合并、一侧精确，是有意的业务分歧，理由写在 core/text.py。
-
-    保留函数名而不是把调用点全部改名：``_find_cross_source`` 等调用点分布较广，
-    改名只会放大改动面。与历史行为唯一的差异是**非字符串**（None / 数字 / Mock）
-    统一返回空串而不是 ``str(x)``，避免替身对象产生「看起来像名字」的假值被误判同名。
-    """
-    return normalize_poi_name_loose(name)
-
-
-def _distance_m(lng1, lat1, lng2, lat2) -> float:
-    """两点球面距离（米），用于跨源同名去重的 100m 阈值。"""
-    try:
-        radius = 6371000.0
-        p1, p2 = math.radians(float(lat1)), math.radians(float(lat2))
-        dp = p2 - p1
-        dl = math.radians(float(lng2) - float(lng1))
-        h = (math.sin(dp / 2) ** 2
-             + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2)
-        return 2 * radius * math.asin(min(1.0, math.sqrt(h)))
-    except (TypeError, ValueError):
-        return float("inf")
-
-
-def _find_cross_source(db, model, item: dict):
-    """跨源同名去重：归一化名相同 + 区县相同 + 坐标<100m（坐标缺失时仅名称+区县）。
-
-    不同来源的 poi_id 命名空间不同（如 B0SEED0003 / WEB-B-003），只按 poi_id
-    去重会产生重复行。这里在 insert 前查候选既有记录，命中就交给 _merge_item
-    做字段级融合。查询 / 行解析全部容错，Mock 或异常一律退化为「无候选」。
-    """
-    name = _normalize_name(item.get("name"))
-    if not name:
-        return None
-    district = (item.get("district") or "").strip()
-    try:
-        query = db.query(model)
-        candidates = (query.filter(model.district == district).all()
-                      if district else query.all())
-    except Exception:  # noqa: BLE001
-        return None
-    if not isinstance(candidates, (list, tuple)):
-        return None
-    in_lng = _to_float(item.get("lng"), 0.0) or 0.0
-    in_lat = _to_float(item.get("lat"), 0.0) or 0.0
-    has_coord = bool(in_lng and in_lat)
-    for row in candidates:
-        try:
-            if _normalize_name(getattr(row, "name", "")) != name:
-                continue
-            if (getattr(row, "district", "") or "").strip() != district:
-                continue
-            if getattr(row, "is_active", True) is False:
-                continue
-            r_lng = _to_float(getattr(row, "lng", 0), 0.0) or 0.0
-            r_lat = _to_float(getattr(row, "lat", 0), 0.0) or 0.0
-            if has_coord and r_lng and r_lat:
-                if _distance_m(in_lng, in_lat, r_lng, r_lat) < 100:
-                    return row
-            else:
-                # 任一侧坐标缺失：仅「名称归一化 + 区县完全相同」即命中
-                return row
-        except Exception:  # noqa: BLE001
-            continue
-    return None
-
-
-#: 哨兵：人工字段保护表不可用（查询异常）。写入路径见到它必须 fail-closed ——
-#: 宁可不写，也不能把人工核实过的字段静默覆盖掉。
-PROTECTION_UNAVAILABLE = object()
-#: fail-closed 时写进 CrawlItem.detail.reason / 任务 error 的中文原因。
-PROTECTION_UNAVAILABLE_REASON = "字段保护表不可用，为避免覆盖人工核实数据已跳过"
-
-
-def _protected_fields(db, category: str = "bank") -> dict | None:
-    """人工锁定字段：Correction(approved) + DataEdit(管理端直接编辑/录入) 改过的字段。
-
-    返回 ``{target_id: {field, ...}}``，结构与 _approved_bank_fields 一致。此前只
-    认审核通过的纠错，管理端「直接编辑」过的字段会在下一次重抓被悄悄覆盖；这里把
-    ``DataEdit.changes_json`` 里的字段名一并纳入保护。
-
-    **fail-closed**：任一查询异常时返回 ``None``（而不是空 dict），由调用方跳过
-    整条写入。旧实现是 ``except: pass`` 退化成「空保护集」，一次数据库抖动就会让
-    下一轮抓取把人工核实过的电话 / 名称 / 均价全部覆盖——这类损失不可逆、也没有
-    任何日志，是比「少抓一轮」严重得多的故障。空 dict 的语义仍然保留给「查询成功
-    且确实没有需要保护的字段」。
-    """
-    result: dict = {}
-    try:
-        rows = (db.query(Correction.target_id, Correction.field)
-                .filter(Correction.target_type == category,
-                        Correction.status == "approved",
-                        Correction.target_id.isnot(None)).all())
-        for tid, field in rows:
-            if tid is None or field is None:
-                continue
-            result.setdefault(int(tid), set()).add(str(field))
-    except Exception as e:  # noqa: BLE001
-        logger.error("读取人工纠错保护字段失败，本轮抓取将不写入任何字段: %s",
-                     _safe_error(e))
-        return None
-    try:
-        rows = (db.query(DataEdit.target_id, DataEdit.changes_json)
-                .filter(DataEdit.target_type == category).all())
-        for tid, raw in rows:
-            if tid is None:
-                continue
-            try:
-                changes = json.loads(raw or "[]")
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(changes, list):
-                continue
-            for change in changes:
-                if not isinstance(change, dict):
-                    continue
-                field = change.get("field")
-                if field:
-                    result.setdefault(int(tid), set()).add(str(field))
-    except Exception as e:  # noqa: BLE001
-        logger.error("读取管理端编辑保护字段失败，本轮抓取将不写入任何字段: %s",
-                     _safe_error(e))
-        return None
-    return result
-
-
+# ============ 多源字段融合 / 人工编辑保护 / 抓取内容明细（委托 crawl_merge）============
 def _resolve_protected_fields(db, category: str):
-    """取人工保护字段，并把「不可用」显式转成 fail-closed 哨兵。
-
-    ``_protected_fields`` 用 ``None`` 表示「保护信息不可用」，而 ``_merge_item``
-    的 ``None`` 表示「调用方未启用保护」（历史直连调用 / 单测路径，保持旧行为）。
-    两种语义必须在边界上转换一次，否则「不可用」会被当成「没有需要保护的字段」，
-    fail-closed 就退化成了 fail-open。
-    """
+    """取人工保护字段并转成 fail-closed 哨兵（经本模块 _protected_fields 查找以兼容单测 monkeypatch）。"""
     protected = _protected_fields(db, category)
     return PROTECTION_UNAVAILABLE if protected is None else protected
 
 
-def _clip(value, limit: int = 500) -> str:
-    """所有写入 CrawlItem 的文本统一截断，防止撑库 / 泄露超长内容。"""
-    text = "" if value is None else str(value)
-    return text[:limit]
-
-
-def _raw_text(poi: dict) -> str:
-    """原始值：页面上读到的 name/address/price 等拼成一段可读文本。"""
-    parts = []
-    for key in ("name", "address", "type", "tel", "adname", "price",
-                "avg_price", "built_year", "property_fee"):
-        value = poi.get(key)
-        if value not in (None, "", [], {}):
-            parts.append(f"{key}={value}")
-    return _clip("; ".join(parts))
-
-
-def _clean_value_text(item: dict) -> str:
-    """清洗后实际入库 / 融合值：归一化后的字段拼成一段可读文本。"""
-    parts = []
-    for key in ("name", "address", "district", "province", "city", "phone",
-                "bank_type", "service_type", "business_hours", "lng", "lat",
-                "avg_price", "built_year", "property_fee"):
-        value = item.get(key)
-        if value not in (None, "", [], {}):
-            parts.append(f"{key}={value}")
-    return _clip("; ".join(parts))
-
-
 def _write_crawl_item(db, task_id, page, cfg, poi, item, result) -> None:
-    """把一条被处理 item 的原始值 / 清洗值 / 动作写一行 CrawlItem。
-
-    action 由 _merge_item 真实给出（inserted/updated/skipped/invalid），detail
-    里放逐字段 changes 与中文 reason；所有文本经 _clip 截断到 500 字符以内。
-    """
+    """薄包装：注入线程局部 task_id 与当前来源后委托 crawl_merge.write_crawl_item。"""
     tid = task_id if task_id is not None else _current_task_id()
-    if tid is None:
-        return  # 未编排进 run_crawl 的独立调用不写明细，避免 task_id 为空
-    changes = []
-    for change in result.get("changes", [])[:20]:
-        changes.append({
-            "field": _clip(change.get("field", "")),
-            "old": _clip(change.get("old", "")),
-            "new": _clip(change.get("new", "")),
-            "source": _clip(change.get("source", "")),
-        })
-    detail = {"changes": changes, "reason": _clip(result.get("reason", ""))}
-    db.add(CrawlItem(
-        task_id=int(tid),
-        category=_clip(cfg.category, 32),
-        page_no=int(getattr(page, "page_no", 0) or 0),
-        source=_clip(_current_source(), 64),
-        poi_id=_clip(item.get("poi_id", ""), 64),
-        name=_clip(item.get("name", "")),
-        district=_clip(item.get("district", ""), 64),
-        action=_clip(result.get("action", "invalid"), 16),
-        raw_value=_raw_text(poi),
-        clean_value=_clean_value_text(item),
-        source_url=_clip(redact_text(getattr(page, "url", "") or "")),
-        detail=json.dumps(detail, ensure_ascii=False, default=str),
-        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
-    ))
+    write_crawl_item(db, tid, page, cfg, poi, item, result, source=_current_source())
 
 
 def _merge_item(db, item: dict, category: str, protected_fields=None) -> dict:
-    """把一条清洗后的 POI 融合进主表，返回逐条动作结果（供 CrawlItem 明细）。
-
-    - 优先按 poi_id 命中既有行；未命中时用「归一化名 + 区县 + 坐标」跨源去重；
-    - 命中走字段级增量融合（跳过内部列 / 人工锁定列 / 价格三层保护列，只在值
-      非空且不同时 setattr，记录 changed 并更新 updated_at）；
-    - 停用行、因人工锁定 / 价格保护而零改动的条目记 skipped，脏数据记 invalid；
-    - 结果含 action / changes / reason / existing_id，并同步累加线程内动作计数。
-
-    ``protected_fields`` 语义：``None`` = 调用方未启用保护（历史直连调用，保持
-    旧行为）；dict = 逐字段保护；``PROTECTION_UNAVAILABLE`` 哨兵 = 保护表不可用，
-    此时 fail-closed 整条跳过、一个字都不写。
-    """
-    model = Bank if category == "bank" else Community
-    pid = item.get("poi_id")
-    if not pid:
-        result = {"action": "invalid", "changes": [], "existing_id": None,
-                  "reason": "缺少 poi_id，清洗后无法识别该条目"}
-        _item_stats()["invalid"] += 1
-        return result
-
-    if protected_fields is PROTECTION_UNAVAILABLE:
-        # 保护表查询失败：既不能用空集（会覆盖人工核实值），也不能照旧新增
-        # （缺少保护信息时跨源去重不可信，可能重复插入同一点位）。整条跳过。
-        result = {"action": "skipped", "changes": [], "existing_id": None,
-                  "reason": PROTECTION_UNAVAILABLE_REASON}
-        _item_stats()["skipped"] += 1
-        return result
-
-    existing = None
-    try:
-        existing = db.query(model).filter(model.poi_id == pid).first()
-    except Exception:  # noqa: BLE001
-        existing = None
-    matched_by_name = False
-    if existing is None:
-        existing = _find_cross_source(db, model, item)
-        matched_by_name = existing is not None
-
-    if existing is None:
-        db.add(model(**item))
-        result = {"action": "inserted", "changes": [], "existing_id": None,
-                  "reason": "新点位入库"}
-        _item_stats()["inserted"] += 1
-        return result
-
-    existing_id = getattr(existing, "id", None)
-    # 停用行（is_active=False）不允许被抓取改字段，直接跳过
-    if getattr(existing, "is_active", True) is False:
-        result = {"action": "skipped", "changes": [], "existing_id": existing_id,
-                  "reason": "该记录已停用（is_active=False），抓取不修改停用行字段"}
-        _item_stats()["skipped"] += 1
-        return result
-
-    protected = set()
-    if protected_fields:
-        try:
-            protected = set(protected_fields.get(existing_id, set()) or set())
-        except Exception:  # noqa: BLE001
-            protected = set()
-    # 价格三层优先级：price_origin=user_verified 的均价不允许被 POI 抓取覆盖
-    price_locked = (category == "community"
-                    and (getattr(existing, "price_origin", "") or "") == "user_verified")
-
-    changes: list[dict] = []
-    locked: list[str] = []
-    src = item.get("source", "") or ""
-    for key, value in item.items():
-        if key in _INTERNAL_FIELDS:
-            continue
-        if key in protected:
-            locked.append(key)
-            continue
-        if price_locked and key in _PRICE_FIELDS:
-            locked.append(key)
-            continue
-        if value in ("", None, [], {}):
-            continue
-        if not hasattr(existing, key):
-            continue
-        old = getattr(existing, key, None)
-        if old != value:
-            setattr(existing, key, value)
-            changes.append({"field": key, "old": old, "new": value, "source": src})
-
-    if changes:
-        existing.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        action = "updated"
-        reason = ("跨源同名去重命中既有记录，按字段级融合" if matched_by_name
-                  else "命中既有记录，按字段级增量融合")
-        if locked:
-            reason += "（另有字段被人工锁定/价格保护跳过：" + ",".join(sorted(set(locked))) + "）"
-    elif locked:
-        action = "skipped"
-        reason = ("字段已被人工锁定或价格优先级保护，整条跳过不覆盖："
-                  + ",".join(sorted(set(locked))))
-    else:
-        action = "updated"
-        reason = ("跨源同名去重命中，字段无变化" if matched_by_name
-                  else "命中既有记录，字段无变化")
-    result = {"action": action, "changes": changes, "reason": reason,
-              "existing_id": existing_id}
-    _item_stats()[action] += 1
-    return result
-
-
-#: 哨兵：调用方根本没传保护集（历史直连调用 / 单测），与「保护表不可用」区分开。
-_UNSET_PROTECTION = object()
+    """薄包装：注入线程局部动作统计后委托 crawl_merge.merge_item。"""
+    return merge_item(db, item, category, protected_fields, item_stats=_item_stats())
 
 
 def _upsert_bank(db: Session, item: dict, protected_fields=_UNSET_PROTECTION) -> bool:
-    """增量更新银行：按 poi_id / 跨源同名去重，已存在则字段级融合。返回是否新增。
-
-    保留旧签名与 bool 返回值（True=新增，False=未新增），内部委托 _merge_item，
-    这样既有调用方 / 回归测试零改动，同时获得人工锁定、停用保护与明细分录。
-
-    保护集语义：**不传** = 未启用保护（旧行为）；**显式传 None** = 保护表不可用
-    → fail-closed 跳过写入；传 dict = 逐字段保护。
-    """
-    if protected_fields is _UNSET_PROTECTION:
-        protected_fields = None
-    elif protected_fields is None:
-        protected_fields = PROTECTION_UNAVAILABLE
-    return _merge_item(db, item, "bank", protected_fields)["action"] == "inserted"
+    """增量更新银行：按 poi_id / 跨源同名去重，返回是否新增。"""
+    return upsert_poi(db, item, "bank", protected_fields, item_stats=_item_stats())
 
 
 def _upsert_community(db: Session, item: dict, protected_fields=_UNSET_PROTECTION) -> bool:
-    """增量更新小区：与银行对称的字段级融合，返回是否新增（保护集语义同 _upsert_bank）。"""
-    if protected_fields is _UNSET_PROTECTION:
-        protected_fields = None
-    elif protected_fields is None:
-        protected_fields = PROTECTION_UNAVAILABLE
-    return _merge_item(db, item, "community", protected_fields)["action"] == "inserted"
+    """增量更新小区：与银行对称的字段级融合，返回是否新增。"""
+    return upsert_poi(db, item, "community", protected_fields, item_stats=_item_stats())
 
 
 async def _crawl_web(db: Session, cfg: CrawlConfig,
@@ -1529,3 +1038,27 @@ def recover_interrupted_crawl_tasks() -> int:
                 db.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+__all__ = [
+    "AMAP_PAGE_SIZE", "AMAP_SEARCH_URL", "BANK_KEYWORDS", "COMMUNITY_KEYWORDS",
+    "COMMUNITY_POI_TYPE", "DISTRICTS", "PROGRESS_ITEM_MAX", "PROGRESS_LOG_MAX",
+    "PROTECTION_UNAVAILABLE", "PROTECTION_UNAVAILABLE_REASON", "QUOTA_BLOCK_KEY",
+    "QUOTA_ERROR_MARKERS", "REQUEST_INTERVAL", "SCHEDULE_STATE_KEY", "SEED_FILE",
+    "SHENZHEN_ADCODE", "SHENZHEN_ALIASES",
+    "CrawlBusy", "CrawlProgress",
+    "_CancelEvent", "_INTERNAL_FIELDS", "_PRICE_FIELDS", "_UNSET_PROTECTION",
+    "_approved_bank_fields", "_cancel_events", "_cancel_registry_lock",
+    "_clean_text", "_clean_value_text", "_clip", "_crawl_lock", "_crawl_slots",
+    "_current_source", "_current_task_id", "_distance_m", "_find_cross_source",
+    "_is_quota_error", "_item_stats", "_load_seed_pool", "_mark_quota_exhausted",
+    "_merge_item", "_new_item_stats", "_normalize_bank", "_normalize_community",
+    "_normalize_name", "_parse_business_hours", "_parse_district",
+    "_persist_quota_block", "_progress_local", "_protected_fields",
+    "_quota_block_remaining", "_raw_text", "_resolve_protected_fields",
+    "_safe_error", "_search_scope", "_seed_mode", "_seed_search", "_to_float",
+    "_upsert_bank", "_upsert_community", "_write_crawl_item",
+    "get_schedule_enabled", "is_cancelled", "recover_interrupted_crawl_tasks",
+    "register_cancel", "request_cancel", "restore_quota_block", "run_crawl",
+    "set_schedule_enabled", "unregister_cancel",
+]

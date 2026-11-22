@@ -51,6 +51,8 @@ class Bank(Base):
     business_hours = Column(Text, default="")  # 营业时间（opentime2 可能很长）
     phone = Column(Text, default="")  # 可能有多个号码以分号分隔
     tags = Column(JSONB, default=list)  # 附加标签
+    pinyin_initials = Column(String(128), default="", index=True)  # 名称拼音首字母索引列
+    pinyin_full = Column(String(256), default="", index=True)  # 名称全拼索引列
     source = Column(String(64), default="amap")  # 数据来源
     version_id = Column(Integer, default=0)  # 关联 data_version.id
     revision = Column(Integer, default=1, nullable=False)  # 乐观锁：每次直接编辑 / 停用恢复 +1
@@ -84,6 +86,8 @@ class Community(Base):
     confidence = Column(Float, nullable=True)  # 启发式可信度评分 0~1
     property_fee = Column(Float, nullable=True, index=True)  # 物业费（元/㎡/月）
     facilities = Column(JSONB, default=list)  # 周边配套（学校/医院/地铁等）
+    pinyin_initials = Column(String(128), default="", index=True)  # 名称拼音首字母索引列
+    pinyin_full = Column(String(256), default="", index=True)  # 名称全拼索引列
     source = Column(String(64), default="amap")
     # ---- 房价来源追溯（三层优先级：user_verified > crawled > estimated）----
     # price_origin 与 source 分开：source 沿用原有「数据行来源」语义并新增

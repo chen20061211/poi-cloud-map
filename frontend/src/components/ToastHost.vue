@@ -59,12 +59,13 @@ const ICONS = { success: '✓', error: '!', warning: '!', info: 'i' }
   pointer-events: auto;
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 12px;
   border: 1px solid var(--border);
-  background: var(--glass);
-  box-shadow: var(--shadow-2);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(10px) saturate(130%);
+  box-shadow: var(--shadow-3);
   font-size: 13px;
   line-height: 1.5;
   color: var(--t1);

@@ -64,11 +64,13 @@ def _relevance(kw: str, name: str, address: str) -> float:
     return best
 
 
-def _pinyin_relevance(kw: str, name: str) -> float:
-    """纯字母输入按拼音匹配：首字母/全拼前缀 1.0，包含 0.8。"""
+def _pinyin_relevance(kw: str, name: str,
+                      initials: str = "", full: str = "") -> float:
+    """纯字母输入按拼音匹配：优先读已存索引列，缺失时现场计算；首字母/全拼前缀 1.0，包含 0.8。"""
     if not _ASCII_WORD.match(kw):
         return 0.0
-    initials, full = pinyin_forms(name or "")
+    if not initials and not full:
+        initials, full = pinyin_forms(name or "")
     if initials.startswith(kw) or full.startswith(kw):
         return 1.0
     if kw in initials or kw in full:
@@ -125,8 +127,14 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
             continue
         q = _visible(db.query(model).filter(model.is_active.is_(True)), model)
         if ascii_query:
-            # 拼音无法在 SQL 里表达；本地数据仅数千行，取回后在内存中匹配
-            candidates = q.limit(5000).all()
+            # 优先走数据库拼音索引列下推过滤，同时对尚未回填拼音列的存量行保留兜底
+            py_conds = [
+                _like_contains(model.pinyin_initials, kw),
+                _like_contains(model.pinyin_full, kw),
+                model.pinyin_initials.is_(None),
+                model.pinyin_initials == "",
+            ]
+            candidates = q.filter(or_(*py_conds)).limit(5000).all()
         else:
             # 转义 % / _：用户搜「100%」或「A_B」时应按字面匹配，
             # 否则一个 % 就会召回全表（既是逻辑错误也是可被利用的慢查询）。
@@ -148,7 +156,14 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
         score = max(_relevance(t, name, row.address or "") for t in terms)
         if ascii_query:
             # 纯字母查询叠加拼音匹配，且只保留拼音命中，避免混入无关项
-            score = max(score, _pinyin_relevance(kw, name))
+            score = max(
+                score,
+                _pinyin_relevance(
+                    kw, name,
+                    getattr(row, "pinyin_initials", "") or "",
+                    getattr(row, "pinyin_full", "") or "",
+                ),
+            )
             if score < 0.8:
                 continue
         if score < 0.3:

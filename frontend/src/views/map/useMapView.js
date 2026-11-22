@@ -10,6 +10,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Supercluster from 'supercluster'
 import { computeRowScroll, resolveListLink } from './mapLink.js'
+import { bankRank, createPinIconCache, markerKey, pinIcon } from './mapPins.js'
+import { useMapBoxSelect } from './useMapBoxSelect.js'
+import { useMapHeatmap } from './useMapHeatmap.js'
+import { useMapLocator } from './useMapLocator.js'
+import { useMapZoomSlider } from './useMapZoomSlider.js'
 import { describeError } from '../../utils/apiError.js'
 import { loadAMap } from '../../utils/amap.js'
 import { createRequestGate } from '../../utils/requestGate.js'
@@ -18,7 +23,7 @@ import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../../ut
 import { visibleSearchItems, searchDropHint } from '../../utils/searchDrop.js'
 import { askChips, askNotes, askStatusText, askResultHint, askLatencyText } from '../../utils/askView.js'
 import {
-  fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities, fetchPointsInBounds,
+  fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities,
   fetchPoiSearch, fetchAsk,
 } from '../../api/poi.js'
 
@@ -46,11 +51,10 @@ let pickFinish = null
 // 品蓝图钉=银行、青色图钉=小区，无数字聚合圆圈（保留用户偏好）。
 let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
 let markerPool = new Map() // key -> Marker：跨视野复用实例，避免每次 moveend 全量 new/destroy
-// 四类异步请求各自独立的门闩：卸载 / 关闭面板时 invalidate，丢弃在途过期响应
+// 三类异步请求各自独立的门闩（框选门闩由 useMapBoxSelect 内部管理）
 const pointsGate = createRequestGate() // loadPoints：图层切换 / 刷新竞态
 const searchGate = createRequestGate() // 关键词搜索
 const nearbyGate = createRequestGate() // 周边关联查询
-const boxGate = createRequestGate() // 框选查询
 let clusterIndexes = { bank: null, community: null } // 分图层索引，各自独立聚类
 // 图层内存缓存：原始点位 + 响应 ETag。图层一旦载入，开关切换零网络请求；
 // 切回标签页用 If-None-Match 协商校验，304 保留缓存，200 才重建该层索引。
@@ -63,8 +67,7 @@ const layerCache = {
 const layerTotals = reactive({ bank: 0, community: 0 }) // 已载入点位总量（图层按钮徽标）
 const updating = ref(false) // 非阻塞更新中（顶部小 chip，地图保持可交互）
 let highlightIds = null // 框选高亮集合（type:id）；null = 无高亮
-let pinIcons = null // 缓存银行/小区两枚图钉，避免每个点新建 Icon
-let pinIconsActive = null // 强调态（琥珀描边）图钉：列表悬停 / 键盘聚焦时替换使用
+const { getPinIcons, getActivePinIcons } = createPinIconCache()
 let emphasizedMarker = null // 当前被列表强调的图钉，hover 结束只还原它
 
 // 地址 / 名称搜索状态（检索本地库，不调高德）
@@ -79,20 +82,11 @@ const askLatency = computed(() => (ask.data ? askLatencyText(ask.data) : ''))
 // 防御性上限：后端 limit=10，正常不折叠；地图空白由 global.css 的
 // 「所有浮层保持非不透明」护栏统一根治（详见 utils/searchDrop.js 注释）。
 const dropView = computed(() => visibleSearchItems(search.results))
-const locating = ref(false)
-const myPos = ref(null) // 最近一次定位结果，用于搜索按距离排序
-let geolocation = null // 高德定位实例，首次点击时创建
-let myMarker = null // 「我的位置」独立标记，避免与业务 POI 混淆
-let myCircle = null // 定位精度圈
 let searchTimer = null
 
 // 图层默认关闭：首屏不加载任何点位，避免一进页面就渲染大量 Marker 卡顿，
 // 用户按需点开「银行」「小区」按钮才加载对应图层。
 const layers = reactive({ bank: false, community: false })
-const showHeatmap = ref(false) // 热力图开关状态
-let heatmap = null // 热力图实例
-let heatmapLoading = false // 高德插件异步加载中，避免重复发起加载
-let heatmapAvailable = true // 插件 / Canvas 不可用时降级为关闭，不留假开关
 // anchor='panel' 表示这张卡是从周边列表点开的（贴在面板旁、不随图钉坐标漂移）
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {}, anchor: 'point' })
 let popupOpenedAt = 0 // 打开时间戳：忽略 AMap 图钉点击冒泡到 document 的那一次 click
@@ -108,20 +102,6 @@ const nearby = reactive({
   activeKey: '', // 当前展示信息卡的列表项，同一时刻只有一张卡
   collapsed: false, // 列表折叠（只留标题栏）：窄屏省空间，点击图钉命中时会自动展开
 })
-// 框选查询状态
-const boxing = ref(false)
-const box = reactive({
-  visible: false,
-  loading: false,
-  error: '',
-  warning: '', // 截断提示独立存放，不占用 error，已返回的部分结果仍可见
-  count: 0,
-  banks: [],
-  communities: [],
-})
-let mouseTool = null
-let boxDrawHandler = null // MouseTool 的 draw 回调引用：卸载时显式解绑，避免累积
-let boxRect = null // 当前框选矩形覆盖物
 
 const city = '深圳'
 const CENTER = [114.057868, 22.543099]
@@ -130,67 +110,46 @@ const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
 // 已载入点位数（renderFromIndex 时更新）
 const counts = reactive({ bank: 0, community: 0 })
 
-// ============ 右侧缩放滑块 ============
-// 可拖动连续滑块：拖动映射到 zoom（ZOOM_MIN~ZOOM_MAX），滚轮/双击缩放时反向同步滑块位置
-const ZOOM_MIN = 3
-const ZOOM_MAX = 20
-const zoomPct = ref(53) // 滑块位置 0~100，初始约 53%（对应初始 zoom 12 / 上限 20）
-const sliderEl = ref(null) // zs-track 元素引用，拖动时计算偏移
-let sliderDragging = false
+// ============ 拆分的四个地图交互子模块 ============
+const {
+  ZOOM_MIN, ZOOM_MAX, zoomPct, sliderEl,
+  zoomToPct, pctToZoom, syncZoomSlider, zoomBy,
+  onSliderDown, onSliderMove, onSliderUp, applySliderDrag,
+  cleanupZoomSlider,
+} = useMapZoomSlider({ getMap: () => map })
 
-// zoom -> 滑块百分比（0 底部=最小，100 顶部=最大）
-function zoomToPct(z) {
-  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
-  return ((clamped - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)) * 100
-}
+const {
+  locating, myPos, locate, locateByIp,
+  geoPermissionState, locateErrorText, showMyLocation,
+  cleanupLocator,
+} = useMapLocator({ getMap: () => map, pageError, mapHint })
 
-// 滑块百分比 -> zoom（四舍五入到整数级别）
-function pctToZoom(p) {
-  const z = ZOOM_MIN + (p / 100) * (ZOOM_MAX - ZOOM_MIN)
-  return Math.round(z)
-}
+const {
+  showHeatmap, canvasSupported, toggleHeatmap, updateHeatmap, clearHeatmap,
+} = useMapHeatmap({
+  getMap: () => map,
+  layers,
+  getCommunities: () => allCommunities,
+  loadPoints: () => loadPoints(),
+  mapHint,
+})
 
-// 同步滑块位置到当前 zoom（zoomend 时调用，保持与滚轮/双击缩放一致）
-function syncZoomSlider() {
-  if (!map) return
-  zoomPct.value = zoomToPct(map.getZoom())
-}
-
-// 点击 +/- 按钮按级缩放
-function zoomBy(delta) {
-  if (!map) return
-  map.setZoom((map.getZoom() || 12) + delta)
-}
-
-// 按下滑块：进入拖动，记录起始，挂全局 move/up 监听
-function onSliderDown(e) {
-  if (!map) return
-  sliderDragging = true
-  applySliderDrag(e)
-  window.addEventListener('pointermove', onSliderMove)
-  window.addEventListener('pointerup', onSliderUp)
-}
-
-function onSliderMove(e) {
-  if (sliderDragging) applySliderDrag(e)
-}
-
-function onSliderUp() {
-  sliderDragging = false
-  window.removeEventListener('pointermove', onSliderMove)
-  window.removeEventListener('pointerup', onSliderUp)
-}
-
-// 依据指针 Y 坐标计算滑块百分比并实时缩放
-function applySliderDrag(e) {
-  const el = sliderEl.value
-  if (!el || !map) return
-  const rect = el.getBoundingClientRect()
-  const ratio = 1 - (e.clientY - rect.top) / rect.height // 顶部=1，底部=0
-  const pct = Math.min(100, Math.max(0, ratio * 100))
-  zoomPct.value = pct
-  map.setZoom(pctToZoom(pct))
-}
+const {
+  boxing, box, boxGate, hasActiveBox,
+  toggleBoxSelect, stopBoxSelect, queryBox,
+  highlightBoxed, resetHighlight, closeBox,
+  cleanupBoxSelect,
+} = useMapBoxSelect({
+  getMap: () => map,
+  layers,
+  pageError,
+  closeNearby: () => closeNearby(),
+  closePopup: () => closePopup(),
+  onHighlightChange: (ids) => {
+    highlightIds = ids
+    applyHighlight()
+  },
+})
 
 onMounted(() => {
   initMap()
@@ -204,7 +163,7 @@ onMounted(() => {
 // 200 才更新缓存并重建索引。正在框选时不打断，避免用户选区被清空。
 async function refreshOnFocus() {
   if (document.visibilityState !== 'visible') return
-  if (box.visible || boxRect) return
+  if (hasActiveBox()) return
   const loaded = ['bank', 'community'].filter((k) => layerCache[k].loaded)
   if (!loaded.length) return
   const seq = pointsGate.next()
@@ -219,23 +178,17 @@ async function refreshOnFocus() {
 }
 
 onBeforeUnmount(() => {
-  // 四类请求门闩全部失效：卸载后在途响应不再改动已销毁组件的状态
   pointsGate.invalidate()
   searchGate.invalidate()
   nearbyGate.invalidate()
-  boxGate.invalidate()
   document.removeEventListener('visibilitychange', refreshOnFocus)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKeyDown)
   clearSelectedPoint()
-  emphasizedMarker = null // 图钉随地图销毁，别再对已销毁实例写 setIcon
-  // 清理缩放滑块拖动的全局监听，避免组件卸载后残留
-  window.removeEventListener('pointermove', onSliderMove)
-  window.removeEventListener('pointerup', onSliderUp)
-  // 清理未触发的定时器 / 动画帧：搜索防抖、本地聚类重渲染、弹窗跟随
+  emphasizedMarker = null
+  cleanupZoomSlider()
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   if (loadTimer) { clearTimeout(loadTimer); loadTimer = null }
-  // 空闲预热：requestIdleCallback 与 setTimeout 两种句柄都要能取消
   if (warmupTimer) {
     if (warmupIsIdle && typeof window.cancelIdleCallback === 'function') {
       window.cancelIdleCallback(warmupTimer)
@@ -254,26 +207,9 @@ onBeforeUnmount(() => {
     } catch { /* 地图可能已销毁 */ }
     pickFinish = null
   }
-  if (mouseTool) {
-    try {
-      if (boxDrawHandler) mouseTool.off('draw', boxDrawHandler)
-      mouseTool.close(true)
-    } catch {
-      // 地图可能已销毁，忽略关闭异常
-    }
-    mouseTool = null
-    boxDrawHandler = null
-  }
+  cleanupBoxSelect()
   clearMarkers()
-  if (myMarker) {
-    myMarker.setMap(null)
-    myMarker = null
-  }
-  if (myCircle) {
-    myCircle.setMap(null)
-    myCircle = null
-  }
-  // 清理热力图
+  cleanupLocator()
   clearHeatmap()
   if (map) {
     map.destroy()
@@ -505,130 +441,6 @@ async function pickResult(item) {
   map.setZoomAndCenter(targetZoom, [lng, lat])
 }
 
-// ============ 我的位置 ============
-// 用高德 Geolocation 插件：浏览器定位失败时还能走 IP 粗定位；
-// needAddress 关掉，避免额外触发逆地理编码调用。
-// 定位前先用 Permissions API 读权限状态：已拒绝时不再无效弹窗，
-// 直接提示用户去地址栏权限里放行，这一操作在 HTTP 页面上同样有效。
-async function locate() {
-  if (!map) {
-    pageError.value = '地图尚未加载完成，请稍后再试'
-    return
-  }
-  if (!window.AMap?.Geolocation) {
-    pageError.value = '定位组件未加载完成，请刷新页面重试'
-    return
-  }
-  const insecure = window.isSecureContext === false
-  const permission = await geoPermissionState()
-
-  if (!geolocation) {
-    geolocation = new window.AMap.Geolocation({
-      // HTTP 环境下浏览器原生定位必然失败（要求安全上下文），
-      // 直接走高德网络定位；HTTPS / localhost 下优先原生定位，精度更高
-      useNative: !insecure,
-      enableHighAccuracy: true,
-      timeout: 8000,
-      needAddress: false,
-      showButton: false,
-      showMarker: false,
-      showCircle: false,
-      panToLocation: false,
-      zoomToAccuracy: false,
-    })
-  }
-  locating.value = true
-  mapHint.value = ''
-
-  geolocation.getCurrentPosition((status, result) => {
-    if (status === 'complete' && result?.position) {
-      locating.value = false
-      pageError.value = ''
-      myPos.value = { lng: result.position.lng, lat: result.position.lat }
-      map.setZoomAndCenter(16, result.position)
-      showMyLocation(result.position, result.accuracy)
-    } else {
-      // 精确定位失败 → 退到 IP 城市级定位（纯服务端调用，不依赖浏览器权限）
-      locateByIp(result, permission, insecure)
-    }
-  })
-}
-
-// 兜底：IP 城市定位。拿不到精确坐标时至少把视野切到用户所在城市，
-// 并明确告知当前是粗略定位，避免用户误以为中心点就是自己
-function locateByIp(prevResult, permission, insecure) {
-  if (!window.AMap?.CitySearch) {
-    locating.value = false
-    pageError.value = '定位失败：' + locateErrorText(prevResult, permission, insecure)
-    return
-  }
-  new window.AMap.CitySearch().getLocalCity((status, result) => {
-    locating.value = false
-    if (status === 'complete' && result?.bounds) {
-      pageError.value = ''
-      map.setBounds(result.bounds)
-      mapHint.value = `精确定位不可用，已按 IP 切换到「${result.city || '所在城市'}」范围（城市级粗略定位）`
-    } else {
-      pageError.value = '定位失败：' + locateErrorText(prevResult, permission, insecure)
-    }
-  })
-}
-
-// 读取浏览器定位权限：granted / prompt / denied；不支持的浏览器返回 unknown
-async function geoPermissionState() {
-  try {
-    if (!navigator.permissions?.query) return 'unknown'
-    const status = await navigator.permissions.query({ name: 'geolocation' })
-    return status.state
-  } catch {
-    // Safari / Firefox 部分版本不支持 geolocation 描述符，按未知处理
-    return 'unknown'
-  }
-}
-
-// 把高德错误与浏览器权限状态拼成一句可操作的中文提示
-function locateErrorText(result, permission, insecure) {
-  const msg = result?.message || '未能获取当前位置'
-  const tips = []
-  if (permission === 'denied') {
-    tips.push('定位权限已被拒绝，请在地址栏权限设置里改为允许')
-  } else if (permission === 'prompt') {
-    tips.push('请在浏览器弹窗中选择「允许」')
-  }
-  if (insecure) {
-    tips.push('当前是 HTTP 访问，精确定位需要 HTTPS 或 localhost')
-  }
-  return tips.length ? `${msg}（${tips.join('；')}）` : msg
-}
-
-
-function showMyLocation(position, accuracy) {
-  if (myMarker) {
-    myMarker.setPosition(position)
-  } else {
-    myMarker = new window.AMap.Marker({
-      position,
-      title: '我的位置',
-      zIndex: 300,
-      label: { content: '我的位置', direction: 'top' },
-    })
-    myMarker.setMap(map)
-  }
-  // 精度圈：让用户知道定位大概范围，不把中心点当成精确坐标
-  if (accuracy && window.AMap.Circle) {
-    if (myCircle) myCircle.setMap(null)
-    myCircle = new window.AMap.Circle({
-      center: position,
-      radius: accuracy,
-      strokeColor: '#2563eb',
-      strokeWeight: 1,
-      fillColor: '#2563eb',
-      fillOpacity: 0.1,
-    })
-    myCircle.setMap(map)
-  }
-}
-
 // 初始化地图：失败时用 Vue 状态提示，不再写 innerHTML，避免 XSS
 async function initMap() {
   pageError.value = ''
@@ -744,7 +556,7 @@ async function loadPoints() {
   const seq = pointsGate.next()
   pageError.value = ''
   mapHint.value = ''
-  if (box.visible || boxRect) closeBox()
+  if (hasActiveBox()) closeBox()
   const kinds = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean)
   // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
   if (!kinds.length) {
@@ -833,15 +645,6 @@ function buildIndex(kind) {
   idx.load(pts.filter((p) => Number.isFinite(p.lng) && Number.isFinite(p.lat))
     .map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: p })))
   clusterIndexes[kind] = idx
-}
-
-// 银行网点层级权重：总行>分行>支行>营业厅>其它，与后端 _bank_rank 保持一致
-function bankRank(name) {
-  const n = name || ''
-  if (n.includes('总行')) return 4
-  if (n.includes('分行')) return 3
-  if (n.includes('支行') || n.includes('营业厅')) return 2
-  return 1
 }
 
 // 本地聚类渲染：读当前视野 bbox + 缩放级别，从索引里毫秒级取出该显示的点/聚合簇，
@@ -1022,18 +825,8 @@ function renderFromIndex() {
   }
   markers = nextMarkers
 
-  // 本次渲染成功才清零重试计数，下次异常重新从 0 开始计
   if (!failedKinds.length) renderRetryCount = 0
   applyHighlight()
-}
-
-function markerKey(p) {
-  // 聚合簇与单点分开；坐标参与 key，避免同一 cluster_id 在别处复用了旧位置
-  const lng = Number(p.lng || 0).toFixed(6)
-  const lat = Number(p.lat || 0).toFixed(6)
-  return p.isCluster
-    ? `${p._type}:c:${p.clusterId}:${lng}:${lat}`
-    : `${p._type}:p:${p._raw?.id ?? ''}:${lng}:${lat}`
 }
 
 function clearMarkers() {
@@ -1042,52 +835,8 @@ function clearMarkers() {
   }
   markerPool.clear()
   markers = []
-  // 计数器必须跟着清空：两个图层都关掉时走 clearMarkers 早退分支，
-  // 若不复位，顶部仍显示上一次的「1787 / 2115」，与空地图自相矛盾。
   counts.bank = 0
   counts.community = 0
-}
-
-// 自定义图志点位：银行=品蓝，小区=青，白描边 + 底部软阴影，尖端对准坐标。
-// active=true 生成强调态：同样的几何形状，外描边换成琥珀色并加一圈光晕，
-// 列表悬停 / 键盘聚焦时临时替换（AMap.Marker 支持 setIcon，无需重建 marker）。
-function pinIcon(kind, active = false) {
-  const isBank = kind === 'bank'
-  const color = isBank ? '#2563eb' : '#0d9488'
-  const glyph = isBank
-    // ¥ 符号
-    ? '<path d="M11.4 11.6L14 14.2l2.6-2.6M14 14.4v5M11.9 16h4.2M11.9 17.6h4.2" stroke="#f0f6ff" stroke-width="1.6" stroke-linecap="round" fill="none"/>'
-    // 房屋轮廓
-    : '<path d="M10.9 16.5l3.1-2.7 3.1 2.7M11.6 16.1v3h4.8v-3" stroke="#f0f6ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="38" viewBox="0 0 28 38">`
-    + `<defs><filter id="s" x="-20%" y="-20%" width="140%" height="150%">`
-    + `<feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#0f172a" flood-opacity="0.35"/>`
-    + `</filter></defs>`
-    + (active
-      // 强调态：先垫一圈半透明琥珀光晕，再把描边换成实心琥珀
-      ? `<circle cx="14" cy="14" r="13" fill="#f59e0b" fill-opacity="0.18"/>`
-      : '')
-    + `<g filter="url(#s)"><path d="M14 2C7.4 2 2.2 7.2 2.2 13.8 2.2 23 12.9 32.4 14 33.9 15.1 32.4 25.8 23 25.8 13.8 25.8 7.2 20.6 2 14 2Z" fill="${color}" stroke="${active ? '#f59e0b' : '#ffffff'}" stroke-width="${active ? 2.6 : 1.6}"/>${glyph}</g></svg>`
-  return new window.AMap.Icon({
-    size: new window.AMap.Size(28, 38),
-    image: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
-    imageSize: new window.AMap.Size(28, 38),
-  })
-}
-
-// 两枚图钉只建一次：聚合器逐个渲染单点时复用，避免几千次重复构造 Icon
-function getPinIcons() {
-  if (!pinIcons) {
-    pinIcons = { bank: pinIcon('bank'), community: pinIcon('community') }
-  }
-  return pinIcons
-}
-
-function getActivePinIcons() {
-  if (!pinIconsActive) {
-    pinIconsActive = { bank: pinIcon('bank', true), community: pinIcon('community', true) }
-  }
-  return pinIconsActive
 }
 
 // 强调 / 取消强调单个图钉。聚合簇没有具体点位语义，直接跳过；
@@ -1203,119 +952,6 @@ function toggleLayer(key) {
     clearHeatmap()
   }
   loadPoints()
-}
-
-// ============ 热力图功能 ============
-// 高德热力图基于 Canvas；不支持时直接关闭开关，不留下「点了没反应」的假状态。
-function canvasSupported() {
-  try {
-    const c = document.createElement('canvas')
-    return !!(c.getContext && c.getContext('2d'))
-  } catch {
-    return false
-  }
-}
-
-// 切换热力图显示状态
-function toggleHeatmap() {
-  if (showHeatmap.value) {
-    showHeatmap.value = false
-    clearHeatmap()
-    return
-  }
-  if (!heatmapAvailable || !canvasSupported()) {
-    heatmapAvailable = false
-    mapHint.value = '当前浏览器不支持热力图所需的 Canvas，已自动关闭'
-    return
-  }
-  showHeatmap.value = true
-  // 热力图数据来自小区均价，开启时确保小区图层已加载
-  if (!layers.community) {
-    layers.community = true
-    loadPoints() // 内部会调用 updateHeatmap()
-  } else {
-    updateHeatmap()
-  }
-}
-
-// 更新热力图数据（基于小区均价，单位：万元/㎡）
-function updateHeatmap() {
-  if (!map || !showHeatmap.value || !heatmapAvailable) return
-
-  // loadAMap() 的返回值是 initMap() 内局部变量，此处必须用全局命名空间，
-  // 否则会抛 ReferenceError: AMap is not defined。
-  const AMapNS = window.AMap
-  if (!AMapNS) return
-
-  // URL 里的 plugin= 是异步加载，script.onload 只保证主脚本就绪；
-  // 插件未就绪时用 map.plugin 显式加载，完成后重入一次。
-  if (!AMapNS.HeatMap) {
-    if (heatmapLoading) return
-    heatmapLoading = true
-    try {
-      map.plugin(['AMap.HeatMap'], () => {
-        heatmapLoading = false
-        if (showHeatmap.value) updateHeatmap()
-      })
-    } catch {
-      heatmapLoading = false
-      heatmapAvailable = false
-      showHeatmap.value = false
-      mapHint.value = '热力图插件加载失败，已自动关闭，可正常使用点位图层'
-    }
-    return
-  }
-
-  const heatmapData = allCommunities
-    .filter(c => c.lng && c.lat && c.avg_price)
-    .map(c => ({ lng: c.lng, lat: c.lat, count: c.avg_price / 10000 }))
-
-  if (heatmapData.length === 0) {
-    clearHeatmap()
-    return
-  }
-
-  try {
-    if (!heatmap) {
-      heatmap = new AMapNS.HeatMap(map, {
-        radius: 30,
-        opacity: [0, 0.8],
-        // 低于点位 Marker 的 zIndex（簇 90 / 单点 100），避免遮挡点击
-        zIndex: 50,
-        // 蓝→青→黄→橙→红：与浅色现代风同一套语言（青=小区强调色）
-        gradient: {
-          0.0: '#3b82f6',
-          0.25: '#0d9488',
-          0.5: '#facc15',
-          0.75: '#f97316',
-          1.0: '#dc2626'
-        }
-      })
-    }
-    // 强度上限按当前数据动态取：换城市 / 数据更新后硬编码会失真
-    const maxPrice = Math.max(...heatmapData.map((d) => d.count))
-    heatmap.setDataSet({
-      data: heatmapData,
-      max: Math.max(8, Math.ceil(maxPrice)),
-    })
-  } catch {
-    heatmapAvailable = false
-    showHeatmap.value = false
-    clearHeatmap()
-    mapHint.value = '热力图初始化失败，已自动关闭，可正常使用点位图层'
-  }
-}
-
-// 清除热力图
-function clearHeatmap() {
-  if (!heatmap) return
-  try {
-    if (typeof heatmap.hide === 'function') heatmap.hide()
-    heatmap.setMap(null)
-  } catch {
-    // 销毁失败不影响主链路
-  }
-  heatmap = null
 }
 
 function resetView() {
@@ -1567,129 +1203,6 @@ function retry() {
   else initMap()
 }
 
-// ============ 框选查询 ============
-// 开启/关闭框选模式：用高德 MouseTool 在地图上拖动矩形，框选范围内 POI
-function toggleBoxSelect() {
-  if (boxing.value) {
-    stopBoxSelect()
-    return
-  }
-  if (!map) {
-    pageError.value = '地图尚未加载完成，请稍后再试'
-    return
-  }
-  if (!window.AMap || !window.AMap.MouseTool) {
-    pageError.value = '框选组件未就绪，请刷新页面后重试'
-    return
-  }
-  // 关闭其它面板，进入框选模式
-  closeNearby()
-  closePopup()
-  if (box.visible || boxRect) closeBox()
-  boxing.value = true
-  // 复用同一个 MouseTool：旧实现每次框选都 new 一个实例且 draw 监听不解绑，
-  // 反复框选会累积实例与回调；close(true) 还会把刚画好的矩形一并删掉。
-  if (!mouseTool) {
-    mouseTool = new window.AMap.MouseTool(map)
-    boxDrawHandler = (event) => {
-      const rect = event.obj
-      if (!rect || typeof rect.getBounds !== 'function') return
-      const bounds = rect.getBounds()
-      const sw = bounds.getSouthWest()
-      const ne = bounds.getNorthEast()
-      stopBoxSelect(false) // 退出绘制模式，但保留刚画的矩形
-      queryBox(sw.getLng(), sw.getLat(), ne.getLng(), ne.getLat(), rect)
-    }
-    mouseTool.on('draw', boxDrawHandler)
-  }
-  mouseTool.rectangle({ strokeColor: '#2563eb', fillColor: '#2563eb', fillOpacity: 0.1 })
-}
-
-function stopBoxSelect(clearRect = true) {
-  boxing.value = false
-  if (mouseTool) {
-    try {
-      // 画完（clearRect=false）只退出绘制状态并保留矩形；
-      // 主动取消（clearRect=true）则连半成品覆盖物一起清掉，避免残留在地图上。
-      mouseTool.close(clearRect)
-    } catch {
-      // 忽略关闭异常
-    }
-  }
-  if (clearRect && boxRect) {
-    boxRect.setMap(null)
-    boxRect = null
-  }
-}
-
-async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
-  const seq = boxGate.next()
-  // 保存矩形，供下次框选前清除
-  if (boxRect) boxRect.setMap(null)
-  boxRect = rect
-  box.visible = true
-  box.loading = true
-  box.error = ''
-  box.warning = ''
-  box.banks = []
-  box.communities = []
-  box.count = 0
-  try {
-    const layerStr = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean).join(',')
-    const data = await fetchPointsInBounds({
-      min_lng: minLng, min_lat: minLat,
-      max_lng: maxLng, max_lat: maxLat,
-      layers: layerStr || undefined,
-    })
-    // 两个连续框选只保留最新结果；关闭面板 / 卸载后旧响应不再回填或高亮
-    if (!boxGate.isCurrent(seq)) return
-    box.banks = data.banks || []
-    box.communities = data.communities || []
-    box.count = data.count || 0
-    // 后端对超大框选范围做了 500 条/类截断：用独立 warning 提示，
-    // 不塞进 box.error，已返回的部分结果仍然可见。
-    if (data.truncated) {
-      box.warning = `范围内点位过多，仅返回前 ${box.count} 条，请缩小框选范围`
-    }
-    // 高亮框内点位（只显示框内，其它标记淡出）
-    highlightBoxed()
-  } catch (e) {
-    if (!boxGate.isCurrent(seq)) return
-    box.error = '框选查询失败：' + describeError(e)
-  } finally {
-    if (boxGate.isCurrent(seq)) box.loading = false
-  }
-}
-
-// 框选高亮：命中点位保持原样，未命中点位淡化。
-function highlightBoxed() {
-  highlightIds = new Set([
-    ...box.banks.map((b) => `bank:${b.id}`),
-    ...box.communities.map((c) => `community:${c.id}`),
-  ])
-  applyHighlight()
-}
-
-// 关闭框选结果时恢复全部点位，避免淡化状态残留
-function resetHighlight() {
-  highlightIds = null
-  applyHighlight()
-}
-
-function closeBox() {
-  // 先让在途框选响应失效，防止关闭后旧响应重新调用 highlightBoxed()
-  boxGate.invalidate()
-  box.visible = false
-  box.warning = ''
-  if (boxRect) {
-    boxRect.setMap(null)
-    boxRect = null
-  }
-  resetHighlight()
-}
-
-// ============ 关联查询 ============
-
   return {
     CENTER,
     CLUSTER_PAGE_SIZE,
@@ -1711,9 +1224,7 @@ function closeBox() {
     bandTitle,
     bankRank,
     box,
-    boxDrawHandler,
     boxGate,
-    boxRect,
     boxing,
     buildIndex,
     canvasSupported,
@@ -1733,11 +1244,7 @@ function closeBox() {
     fetchLayers,
     focusSelectedPoint,
     geoPermissionState,
-    geolocation,
     getPinIcons,
-    heatmap,
-    heatmapAvailable,
-    heatmapLoading,
     highlightBoxed,
     highlightIds,
     initMap,
@@ -1757,9 +1264,6 @@ function closeBox() {
     markerKey,
     markerPool,
     markers,
-    mouseTool,
-    myCircle,
-    myMarker,
     myPos,
     nearby,
     nearbyEl,
@@ -1784,7 +1288,6 @@ function closeBox() {
     pickPopupTimer,
     pickResult,
     pinIcon,
-    pinIcons,
     pointsGate,
     popup,
     popupOpenedAt,
@@ -1811,7 +1314,6 @@ function closeBox() {
     showHeatmap,
     showMyLocation,
     showNearby,
-    sliderDragging,
     sliderEl,
     stopBoxSelect,
     syncView,

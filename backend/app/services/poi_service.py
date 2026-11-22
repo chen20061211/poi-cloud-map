@@ -365,12 +365,17 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
         q = q.filter(or_(_like_contains(Bank.name, keyword),
                          _like_contains(Bank.address, keyword)))
 
-    total = q.count()
     sort_col = _sort_column(Bank, sort_by, BANK_SORTABLE, Bank.id)
-    q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
+    primary_order = sort_col.desc().nullslast() if order == "desc" else sort_col.asc().nullslast()
+    if sort_col is not Bank.id:
+        q = q.order_by(primary_order, Bank.id.asc())
+    else:
+        q = q.order_by(primary_order)
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
-    items = [_bank_to_dict(b) for b in
-             q.offset((page - 1) * page_size).limit(page_size).all()]
+    rows = q.offset((page - 1) * page_size).limit(page_size).all()
+    # 首屏未满一页时可直接得出总数，省去一次全表/索引 COUNT(*)
+    total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
+    items = [_bank_to_dict(b) for b in rows]
 
     if log_query:
         _log_query(db, "list", keyword or "", city or "", district or "",
@@ -403,12 +408,17 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
         q = q.filter(or_(_like_contains(Community.name, keyword),
                          _like_contains(Community.address, keyword)))
 
-    total = q.count()
     sort_col = _sort_column(Community, sort_by, COMMUNITY_SORTABLE, Community.id)
-    q = q.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
+    primary_order = sort_col.desc().nullslast() if order == "desc" else sort_col.asc().nullslast()
+    if sort_col is not Community.id:
+        q = q.order_by(primary_order, Community.id.asc())
+    else:
+        q = q.order_by(primary_order)
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
-    items = [_community_to_dict(c) for c in
-             q.offset((page - 1) * page_size).limit(page_size).all()]
+    rows = q.offset((page - 1) * page_size).limit(page_size).all()
+    # 首屏未满一页时可直接得出总数，省去一次全表/索引 COUNT(*)
+    total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
+    items = [_community_to_dict(c) for c in rows]
 
     if log_query:
         _log_query(db, "list", keyword or "", city or "", district or "",
@@ -854,3 +864,65 @@ def list_data_versions(db: Session, limit: int = 20) -> list[dict]:
         for v in rows
     ]
 
+
+
+def community_finance_score(db: Session, community_id: int, radius: int = 1000) -> dict | None:
+    """小区周边金融便利度综合评分（0~100，可解释分项）。
+
+    复用 ``banks_near_community`` 的空间查询结果，统计指定半径内的银行网点密度、
+    覆盖银行品牌多样性与最近网点步行可达性，输出可核对的三项构成与等级标签。
+    """
+    nearby = banks_near_community(db, community_id, radius)
+    if nearby["community"] is None:
+        return None
+    banks = nearby["banks"]
+    bank_count = len(banks)
+    brands = sorted({(b.get("bank_type") or "").strip() for b in banks if (b.get("bank_type") or "").strip()})
+    brand_count = len(brands)
+    nearest = banks[0] if banks else None
+    nearest_dist = float(nearest["distance"]) if nearest and nearest.get("distance") is not None else None
+
+    # 满分 100：网点密度 40（每家 5 分，8 家封顶）+ 品牌多样性 35（每品牌 7 分，5 品牌封顶）
+    # + 步行可达性 25（≤200m 25 / ≤500m 20 / ≤1000m 12 / >1000m 6 / 无网点 0）
+    density_score = min(40, bank_count * 5)
+    diversity_score = min(35, brand_count * 7)
+    if nearest_dist is None:
+        proximity_score = 0
+    elif nearest_dist <= 200:
+        proximity_score = 25
+    elif nearest_dist <= 500:
+        proximity_score = 20
+    elif nearest_dist <= 1000:
+        proximity_score = 12
+    else:
+        proximity_score = 6
+
+    score = density_score + diversity_score + proximity_score
+    if score >= 80:
+        grade = "极佳"
+    elif score >= 60:
+        grade = "良好"
+    elif score >= 35:
+        grade = "一般"
+    else:
+        grade = "偏少"
+
+    return {
+        "community": nearby["community"],
+        "radius_m": radius,
+        "score": score,
+        "grade": grade,
+        "bank_count": bank_count,
+        "brand_count": brand_count,
+        "brands": brands[:20],
+        "nearest_bank": nearest.get("name") if nearest else None,
+        "nearest_distance_m": round(nearest_dist, 1) if nearest_dist is not None else None,
+        "breakdown": {
+            "density_score": density_score,
+            "density_max": 40,
+            "diversity_score": diversity_score,
+            "diversity_max": 35,
+            "proximity_score": proximity_score,
+            "proximity_max": 25,
+        },
+    }

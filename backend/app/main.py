@@ -104,6 +104,40 @@ except Exception as e:  # noqa: BLE001
     logger.warning("启动恢复配额冷却失败（不阻断启动）: %s", e)
 
 
+def _run_scheduled_crawl_once() -> None:
+    """同步执行一轮定时抓取调度（在工作线程中调用，避免阻塞事件循环）。"""
+    from app.core.database import SessionLocal
+    from app.services import crawler, feedback_service, quality_service
+
+    db = SessionLocal()
+    try:
+        try:
+            priority = quality_service.crawl_priority_regions(
+                db, limit=3, city=settings.AMAP_CITY)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("新鲜度优先级计算失败，回退查询热点排序: %s", e)
+            priority = [
+                {"district": r["district"], "priority": 0.0,
+                 "reason": "查询热点（新鲜度服务不可用，降级）"}
+                for r in feedback_service.hot_query_regions(db, limit=3)
+            ]
+    finally:
+        db.close()
+
+    if priority:
+        for region in priority:
+            logger.info("定时抓取（%s；priority=%s；%s）",
+                        region["district"], region["priority"], region["reason"])
+            crawler.run_crawl("bank", city=settings.AMAP_CITY,
+                              district=region["district"], trigger_type="scheduled")
+            crawler.run_crawl("community", city=settings.AMAP_CITY,
+                              district=region["district"], trigger_type="scheduled")
+    else:
+        logger.info("定时抓取（各区县均新鲜且无查询热点，走常规全城增量）")
+        crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
+        crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
+
+
 async def _scheduled_crawl_loop():
     """定时自动抓取：**stale 区县优先，其次查询热点**（查询驱动的运营闭环）。
 
@@ -119,28 +153,26 @@ async def _scheduled_crawl_loop():
     无需改 .env 或重启。周期同样落库（``cfg:schedule_interval_hours``），
     每轮经 ``crawl_config_service.get_schedule_interval_hours()`` 热读取，
     因此这里常驻 60s 轻量轮询，只在开关打开且距上次执行满「当前配置的
-    周期」才真正跑一轮。
+    周期」才真正跑一轮。所有同步数据库读/写均经 ``asyncio.to_thread``
+    放进线程池，避免阻塞事件循环。
     """
     import time
 
-    from app.services import crawler
-    from app.services import crawl_config_service
-    from app.services import feedback_service
-    from app.services import quality_service
-    from app.core.database import SessionLocal
+    from app.services import crawl_config_service, crawler
 
     await asyncio.sleep(10 * 60)
     last_run: float | None = None
     while True:
         try:
-            if not crawler.get_schedule_enabled():
+            if not await asyncio.to_thread(crawler.get_schedule_enabled):
                 logger.debug("定时抓取已在运营页关闭，跳过本轮")
                 await asyncio.sleep(60)
                 continue
             # 周期热读取：运营页改「POI 定时抓取周期」后下一轮即按新值判定，
             # 不重启容器；读库异常时 service 内部回退部署默认值 6 小时。
-            interval_seconds = int(
-                crawl_config_service.get_schedule_interval_hours() * 3600)
+            interval_hours = await asyncio.to_thread(
+                crawl_config_service.get_schedule_interval_hours)
+            interval_seconds = int(interval_hours * 3600)
             if last_run is not None and (time.monotonic() - last_run) < interval_seconds:
                 await asyncio.sleep(60)
                 continue
@@ -149,33 +181,7 @@ async def _scheduled_crawl_loop():
                         round(interval_seconds / 3600, 2),
                         time.strftime("%Y-%m-%d %H:%M",
                                       time.localtime(time.time() + interval_seconds)))
-            db = SessionLocal()
-            try:
-                try:
-                    priority = quality_service.crawl_priority_regions(
-                        db, limit=3, city=settings.AMAP_CITY)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("新鲜度优先级计算失败，回退查询热点排序: %s", e)
-                    priority = [
-                        {"district": r["district"], "priority": 0.0,
-                         "reason": "查询热点（新鲜度服务不可用，降级）"}
-                        for r in feedback_service.hot_query_regions(db, limit=3)
-                    ]
-            finally:
-                db.close()
-
-            if priority:
-                for region in priority:
-                    logger.info("定时抓取（%s；priority=%s；%s）",
-                                region["district"], region["priority"], region["reason"])
-                    crawler.run_crawl("bank", city=settings.AMAP_CITY,
-                                      district=region["district"], trigger_type="scheduled")
-                    crawler.run_crawl("community", city=settings.AMAP_CITY,
-                                      district=region["district"], trigger_type="scheduled")
-            else:
-                logger.info("定时抓取（各区县均新鲜且无查询热点，走常规全城增量）")
-                crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
-                crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
+            await asyncio.to_thread(_run_scheduled_crawl_once)
         except crawler.CrawlBusy as e:  # noqa: BLE001
             # 抓取槽位已满只记录并忽略，不能影响定时调度主流程
             logger.info("定时抓取跳过（已有任务占用抓取槽位）: %s", e)
@@ -193,31 +199,32 @@ async def _scheduled_price_crawl_loop():
     PUT 后 60 秒内生效、重启不丢失。``PRICE_SCHEDULE_ENABLED=false`` 是
     部署级硬闸门（HA 备副本必须关），优先级高于界面开关，避免双副本
     同时采集。启动留 12 分钟宽限，错开 POI 调度的 10 分钟并让手动任务先行。
+    所有同步数据库读/写均经 ``asyncio.to_thread`` 放进线程池，避免阻塞事件循环。
     """
     import time
 
-    from app.services import crawler
-    from app.services import crawl_config_service
+    from app.services import crawl_config_service, crawler
     from app.services import price_crawl_service as price_service
 
     await asyncio.sleep(12 * 60)
     last_run: float | None = None
     while True:
         try:
-            if not price_service.get_price_schedule_enabled():
+            if not await asyncio.to_thread(price_service.get_price_schedule_enabled):
                 await asyncio.sleep(60)
                 continue
             # 周期热读取（``cfg:price_schedule_interval_hours``）：运营页改完
             # 下一轮即生效；读库异常回退 PRICE_SCHEDULE_INTERVAL_HOURS。
-            interval_seconds = int(
-                crawl_config_service.get_price_schedule_interval_hours() * 3600)
+            interval_hours = await asyncio.to_thread(
+                crawl_config_service.get_price_schedule_interval_hours)
+            interval_seconds = int(interval_hours * 3600)
             if last_run is not None and (time.monotonic() - last_run) < interval_seconds:
                 await asyncio.sleep(60)
                 continue
             last_run = time.monotonic()
             logger.info("定时房价采集：按运营页配置启动（间隔 %s 小时）",
                         round(interval_seconds / 3600, 2))
-            price_service.run_price_crawl(trigger_type="scheduled")
+            await asyncio.to_thread(price_service.run_price_crawl, trigger_type="scheduled")
         except crawler.CrawlBusy as e:
             logger.info("定时房价采集跳过（抓取槽位被占用）: %s", e)
         except Exception as e:  # noqa: BLE001

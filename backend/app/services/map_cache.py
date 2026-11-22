@@ -62,6 +62,11 @@ def set_map_cache(fingerprint, payload) -> None:
 
 
 def invalidate_map_cache() -> None:
-    """主动清空全部地图缓存（可选：数据变更后立即调用，避免最多 5 分钟陈旧窗口）。"""
+    """主动清空全部地图缓存，并同步失效统计聚合缓存。"""
     with _lock:
         _cache.clear()
+    try:
+        from app.services import stats_cache
+        stats_cache.invalidate_stats_cache()
+    except Exception:  # noqa: BLE001
+        pass

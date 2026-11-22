@@ -1,0 +1,289 @@
+"""后端增强能力专项回归测试（覆盖 8 项新能力）：
+1. 「一句话查」空间距离筛选与距离排序；
+2. 小区周边金融便利度综合评分；
+3. 纠错批量审核接口；
+4. 统计聚合版本指纹短缓存与失效；
+5. 拼音索引列生成与数据库下推检索；
+6. CSV 流式导出；
+7. 抓取任务实时进度 SSE 推送；
+8. 数据质量异常自动巡检。
+"""
+import os
+import sys
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app.api import poi_routes, price_routes  # noqa: E402
+from app.core.config import settings  # noqa: E402
+from app.core.database import Base, get_db  # noqa: E402
+from app.models.poi import Bank, Community, Correction, CrawlTask, DataVersion  # noqa: E402
+from app.services import (ask_service, crawl_normalizer, feedback_service,  # noqa: E402
+                          map_cache, poi_service, quality_service,
+                          search_service, stats_cache)
+
+
+def _make_client_and_db(monkeypatch):
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
+
+    monkeypatch.setattr(settings, "ADMIN_TOKEN", "")
+    monkeypatch.setattr(settings, "ALLOW_ANONYMOUS_ADMIN", True)
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+
+    app = FastAPI()
+    app.include_router(poi_routes.router, prefix="/api")
+    app.include_router(price_routes.router, prefix="/api")
+
+    def _override_db():
+        s = Session()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    return TestClient(app), Session
+
+
+def test_ask_spatial_radius_and_distance_sort(monkeypatch):
+    """一句话查支持「附近 N 公里 / 离我最近」，无坐标时友好忽略并说明。"""
+    _, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        # 基准坐标：(113.9468, 22.5406) 深圳科技园
+        db.add_all([
+            Bank(poi_id="B-NEAR", name="招商银行科技园支行", city="深圳市", district="南山区",
+                 bank_type="招商银行", lng=113.9475, lat=22.5410, is_active=True),
+            Bank(poi_id="B-MID", name="招商银行高新南支行", city="深圳市", district="南山区",
+                 bank_type="招商银行", lng=113.9530, lat=22.5410, is_active=True),
+            Bank(poi_id="B-FAR", name="招商银行罗湖支行", city="深圳市", district="罗湖区",
+                 bank_type="招商银行", lng=114.1200, lat=22.5500, is_active=True),
+        ])
+        db.commit()
+
+        # 带坐标 + 附近 1 公里 + 离我最近
+        res = ask_service.ask(db, "附近1公里离我最近的招商银行", lng=113.9468, lat=22.5406)
+        assert res["fallback"] is False
+        assert res["interpreted"]["filters"]["radius_m"] == 1000
+        assert res["interpreted"]["filters"]["sort_by"] == "distance"
+        names = [x["name"] for x in res["results"]["items"]]
+        assert names == ["招商银行科技园支行", "招商银行高新南支行"]
+        assert res["results"]["items"][0]["distance"] < res["results"]["items"][1]["distance"]
+
+        # 不带坐标：不报错、自动忽略距离条件并写入 notes
+        res_no_loc = ask_service.ask(db, "附近1公里离我最近的招商银行")
+        assert "radius_m" not in res_no_loc["interpreted"]["filters"]
+        assert any("坐标" in n for n in res_no_loc["interpreted"]["notes"])
+    finally:
+        db.close()
+
+
+def test_community_finance_score_endpoint(monkeypatch):
+    """小区周边金融便利度评分返回三项可解释分值、等级与最近网点。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        comm = Community(
+            poi_id="C-FIN", name="金融花园", city="深圳市", district="福田区",
+            lng=114.055, lat=22.543, avg_price=80000.0, is_active=True,
+        )
+        db.add(comm)
+        db.add_all([
+            Bank(poi_id="BF-1", name="招商银行福田支行", city="深圳市", district="福田区",
+                 bank_type="招商银行", lng=114.0555, lat=22.5432, is_active=True),
+            Bank(poi_id="BF-2", name="工商银行福田支行", city="深圳市", district="福田区",
+                 bank_type="工商银行", lng=114.057, lat=22.544, is_active=True),
+            Bank(poi_id="BF-3", name="建设银行福田支行", city="深圳市", district="福田区",
+                 bank_type="建设银行", lng=114.058, lat=22.545, is_active=True),
+        ])
+        db.commit()
+        cid = comm.id
+    finally:
+        db.close()
+
+    resp = client.get(f"/api/poi/community/{cid}/finance-score?radius=1000")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["bank_count"] == 3
+    assert data["brand_count"] == 3
+    assert data["nearest_bank"] == "招商银行福田支行"
+    assert data["score"] == 15 + 21 + 25  # 3*5 + 3*7 + (<=200m -> 25)
+    assert data["grade"] == "良好"
+    assert client.get("/api/poi/community/999999/finance-score").status_code == 404
+
+
+def test_batch_review_corrections_endpoint(monkeypatch):
+    """批量审核支持混合有效/无效 ID，逐条容错并回写主表。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        b = Bank(poi_id="B-REV", name="平安银行旧名", city="深圳市", district="福田区",
+                 lng=114.05, lat=22.54, phone="111", is_active=True)
+        db.add(b)
+        db.commit()
+        c1 = Correction(target_type="bank", target_id=b.id, poi_name=b.name,
+                        field="phone", old_value="111", new_value="0755-88886666", status="pending")
+        c2 = Correction(target_type="bank", target_id=b.id, poi_name=b.name,
+                        field="address", old_value="", new_value="深南大道 100 号", status="pending")
+        db.add_all([c1, c2])
+        db.commit()
+        ids = [c1.id, c2.id, 99999]
+        bid = b.id
+    finally:
+        db.close()
+
+    resp = client.post("/api/poi/corrections/batch-review",
+                       json={"ids": ids, "approve": True, "reviewer": "tester"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 3
+    assert body["succeeded"] == 2
+    assert body["failed"] == 1
+    assert body["ok"] is False
+
+    db = Session()
+    try:
+        updated = db.get(Bank, bid)
+        assert updated.phone == "0755-88886666"
+        assert updated.address == "深南大道 100 号"
+    finally:
+        db.close()
+
+
+def test_stats_cache_hit_and_invalidation(monkeypatch):
+    """统计短缓存在同版本号命中，写入新版本或失效地图缓存后自动刷新。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    stats_cache.invalidate_stats_cache()
+    calls = {"n": 0}
+    orig = poi_service.bank_density_stats
+
+    def _spy(db, city=None):
+        calls["n"] += 1
+        return orig(db, city)
+
+    monkeypatch.setattr(poi_service, "bank_density_stats", _spy)
+    r1 = client.get("/api/poi/stats/bank-density")
+    r2 = client.get("/api/poi/stats/bank-density")
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert calls["n"] == 1  # 第二次命中缓存
+
+    # 写入新版本后自动失效
+    db = Session()
+    try:
+        db.add(DataVersion(source="manual", category="bank", record_count=1))
+        db.commit()
+    finally:
+        db.close()
+    client.get("/api/poi/stats/bank-density")
+    assert calls["n"] == 2
+
+    # map_cache.invalidate_map_cache 同步清空统计缓存
+    map_cache.invalidate_map_cache()
+    client.get("/api/poi/stats/bank-density")
+    assert calls["n"] == 3
+
+
+def test_pinyin_index_columns_populated_and_searchable(monkeypatch):
+    """归一化自动填充拼音索引列，纯字母搜索可经索引列命中。"""
+    _, Session = _make_client_and_db(monkeypatch)
+    item = crawl_normalizer.normalize_bank({
+        "id": "B-PY1", "name": "招商银行科技园支行", "address": "科苑路",
+        "adname": "南山区", "cityname": "深圳市", "location": "113.95,22.54",
+    }, source="amap")
+    assert item["pinyin_initials"].startswith("zsyh")
+    assert item["pinyin_full"].startswith("zhaoshangyinhang")
+
+    db = Session()
+    try:
+        db.add(Bank(**item, is_active=True))
+        db.commit()
+        res = search_service.search_pois(db, "zsyh", log_query=False)
+        assert res["total"] == 1
+        assert res["items"][0]["name"] == "招商银行科技园支行"
+    finally:
+        db.close()
+
+
+def test_streaming_csv_export(monkeypatch):
+    """CSV 导出走 StreamingResponse，首字节含 UTF-8 BOM 且数据完整。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        db.add(Bank(poi_id="B-CSV", name="=测试银行", city="深圳市", district="南山区",
+                    lng=113.95, lat=22.54, is_active=True))
+        db.commit()
+    finally:
+        db.close()
+
+    resp = client.get("/api/poi/export/banks.csv")
+    assert resp.status_code == 200
+    assert "text/csv" in resp.headers["content-type"]
+    raw = resp.content
+    assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM
+    text = raw.decode("utf-8-sig")
+    assert "'=测试银行" in text  # 公式注入防护仍在
+
+
+def test_crawl_task_sse_stream_terminal_and_404(monkeypatch):
+    """SSE 推送端点对终态任务立即推送 event: done 并关闭，不存在返回 404。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        t = CrawlTask(
+            category="bank", city="深圳", district="", keyword="",
+            trigger_type="manual", status="done", source="web",
+            progress=100, current_step="抓取完成", total_count=5, new_count=2,
+        )
+        db.add(t)
+        db.commit()
+        tid = t.id
+    finally:
+        db.close()
+
+    assert client.get("/api/poi/crawl/tasks/999999/stream").status_code == 404
+    resp = client.get(f"/api/poi/crawl/tasks/{tid}/stream")
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+    assert "event: done" in resp.text
+    assert '"progress": 100' in resp.text
+
+
+def test_data_anomalies_detection(monkeypatch):
+    """数据异常巡检能同时检出坐标异常、缺字段、异常均价与疑似重复四类问题。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        db.add_all([
+            Bank(poi_id="BA-1", name="空坐标银行", city="深圳市", district="南山区",
+                 address="", phone="", lng=0.0, lat=0.0, is_active=True),
+            Bank(poi_id="BA-2", name="招商银行（一期）", city="深圳市", district="南山区",
+                 address="深南大道1号", phone="123", lng=113.95, lat=22.54, is_active=True),
+            Bank(poi_id="BA-3", name="招商银行(二期)", city="深圳市", district="南山区",
+                 address="深南大道2号", phone="456", lng=113.95, lat=22.54, is_active=True),
+            Community(poi_id="CA-1", name="天价小区", city="深圳市", district="福田区",
+                      address="", lng=114.05, lat=22.54, avg_price=999999.0, is_active=True),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    resp = client.get("/api/poi/stats/anomalies")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["summary"]["invalid_coord"] >= 1
+    assert data["summary"]["missing_fields"] >= 2
+    assert data["summary"]["abnormal_price"] == 1
+    assert data["summary"]["suspected_duplicate"] == 1
+    assert data["total"] == sum(data["summary"].values())
+    assert feedback_service is not None and quality_service is not None

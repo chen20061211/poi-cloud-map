@@ -22,7 +22,7 @@ DOCX_OUT = ROOT / "docs" / "POI云图_初赛设计文档.docx"
 PDF_OUT = ROOT / "docs" / "POI云图_初赛设计文档.pdf"
 # 文档名与页脚，供 make_feasibility.py 复用时覆盖
 DOC_TITLE = "POI 云图 · 初赛设计文档精简版"
-DOC_FOOTER = "POI 云图 · 初赛设计文档精简版（2026-11-09）"
+DOC_FOOTER = "POI 云图 · 初赛设计文档精简版（2026-11-16）"
 IMG_FLOW = ROOT / "docs" / "images" / "closed_loop.png"
 IMG_ARCH = ROOT / "docs" / "images" / "architecture.png"
 IMG_ER = ROOT / "docs" / "images" / "er_diagram.png"

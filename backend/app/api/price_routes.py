@@ -14,7 +14,7 @@ import csv
 import io
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -175,16 +175,27 @@ def _csv_cell(value) -> str:
     return s
 
 
-def _csv_response(header: list[str], rows: list[list], filename: str) -> Response:
-    buf = io.StringIO(newline="")
-    w = csv.writer(buf)
-    w.writerow(header)
-    for row in rows:
-        w.writerow([_csv_cell(v) for v in row])
-    # utf-8-sig 带 BOM，Excel / WPS 直接双击不乱码
-    content = "\ufeff" + buf.getvalue()
-    return Response(
-        content=content.encode("utf-8"),
+def _csv_response(header: list[str], rows, filename: str) -> StreamingResponse:
+    """流式 CSV 响应：首块带 UTF-8 BOM 与表头，每 200 行刷新一次，大表导出内存恒定。"""
+    def _stream():
+        buf = io.StringIO(newline="")
+        w = csv.writer(buf)
+        buf.write("\ufeff")
+        w.writerow(header)
+        count = 0
+        for row in rows:
+            w.writerow([_csv_cell(v) for v in row])
+            count += 1
+            if count % 200 == 0:
+                yield buf.getvalue().encode("utf-8")
+                buf.seek(0)
+                buf.truncate(0)
+        rem = buf.getvalue()
+        if rem:
+            yield rem.encode("utf-8")
+
+    return StreamingResponse(
+        _stream(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"',
                  "X-Export-Row-Limit": str(EXPORT_LIMIT)},
@@ -205,11 +216,11 @@ def export_communities(
         q = q.filter(Community.district == district.strip())
     if source:
         q = q.filter(Community.price_origin == source.strip())
-    rows = q.order_by(Community.id.asc()).limit(EXPORT_LIMIT).all()
+    rows = q.order_by(Community.id.asc()).limit(EXPORT_LIMIT).yield_per(500)
     header = ["id", "poi_id", "名称", "城市", "区县", "地址", "经度", "纬度",
               "均价(元/㎡)", "价格下沿", "价格上沿", "可信度", "建成年代", "物业费",
               "数据来源", "均价来源", "数据期", "样本套数", "来源页", "更新时间"]
-    data = [[
+    data = ([
         c.id, c.poi_id, c.name, c.city, c.district, c.address, c.lng, c.lat,
         c.avg_price, c.price_low, c.price_high, c.confidence, c.built_year,
         c.property_fee, c.source, getattr(c, "price_origin", "") or "",
@@ -217,7 +228,7 @@ def export_communities(
         getattr(c, "price_sample_count", 0) or 0,
         getattr(c, "price_ref_url", "") or "",
         c.updated_at.isoformat() if c.updated_at else "",
-    ] for c in rows]
+    ] for c in rows)
     return _csv_response(header, data, "communities.csv")
 
 
@@ -232,14 +243,14 @@ def export_banks(
         q = q.filter(Bank.city.like(f"%{city.strip()}%"))
     if district:
         q = q.filter(Bank.district == district.strip())
-    rows = q.order_by(Bank.id.asc()).limit(EXPORT_LIMIT).all()
+    rows = q.order_by(Bank.id.asc()).limit(EXPORT_LIMIT).yield_per(500)
     header = ["id", "poi_id", "名称", "城市", "区县", "地址", "经度", "纬度",
               "银行类型", "服务类型", "营业时间", "电话", "数据来源", "更新时间"]
-    data = [[
+    data = ([
         b.id, b.poi_id, b.name, b.city, b.district, b.address, b.lng, b.lat,
         b.bank_type, b.service_type, b.business_hours, b.phone, b.source,
         b.updated_at.isoformat() if b.updated_at else "",
-    ] for b in rows]
+    ] for b in rows)
     return _csv_response(header, data, "banks.csv")
 
 
@@ -254,17 +265,17 @@ def export_price_quotes(
         q = q.filter(PriceQuote.as_of == as_of.strip())
     if district:
         q = q.filter(PriceQuote.district == district.strip())
-    rows = q.order_by(PriceQuote.as_of.desc(), PriceQuote.id.desc()).limit(EXPORT_LIMIT).all()
+    rows = q.order_by(PriceQuote.as_of.desc(), PriceQuote.id.desc()).limit(EXPORT_LIMIT).yield_per(500)
     header = ["id", "小区", "城市", "区县", "均价(元/㎡)", "价格下沿", "价格上沿",
               "挂牌套数", "建成年代", "价格口径", "数据期", "来源页", "来源站",
               "匹配主表", "已回写", "任务id", "采集时间",
               # 逐条复核用：整页指纹 + 该行原文，离线也能拿 CSV 对上页面
               "页面指纹", "原始片段"]
-    data = [[
+    data = ([
         p.id, p.name, p.city, p.district, p.avg_price, p.price_low, p.price_high,
         p.listing_count, p.built_year, p.price_kind, p.as_of, p.source_url,
         p.source_site, int(bool(p.matched)), int(bool(p.applied)),
         p.crawl_task_id, p.captured_at.isoformat() if p.captured_at else "",
         getattr(p, "page_sha256", "") or "", getattr(p, "raw_snippet", "") or "",
-    ] for p in rows]
+    ] for p in rows)
     return _csv_response(header, data, "price-quotes.csv")

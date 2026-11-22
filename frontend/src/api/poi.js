@@ -54,21 +54,23 @@ export function clearAdminToken() {
   }
 }
 
-// 写方法（post/put/patch/delete）才附带 X-Admin-Token；GET 默认不附加。
-// 例外是三个「管理端只读」路径：抓取任务、纠错队列、版本留痕——它们与
-// 审核写接口共用鉴权，配了 ADMIN_TOKEN 后匿名读取会 401，必须带令牌。
-// 配置 ADMIN_TOKEN 后写接口需匹配令牌；公网用 ALLOW_ANONYMOUS_ADMIN=false
-// 可在未配置令牌时直接禁用匿名写操作，避免默认放行。
+// 写方法（post/put/patch/delete）默认附带 X-Admin-Token，但公开 POST 接口除外
+// （/poi/ask 是一句话只读查询，/poi/corrections 是公开用户纠错提交，均无需令牌，
+// 既不应外泄管理令牌，也不应在失败时误弹管理授权引导条）。
+// 例外是几个「管理端只读」GET 路径：抓取任务、纠错队列、版本留痕、编辑审计等。
 const ADMIN_READ_PATHS = [
   '/poi/crawl/tasks', '/poi/prices/tasks', '/poi/corrections', '/poi/data-versions',
   '/poi/edits', '/poi/inactive', '/poi/export/data-edits.csv',
 ]
+const PUBLIC_POST_PATHS = new Set(['/poi/ask', '/poi/corrections'])
 
-function needsAdminToken(config) {
-  const method = (config.method || 'get').toLowerCase()
+export function needsAdminToken(config) {
+  const method = (config?.method || 'get').toLowerCase()
+  const rawUrl = String(config?.url || '')
+  const path = rawUrl.split('?')[0].replace(/\/+$/, '') || '/'
+  if (method === 'post' && PUBLIC_POST_PATHS.has(path)) return false
   if (['post', 'put', 'patch', 'delete'].includes(method)) return true
-  const url = String(config.url || '')
-  return ADMIN_READ_PATHS.some((p) => url.startsWith(p))
+  return ADMIN_READ_PATHS.some((p) => path === p || path.startsWith(`${p}/`))
 }
 
 http.interceptors.request.use((config) => {
@@ -273,17 +275,49 @@ export function fetchPointsInBounds(params = {}) {
 }
 
 // 房价构成解释：把某个小区的入库均价拆成「基准带 / 特征加成 / 波动带 / 可信度」。
-// 每次点开才请求（不预取）：一个小区一次，带 60s 内存缓存，同一卡片反复开合不重复打网络。
+// 每次点开才请求（不预取）：带 60s TTL 与 100 条有界 LRU，避免长时间浏览无限增长。
+const PRICE_EXPLAIN_TTL_MS = 60000
+const PRICE_EXPLAIN_MAX_ENTRIES = 100
 const priceExplainCache = new Map()
+
+function readPriceExplainCache(key, now = Date.now()) {
+  const hit = priceExplainCache.get(key)
+  if (!hit) return null
+  if (now - hit.at >= PRICE_EXPLAIN_TTL_MS) {
+    priceExplainCache.delete(key)
+    return null
+  }
+  // LRU：命中刷新顺序到尾部
+  priceExplainCache.delete(key)
+  priceExplainCache.set(key, hit)
+  return hit.data
+}
+
+function writePriceExplainCache(key, data, now = Date.now()) {
+  if (priceExplainCache.has(key)) priceExplainCache.delete(key)
+  priceExplainCache.set(key, { data, at: now })
+  // 顺手清理过期项，再把容量压回上限（淘汰最久未使用的头部项）
+  for (const [k, entry] of priceExplainCache) {
+    if (now - entry.at >= PRICE_EXPLAIN_TTL_MS) priceExplainCache.delete(k)
+  }
+  while (priceExplainCache.size > PRICE_EXPLAIN_MAX_ENTRIES) {
+    const oldestKey = priceExplainCache.keys().next().value
+    priceExplainCache.delete(oldestKey)
+  }
+}
+
+export function clearPriceExplainCache() {
+  priceExplainCache.clear()
+}
 
 export function fetchPriceExplain(communityId) {
   const key = String(communityId)
-  const hit = priceExplainCache.get(key)
-  if (hit && Date.now() - hit.at < 60000) return Promise.resolve(hit.data)
+  const cached = readPriceExplainCache(key)
+  if (cached !== null) return Promise.resolve(cached)
   return http
     .get(`/poi/community/${communityId}/price-explain`)
     .then((r) => {
-      priceExplainCache.set(key, { data: r.data, at: Date.now() })
+      writePriceExplainCache(key, r.data)
       return r.data
     })
 }

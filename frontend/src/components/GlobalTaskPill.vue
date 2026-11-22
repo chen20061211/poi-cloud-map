@@ -97,17 +97,24 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 12px;
-  border: 1px solid var(--brand-400);
+  padding: 7px 14px;
+  border: 1px solid rgba(37, 99, 235, 0.35);
   border-radius: var(--radius-pill);
-  background: var(--brand-ink);
-  box-shadow: var(--shadow-1);
+  background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.16), var(--shadow-1);
   color: var(--brand-600);
   font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: transform 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out), background 0.16s ease;
 }
 
-.task-pill:hover { background: var(--brand-50); }
+.task-pill:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #e1ecff 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22), var(--shadow-1);
+}
 .task-pill:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 .tp-dot {
