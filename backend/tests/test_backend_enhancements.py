@@ -354,6 +354,7 @@ def test_seed_closed_loop_demo_idempotent(monkeypatch):
         second = seed_closed_loop_demo(db)
         assert second["seeded"] == {
             "crawled_prices_added": 0,
+            "demo_quotes_remarked": 0,
             "corrections_added": 0,
             "data_edits_added": 0,
             "query_logs_added": 0,
@@ -373,3 +374,39 @@ def test_seed_closed_loop_demo_idempotent(monkeypatch):
     assert body["data"]["crawled_count"] == 5
     assert body["data"]["real_price_count"] == 7
     assert body["data"]["estimated_price_ratio"] < 1.0
+
+
+def test_demo_price_never_impersonates_real_crawl(monkeypatch):
+    """演示预热的均价/凭证必须在溯源与解释里如实标注为非真实采集，不能冒充合规实采价。"""
+    from app.models.poi import PriceQuote
+
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        com = Community(poi_id="DC-1", name="演示样本小区", city="深圳市", district="南山区",
+                        address="演示路1号", avg_price=66000.0, source="crawled",
+                        price_origin="crawled", lng=113.94, lat=22.54, is_active=True)
+        db.add(com)
+        db.commit()
+        db.add(PriceQuote(
+            community_id=com.id, poi_id=com.poi_id, name=com.name, city="深圳市",
+            district="南山区", avg_price=66000.0, price_kind="listing", as_of="2026-11",
+            source_url="demo://seed/closed-loop-demo-sample",
+            source_site="演示预热样本（非真实公开采集）",
+            signature="demo-seed-price-1", matched=True, applied=True,
+        ))
+        db.commit()
+        cid = com.id
+    finally:
+        db.close()
+
+    trace = client.get(f"/api/poi/community/{cid}/price-trace").json()
+    assert trace["is_demo_seed"] is True
+    assert "演示" in trace["origin_label"]
+    assert any("演示" in c for c in trace["caveats"])
+    assert all(q["is_demo_seed"] for q in trace["quotes"])
+
+    explain = client.get(f"/api/poi/community/{cid}/price-explain").json()
+    assert explain["is_demo_seed"] is True
+    assert "演示" in explain["origin_label"]
+    assert any("演示" in c for c in explain["caveats"])

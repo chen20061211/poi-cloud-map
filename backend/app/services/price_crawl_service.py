@@ -444,6 +444,31 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
 # ============================================================
 # 查询能力：溯源 / 覆盖率 / 趋势 / 凭证列表
 # ============================================================
+# 演示预热脚本（scripts/seed_closed_loop_demo.py）写入的凭证 signature 统一以
+# ``demo-seed-`` 开头。这类样本的均价与 source_url 都是演示构造的，不是真实
+# 公开采集，绝不能在溯源里冒充「合规采集的有凭证真实价」——项目一贯口径是
+# 诚实（见 quality_service 的「字段完整率≠准确率」、estate_service 的估算标注），
+# 演示数据同样要如实标注，否则评委点开凭证看到 file:// 占位会质疑整套数据。
+DEMO_QUOTE_PREFIX = "demo-seed-"
+
+
+def is_demo_quote(q) -> bool:
+    """凭证是否为演示预热样本（signature 前缀判定，与 seed 脚本约定一致）。"""
+    sig = getattr(q, "signature", "") or ""
+    return sig.startswith(DEMO_QUOTE_PREFIX)
+
+
+def community_uses_demo_price(db, community) -> bool:
+    """小区当前生效的均价是否来自演示凭证（存在 applied 的演示样本即算）。"""
+    if not getattr(community, "id", None):
+        return False
+    return (db.query(PriceQuote)
+            .filter(PriceQuote.community_id == community.id,
+                    PriceQuote.applied.is_(True))
+            .filter(PriceQuote.signature.like(f"{DEMO_QUOTE_PREFIX}%"))
+            .count()) > 0
+
+
 def price_trace(db, community_id: int) -> dict | None:
     """单小区房价完整溯源：当前价 + 三层来源 + 全部原始凭证。"""
     c = db.get(Community, community_id)
@@ -454,34 +479,43 @@ def price_trace(db, community_id: int) -> dict | None:
               .order_by(PriceQuote.as_of.desc(), PriceQuote.captured_at.desc())
               .limit(100).all())
     origin = (getattr(c, "price_origin", "") or "")
+    demo_price = community_uses_demo_price(db, c)
     labels = {
         "user_verified": "用户纠错审核通过，或管理端人工录入 / 直接编辑核实的真实价（最高优先级）",
         "crawled": "公开汇总页合规采集的参考均价（有原始凭证）",
         "estimated": "公开基准 + 特征加权的合规预估（无真实数据时的兜底）",
     }
+    origin_label = labels.get(origin, "尚无均价")
+    caveats = [
+        "实采价为公开汇总参考均价（挂牌 / 参考口径），不是成交价，不能作为交易依据",
+        "用户核实价优先级最高，爬虫与预估都不得覆盖",
+        "历史数据期的凭证会完整保留，但只把最新数据期的价回写主表",
+        "price_low / price_high 对实采行是页面给出的区间，对估算行是经验波动带",
+    ]
+    if demo_price:
+        # 演示样本如实标注：价与凭证均为演示构造，不计入真实数据可信度。
+        origin_label = "演示预热样本（非真实采集，仅用于闭环流程演示，不代表真实房价）"
+        caveats.insert(0, "⚠️ 该均价及其凭证来自本地演示预热脚本，是构造的演示样本，不是真实公开采集价，不可作为交易或数据质量依据")
     return {
         "community_id": c.id, "name": c.name, "district": c.district,
         "avg_price": c.avg_price, "price_low": c.price_low,
         "price_high": c.price_high, "confidence": c.confidence,
         "source": c.source, "price_origin": origin,
-        "origin_label": labels.get(origin, "尚无均价"),
+        "origin_label": origin_label,
+        "is_demo_seed": demo_price,
         "price_as_of": getattr(c, "price_as_of", "") or "",
         "price_ref_url": getattr(c, "price_ref_url", "") or "",
         "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
         "priority": ["user_verified", "crawled", "estimated", "none"],
         "quotes": [_quote_dict(q) for q in quotes],
-        "caveats": [
-            "实采价为公开汇总参考均价（挂牌 / 参考口径），不是成交价，不能作为交易依据",
-            "用户核实价优先级最高，爬虫与预估都不得覆盖",
-            "历史数据期的凭证会完整保留，但只把最新数据期的价回写主表",
-            "price_low / price_high 对实采行是页面给出的区间，对估算行是经验波动带",
-        ],
+        "caveats": caveats,
     }
 
 
 def _quote_dict(q) -> dict:
     return {
-        "id": q.id, "name": q.name, "district": q.district,
+        "id": q.id, "is_demo_seed": is_demo_quote(q),
+        "name": q.name, "district": q.district,
         "avg_price": q.avg_price, "price_low": q.price_low,
         "price_high": q.price_high, "listing_count": q.listing_count,
         "built_year": q.built_year, "price_kind": q.price_kind,

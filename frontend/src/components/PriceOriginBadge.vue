@@ -47,7 +47,7 @@
               <p class="po-url mono">{{ trace.price_ref_url }}</p>
             </section>
             <section>
-              <h5>原始采集凭证 <span class="mono">{{ trace.quotes.length }} 条</span></h5>
+              <h5>{{ trace.is_demo_seed ? '演示样本凭证（非真实采集）' : '原始采集凭证' }} <span class="mono">{{ trace.quotes.length }} 条</span></h5>
               <div v-if="trace.quotes.length" class="po-quotes">
                 <div v-for="q in trace.quotes" :key="q.id" class="po-quote">
                   <span class="po-tag mono">{{ q.as_of || '期未登记' }}</span>
@@ -103,7 +103,8 @@ const popStyle = ref({})
 let loaded = false
 let alive = true
 
-const label = computed(() => LABELS[props.origin] || '价格来源')
+const label = computed(() =>
+  trace.value?.is_demo_seed ? '演示样本' : (LABELS[props.origin] || '价格来源'))
 const priceWan = computed(() => {
   const p = trace.value?.avg_price
   return p == null ? '—' : `${(p / 10000).toFixed(1)} 万/㎡`

@@ -34,8 +34,15 @@
           数据期 <b class="mono">{{ info.price_as_of || '未登记' }}</b>
           <span class="px-sum-2">（样本 {{ info.price_sample_count || '—' }} 套）</span>
         </p>
+        <!-- 演示预热样本：价与凭证均为构造值，不能冒充公开汇总页实采 -->
+        <div class="px-row" v-if="info.is_demo_seed">
+          <div class="px-row-head">
+            <span>演示样本说明</span>
+          </div>
+          <p class="px-note">该均价与凭证由本地演示预热脚本构造，仅用于闭环流程演示，不是真实公开采集价，不能作为数据质量或交易依据。</p>
+        </div>
         <!-- 合规实采价：区间与来源页都来自公开汇总页 -->
-        <div class="px-row" v-if="info.price_origin === 'crawled'">
+        <div class="px-row" v-else-if="!info.is_demo_seed && info.price_origin === 'crawled'">
           <div class="px-row-head">
             <span>页面给出的价格区间</span>
             <span class="mono" v-if="info.price_low && info.price_high">
@@ -53,7 +60,7 @@
           </div>
           <p class="px-note">由用户纠错审核通过，或管理端人工录入 / 直接编辑产生，不套用公开汇总页的价格区间；逐字段改前改后见变更审计。</p>
         </div>
-        <div class="px-row">
+        <div class="px-row" v-if="!info.is_demo_seed">
           <div class="px-row-head"><span>{{ info.price_origin === 'crawled' ? '公开来源页（已脱敏）' : '网页来源页' }}</span></div>
           <p class="px-note mono">{{ info.price_ref_url || '无网页来源页：该价格由人工录入 / 核实，凭据保存在变更审计与纠错队列中' }}</p>
         </div>

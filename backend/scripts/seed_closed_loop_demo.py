@@ -52,6 +52,34 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _remark_demo_quotes(db: Session) -> int:
+    """把历史版本写入的演示凭证标注刷新为「非真实采集」口径（幂等）。
+
+    早期脚本用 ``file://seed/...`` / 「公开挂牌均价离线样本」等措辞，容易被
+    误读成真实公开采集。溯源接口现在按 signature 前缀识别演示样本并如实标注，
+    这里再把凭证自身的字段也刷成一致口径，避免评委从凭证详情看到占位来源。
+    """
+    rows = (
+        db.query(PriceQuote)
+        .filter(PriceQuote.signature.like("demo-seed-price-%"))
+        .all()
+    )
+    changed = 0
+    for q in rows:
+        new_site = "演示预热样本（非真实公开采集）"
+        new_url = "demo://seed/closed-loop-demo-sample"
+        new_snippet = f"[演示样本·非真实页面] {q.name} = {int(q.avg_price or 0)}"
+        if (q.source_site != new_site or q.source_url != new_url
+                or q.raw_snippet != new_snippet):
+            q.source_site = new_site
+            q.source_url = new_url
+            q.raw_snippet = new_snippet
+            changed += 1
+    if changed:
+        db.commit()
+    return changed
+
+
 def _seed_crawled_prices(db: Session, communities: list[Community]) -> int:
     """为若干小区补齐真实采集价与 PriceQuote 凭证（幂等）。"""
     existing = (
@@ -92,14 +120,14 @@ def _seed_crawled_prices(db: Session, communities: list[Community]) -> int:
             built_year=com.built_year,
             price_kind="listing",
             as_of="2026-11",
-            source_url="file://seed/web_pages/prices/demo_baseline.html",
-            source_site="公开挂牌均价离线样本",
+            source_url="demo://seed/closed-loop-demo-sample",
+            source_site="演示预热样本（非真实公开采集）",
             source_key="price_web",
             crawl_task_id=0,
             matched=True,
             applied=True,
             signature=f"demo-seed-price-{com.id}",
-            raw_snippet=f"<tr><td>{com.name}</td><td>{int(crawled_price)}</td></tr>",
+            raw_snippet=f"[演示样本·非真实页面] {com.name} = {int(crawled_price)}",
             captured_at=now - timedelta(hours=idx + 1),
         )
         db.add(quote)
@@ -347,6 +375,7 @@ def seed_closed_loop_demo(db: Session) -> dict:
 
     seeded = {
         "crawled_prices_added": _seed_crawled_prices(db, communities),
+        "demo_quotes_remarked": _remark_demo_quotes(db),
         "corrections_added": _seed_corrections(db, banks, communities),
         "data_edits_added": _seed_data_edits(db, banks, communities),
         "query_logs_added": _seed_query_logs(db),

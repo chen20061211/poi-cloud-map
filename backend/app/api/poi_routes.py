@@ -271,28 +271,39 @@ def community_price_explain(community_id: int, db: Session = Depends(get_db)):
     if c.avg_price is None:
         raise HTTPException(status_code=409, detail="该小区尚无均价，暂无可解释的构成")
 
+    from app.services.price_crawl_service import community_uses_demo_price
+
     origin = (getattr(c, "price_origin", "") or "")
     if origin in ("crawled", "user_verified"):
         as_of = getattr(c, "price_as_of", "") or ""
+        demo_price = community_uses_demo_price(db, c)
+        caveats = [
+            "该均价是真实采集 / 人工核实值，不是「公开基准 + 特征加权」生成的估算",
+            "实采价为公开汇总参考均价（挂牌 / 参考口径），人工核实价以现场或权威渠道核实为准，均非成交价、不能作为交易依据",
+            "来源页、数据期、样本套数与历次凭证见 GET /community/{id}/price-trace；人工改动见 GET /poi/edits/{type}/{id}",
+            "三层优先级：人工核实 > 合规实采 > 兜底预估，低优先级不会覆盖高优先级",
+        ]
+        if demo_price:
+            caveats.insert(
+                0, "⚠️ 该均价来自本地演示预热脚本，是构造的演示样本，不是真实采集价，不能作为数据质量或交易依据")
         return {
             "id": c.id, "name": c.name, "district": c.district,
             "avg_price": c.avg_price, "price_low": c.price_low,
             "price_high": c.price_high, "confidence": c.confidence,
             "source": c.source, "price_origin": origin,
             "mode": "observed",
-            "origin_label": ("公开汇总页合规采集的参考均价" if origin == "crawled"
+            "origin_label": ("⚠️ 演示预热样本（非真实采集，仅用于闭环演示）" if demo_price else
+                             "公开汇总页合规采集的参考均价" if origin == "crawled"
                              else "用户纠错审核通过，或管理端人工录入 / 直接编辑核实的真实价"),
+            "is_demo_seed": demo_price,
             "price_as_of": as_of,
             "price_ref_url": getattr(c, "price_ref_url", "") or "",
             "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
             "baseline": {"id": "PRICE-QUOTE", "as_of": as_of or "见原始凭证"},
-            "caveats": [
-                "该均价是真实采集 / 人工核实值，不是「公开基准 + 特征加权」生成的估算",
-                "实采价为公开汇总参考均价（挂牌 / 参考口径），人工核实价以现场或权威渠道核实为准，均非成交价、不能作为交易依据",
-                "来源页、数据期、样本套数与历次凭证见 GET /community/{id}/price-trace；人工改动见 GET /poi/edits/{type}/{id}",
-                "三层优先级：人工核实 > 合规实采 > 兜底预估，低优先级不会覆盖高优先级",
-            ],
-            "note": "真实价格无需拆解估算模型构造，故本接口返回来源与凭证说明",
+            "caveats": caveats,
+            "note": ("演示样本的均价由脚本构造，故本接口只返回来源与凭证说明"
+                     if demo_price else
+                     "真实价格无需拆解估算模型构造，故本接口返回来源与凭证说明"),
         }
 
     info = estate_service.explain_price(
