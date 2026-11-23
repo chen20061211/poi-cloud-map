@@ -301,3 +301,75 @@ def test_data_anomalies_detection(monkeypatch):
     assert len(dup_items) == 1 and dup_items[0]["name"] == "中国银行（西乡支行）"
     assert data["total"] == sum(data["summary"].values())
     assert feedback_service is not None and quality_service is not None
+
+
+def test_seed_closed_loop_demo_idempotent(monkeypatch):
+    """闭环演示预热脚本：写入非零闭环三数 + 凭证 + 编辑留痕 + 热点日志，重复执行幂等。"""
+    from app.models.poi import DataEdit, PriceQuote
+    from scripts.seed_closed_loop_demo import seed_closed_loop_demo
+
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        db.add_all([
+            Bank(poi_id=f"SB-{i}", name=f"演示银行{i}", city="深圳市", district="南山区",
+                 address=f"科技园{i}号", phone=f"0755-100000{i}", lng=113.94, lat=22.54, is_active=True)
+            for i in range(3)
+        ])
+        db.add_all([
+            Community(poi_id=f"SC-{i}", name=f"演示小区{i}", city="深圳市", district="南山区",
+                      address=f"科苑路{i}号", avg_price=65000.0 + i * 1000, source="estimated",
+                      lng=113.94, lat=22.54, is_active=True)
+            for i in range(10)
+        ])
+        db.commit()
+
+        first = seed_closed_loop_demo(db)
+        cl = first["closed_loop"]
+        assert first["seeded"]["crawled_prices_added"] == 5
+        assert first["seeded"]["corrections_added"] == 5
+        assert first["seeded"]["data_edits_added"] == 2
+        assert first["seeded"]["query_logs_added"] == 20
+
+        # 闭环三数全部非零，且估算占比 < 1.0
+        assert cl["corrections"]["total"] == 5
+        assert cl["corrections"]["approved"] == 3
+        assert cl["corrections"]["rejected"] == 1
+        assert cl["corrections"]["pending"] == 1
+        assert cl["corrections"]["review_acceptance_rate"] == 0.75
+        assert cl["corrections"]["adoption_rate"] == 0.6
+        assert cl["corrections"]["avg_review_minutes"] is not None
+        assert cl["corrections"]["avg_review_minutes"] > 0
+
+        assert cl["data"]["crawled_count"] == 5
+        assert cl["data"]["verified_count"] == 2
+        assert cl["data"]["real_price_count"] == 7
+        assert cl["data"]["estimated_price_ratio"] < 1.0
+        assert cl["feedback_loop"]["query_log_count"] >= 20
+        assert cl["feedback_loop"]["hot_district_count"] == 5
+        assert db.query(PriceQuote).count() == 5
+        assert db.query(DataEdit).count() == 2
+
+        # 再次执行严格幂等，不重复写入
+        second = seed_closed_loop_demo(db)
+        assert second["seeded"] == {
+            "crawled_prices_added": 0,
+            "corrections_added": 0,
+            "data_edits_added": 0,
+            "query_logs_added": 0,
+        }
+        assert second["closed_loop"]["corrections"]["total"] == 5
+        assert db.query(PriceQuote).count() == 5
+        assert db.query(DataEdit).count() == 2
+    finally:
+        db.close()
+
+    # 校验 HTTP 接口返回的闭环三数也全部非零
+    resp = client.get("/api/poi/stats/closed-loop")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["corrections"]["total"] == 5
+    assert body["corrections"]["review_acceptance_rate"] == 0.75
+    assert body["data"]["crawled_count"] == 5
+    assert body["data"]["real_price_count"] == 7
+    assert body["data"]["estimated_price_ratio"] < 1.0
