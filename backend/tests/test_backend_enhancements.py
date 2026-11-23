@@ -260,19 +260,30 @@ def test_crawl_task_sse_stream_terminal_and_404(monkeypatch):
 
 
 def test_data_anomalies_detection(monkeypatch):
-    """数据异常巡检能同时检出坐标异常、缺字段、异常均价与疑似重复四类问题。"""
+    """数据异常巡检：检出 4 类真异常，且不把不同支行 / 不同期数 / 相距较远点误报为重复。"""
     client, Session = _make_client_and_db(monkeypatch)
     db = Session()
     try:
         db.add_all([
+            # 1) 坐标无效 + 缺地址电话
             Bank(poi_id="BA-1", name="空坐标银行", city="深圳市", district="南山区",
                  address="", phone="", lng=0.0, lat=0.0, is_active=True),
-            Bank(poi_id="BA-2", name="招商银行（一期）", city="深圳市", district="南山区",
-                 address="深南大道1号", phone="123", lng=113.95, lat=22.54, is_active=True),
-            Bank(poi_id="BA-3", name="招商银行(二期)", city="深圳市", district="南山区",
-                 address="深南大道2号", phone="456", lng=113.95, lat=22.54, is_active=True),
-            Community(poi_id="CA-1", name="天价小区", city="深圳市", district="福田区",
+            # 2) 真重复：同区县 + 严格归一化同名（仅全半角括号差异）+ 坐标相距 < 50m
+            Bank(poi_id="BA-2", name="中国银行(西乡支行)", city="深圳市", district="宝安区",
+                 address="西乡大道1号", phone="123", lng=113.8800, lat=22.5700, is_active=True),
+            Bank(poi_id="BA-3", name="中国银行（西乡支行）", city="深圳市", district="宝安区",
+                 address="西乡大道1号", phone="123", lng=113.8801, lat=22.5700, is_active=True),
+            # 3) 负例：同区县不同支行（括号内容不同），绝不能判重复
+            Bank(poi_id="BA-4", name="中国银行(松岗支行)", city="深圳市", district="宝安区",
+                 address="松岗大道2号", phone="456", lng=113.8800, lat=22.5700, is_active=True),
+            # 4) 负例：严格同名但坐标相距 > 50m（约 500m），不算重复
+            Bank(poi_id="BA-5", name="中国银行(西乡支行)", city="深圳市", district="宝安区",
+                 address="西乡大道99号", phone="789", lng=113.8850, lat=22.5700, is_active=True),
+            # 5) 负例：一期 vs 二期不是重复，且含异常均价 + 缺地址
+            Community(poi_id="CA-1", name="万科城（一期）", city="深圳市", district="福田区",
                       address="", lng=114.05, lat=22.54, avg_price=999999.0, is_active=True),
+            Community(poi_id="CA-2", name="万科城(二期)", city="深圳市", district="福田区",
+                      address="梅林路2号", lng=114.05, lat=22.54, avg_price=65000.0, is_active=True),
         ])
         db.commit()
     finally:
@@ -281,9 +292,12 @@ def test_data_anomalies_detection(monkeypatch):
     resp = client.get("/api/poi/stats/anomalies")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["summary"]["invalid_coord"] >= 1
-    assert data["summary"]["missing_fields"] >= 2
+    assert data["summary"]["invalid_coord"] == 1
+    assert data["summary"]["missing_fields"] == 2
     assert data["summary"]["abnormal_price"] == 1
+    # 只有 BA-3 与 BA-2 命中真重复；松岗支行、相距 500m 的同名点、一期/二期均不误报
     assert data["summary"]["suspected_duplicate"] == 1
+    dup_items = [x for x in data["items"] if x["kind"] == "suspected_duplicate"]
+    assert len(dup_items) == 1 and dup_items[0]["name"] == "中国银行（西乡支行）"
     assert data["total"] == sum(data["summary"].values())
     assert feedback_service is not None and quality_service is not None

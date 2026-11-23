@@ -571,9 +571,11 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
     """数据质量异常自动巡检：坐标异常 / 关键字段缺失 / 均价异常 / 疑似跨源重复。
 
     公开只读，用于支撑「发现问题 → 人工编辑 / 停用 / 定向重抓」的数据治理闭环。
+    疑似重复判定采用严格档 ``normalize_poi_name``（保留括号内支行/期数信息，避免把
+    同区县不同支行误判为重复）+ 坐标接近（< 50m，任一侧无有效坐标时退化为仅按名称）。
     """
-    from app.core.text import normalize_poi_name_loose
-    from app.services.poi_service import _city_names, _visible
+    from app.core.text import normalize_poi_name
+    from app.services.poi_service import _city_names, _haversine, _visible
 
     city_names = _city_names(city) if city else ()
     summary = {
@@ -606,13 +608,20 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
             return True
         return not (73.0 <= x <= 135.0 and 3.0 <= y <= 54.0)
 
+    def _is_near(r1, r2, threshold_m: float = 50.0) -> tuple[bool, float | None]:
+        """判断两点是否坐标接近；任一侧坐标无效时返回 (True, None) 退化为仅按名称。"""
+        if _coord_invalid(r1.lng, r1.lat) or _coord_invalid(r2.lng, r2.lat):
+            return True, None
+        dist = _haversine(float(r1.lng), float(r1.lat), float(r2.lng), float(r2.lat))
+        return dist < threshold_m, dist
+
     for target_type, model in (("bank", Bank), ("community", Community)):
         q = _visible(db.query(model).filter(model.is_active.is_(True)), model)
         if city_names:
             q = q.filter(model.city.in_(city_names))
         rows = q.order_by(model.id.asc()).all()
 
-        seen_names: dict[tuple[str, str], object] = {}
+        seen_names: dict[tuple[str, str], list[object]] = {}
         for row in rows:
             if _coord_invalid(row.lng, row.lat):
                 _add("invalid_coord", target_type, row,
@@ -628,16 +637,25 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
                 if not (row.address or "").strip():
                     _add("missing_fields", target_type, row, "小区地址为空")
 
-            norm = normalize_poi_name_loose(row.name)
+            norm = normalize_poi_name(row.name)
             dist = (row.district or "").strip()
             if norm:
                 key = (dist, norm)
-                first = seen_names.get(key)
-                if first is None:
-                    seen_names[key] = row
-                else:
+                bucket = seen_names.setdefault(key, [])
+                matched_prev = None
+                matched_dist = None
+                for prev in bucket:
+                    near, d_m = _is_near(prev, row)
+                    if near:
+                        matched_prev = prev
+                        matched_dist = d_m
+                        break
+                if matched_prev is not None:
+                    dist_note = (f"且相距 {matched_dist:.1f}m"
+                                 if matched_dist is not None else "（坐标缺失按名称判定）")
                     _add("suspected_duplicate", target_type, row,
-                         f"与记录 #{first.id}（{first.name}）同区县归一化名相同，疑似跨源重复")
+                         f"与记录 #{matched_prev.id}（{matched_prev.name}）同区县同名{dist_note}，疑似重复")
+                bucket.append(row)
 
     total = sum(summary.values())
     return {
