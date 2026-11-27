@@ -19,19 +19,30 @@
           {{ ask.enabled ? '一句话·开' : '一句话查' }}
         </button>
         <input
+          ref="searchInpEl"
           v-model="search.keyword"
           class="search-inp"
           :placeholder="ask.enabled
             ? '说一句话，如：南山区均价5万以下、2000年后的小区'
-            : '搜索地址或名称，如：招商银行 / zs'"
+            : '搜索地址或名称，如：招商银行 / zs（按 / 快捷聚焦）'"
           :aria-label="ask.enabled ? '用一句话描述要找的银行或小区' : '按地址或名称搜索点位'"
           :title="ask.enabled
             ? '按 Enter 解析这句话；解析失败会自动降级，并在结果上方显示系统理解成了什么'
             : '检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口'"
-          @keyup.enter="doSearch"
-          @focus="search.open = search.results.length > 0 || !!search.error"
+          @keyup.enter="runSearch"
+          @focus="onSearchFocus"
         />
-        <button class="search-btn" :disabled="search.loading" :title="ask.enabled ? '解析并查询' : '搜索'" @click="doSearch">
+        <button
+          v-if="search.keyword"
+          type="button"
+          class="search-clear"
+          aria-label="清空搜索词"
+          title="清空搜索词"
+          @click="clearSearchInput"
+        >
+          ×
+        </button>
+        <button class="search-btn" :disabled="search.loading" :title="ask.enabled ? '解析并查询' : '搜索'" @click="runSearch">
           {{ search.loading ? (ask.enabled ? '解析中…' : '搜索中…') : (ask.enabled ? '解析' : '搜索') }}
         </button>
       </div>
@@ -44,6 +55,46 @@
       >
         <svg v-if="!locating" class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ locating ? '定位中…' : '我的位置' }}
       </button>
+
+      <!-- 快捷示例胶囊 + 本地搜索历史：输入框聚焦且尚无结果时出现，降低「一句话查」上手门槛 -->
+      <div
+        v-if="quickOpen && !search.keyword.trim() && !search.results.length && !search.error"
+        class="search-quick"
+        role="region"
+        aria-label="快捷示例与搜索历史"
+      >
+        <div class="sq-section">
+          <span class="sq-label">试试一句话查：</span>
+          <div class="sq-chips">
+            <button
+              v-for="q in quickAskExamples"
+              :key="q"
+              type="button"
+              class="sq-chip"
+              @mousedown.prevent="runQuickAsk(q)"
+            >
+              {{ q }}
+            </button>
+          </div>
+        </div>
+        <div v-if="searchHistory.length" class="sq-section">
+          <div class="sq-row-head">
+            <span class="sq-label">最近搜索：</span>
+            <button type="button" class="sq-clear" @mousedown.prevent="clearHistory">清空</button>
+          </div>
+          <div class="sq-chips">
+            <button
+              v-for="h in searchHistory"
+              :key="h"
+              type="button"
+              class="sq-chip hist"
+              @mousedown.prevent="runHistoryQuery(h)"
+            >
+              {{ h }}
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
       <ul v-if="search.open && (search.results.length || search.error)" class="search-drop" role="listbox" aria-label="搜索结果">
@@ -183,12 +234,36 @@
         </p>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
-        <p v-if="popup.data.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ popup.data.phone }}</p>
+        <p v-if="popup.data.phone">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>
+          <a v-if="telHref(popup.data.phone)" class="pop-tel" :href="telHref(popup.data.phone)">{{ popup.data.phone }}</a>
+          <span v-else>{{ popup.data.phone }}</span>
+        </p>
         <p v-if="popup.data.service_type"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5 12 4l8 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3.5 20.5h17"/></svg>{{ popup.data.service_type }}</p>
         <p v-if="popup.data.business_hours"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>{{ popup.data.business_hours }}</p>
         <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
-        <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
-        <button class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
+        <div class="popup-ops">
+          <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
+          <a
+            v-if="amapNavUrl(popup.data)"
+            class="mini-btn nav-link"
+            :href="amapNavUrl(popup.data)"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="打开高德地图导航到该网点"
+          >
+            导航
+          </a>
+          <button
+            class="mini-btn"
+            :title="isFavorite('bank', popup.data.id) ? '取消收藏' : '加入本地收藏夹'"
+            @click="onMapFav('bank', popup.data)"
+          >
+            {{ isFavorite('bank', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
+          </button>
+          <button class="mini-btn" title="复制名称、地址、电话与导航链接" @click="onCopyPopup('bank', popup.data)">复制卡片</button>
+          <button class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
+        </div>
       </template>
       <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
@@ -237,8 +312,36 @@
           <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
           <p v-if="popup.data.address" class="addr-line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         </div>
-        <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
-        <button class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
+        <FinanceScoreBadge v-if="popup.data?.id" :key="'fs-' + popup.data.id" :community-id="popup.data.id" />
+        <div class="popup-ops">
+          <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
+          <a
+            v-if="amapNavUrl(popup.data)"
+            class="mini-btn nav-link"
+            :href="amapNavUrl(popup.data)"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="打开高德地图导航到该小区"
+          >
+            导航
+          </a>
+          <button
+            class="mini-btn"
+            :title="isComparing(popup.data.id) ? '移出对比栏' : '加入小区并排 PK 对比'"
+            @click="onMapCompare(popup.data)"
+          >
+            {{ isComparing(popup.data.id) ? '✓ 已对比' : '＋ 对比' }}
+          </button>
+          <button
+            class="mini-btn"
+            :title="isFavorite('community', popup.data.id) ? '取消收藏' : '加入本地收藏'"
+            @click="onMapFav('community', popup.data)"
+          >
+            {{ isFavorite('community', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
+          </button>
+          <button class="mini-btn" title="复制名称、均价、地址与导航链接" @click="onCopyPopup('community', popup.data)">复制卡片</button>
+          <button class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
+        </div>
       </template>
     </div>
 
@@ -375,11 +478,17 @@
 <script setup>
 // 视图只负责「装配」：模板 + 样式 + 把逻辑模块导出的绑定解构出来。
 // 具体实现（地图生命周期 / 图层渲染 / 搜索 / 定位 / 信息卡 / 框选 / 热力图）见 ./map/useMapView.js
-import { ref } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import PriceExplain from '../components/PriceExplain.vue'
+import FinanceScoreBadge from '../components/FinanceScoreBadge.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
 import PoiEditDrawer from '../components/PoiEditDrawer.vue'
+import { useCity } from '../composables/useCity.js'
+import { useFavorites } from '../composables/useFavorites.js'
+import { useSearchHistory } from '../composables/useSearchHistory.js'
+import { useToast } from '../composables/useToast.js'
+import { amapNavUrl, telHref, formatShareText, copyText } from '../utils/mapActions.js'
 import { useMapView } from './map/useMapView.js'
 
 const bag = useMapView()
@@ -408,6 +517,7 @@ const {
   layerTotals,
   layers,
   loadPoints,
+  reloadForCity,
   loading,
   locate,
   locating,
@@ -425,6 +535,7 @@ const {
   pickResult,
   popup,
   resetView,
+  flyToCity,
   retry,
   retryNearby,
   search,
@@ -446,9 +557,92 @@ const {
   zoomPct,
 } = bag
 
-// 地图信息卡的编辑入口：与列表页共用元数据驱动的抽屉，保存后重拉点位，
-// 让标注、价格、气泡立刻反映新值（后端已失效地图缓存并写了新版本号）。
+// 地图信息卡的编辑入口 + 收藏/对比 + 快捷示例胶囊与搜索历史
 const edit = ref({ open: false, targetType: 'bank', item: {} })
+const quickOpen = ref(false)
+const searchInpEl = ref(null)
+const { currentDistricts } = useCity()
+const { isFavorite, toggleFavorite, isComparing, toggleCompare } = useFavorites()
+const { history: searchHistory, addHistory, clearHistory } = useSearchHistory()
+const { success: toastSuccess, info: toastInfo, warning: toastWarning, error: toastError } = useToast()
+
+const quickAskExamples = computed(() => {
+  const d0 = currentDistricts.value[0] || '南山区'
+  const d1 = currentDistricts.value[1] || '福田区'
+  return [
+    `${d0}均价5万以下小区`,
+    '2015年后建成的小区',
+    `${d1}招商银行`,
+    '物业费3元以下小区',
+  ]
+})
+
+function onSearchFocus() {
+  search.open = search.results.length > 0 || !!search.error
+  quickOpen.value = true
+}
+
+function runSearch() {
+  quickOpen.value = false
+  if (search.keyword.trim()) addHistory(search.keyword.trim())
+  doSearch()
+}
+
+function runQuickAsk(query) {
+  quickOpen.value = false
+  ask.enabled = true
+  search.keyword = query
+  addHistory(query)
+  doSearch()
+}
+
+function runHistoryQuery(query) {
+  quickOpen.value = false
+  search.keyword = query
+  doSearch()
+}
+
+function onMapFav(targetType, item) {
+  const added = toggleFavorite(targetType, item)
+  toastInfo(added ? `已收藏「${item.name}」` : `已取消收藏「${item.name}」`)
+}
+
+function onMapCompare(item) {
+  const res = toggleCompare(item)
+  if (res.action === 'full') toastWarning(`最多同时对比 ${res.max} 个小区`)
+  else if (res.action === 'added') toastSuccess(`已加入对比（${res.count}/3）`)
+  else if (res.action === 'removed') toastInfo(`已移出对比「${item.name}」`)
+}
+
+function clearSearchInput() {
+  search.keyword = ''
+  search.results = []
+  search.error = ''
+  search.open = false
+  ask.data = null
+  quickOpen.value = true
+  searchInpEl.value?.focus()
+}
+
+async function onCopyPopup(targetType, item) {
+  const ok = await copyText(formatShareText(targetType, item))
+  if (ok) toastSuccess('已复制位置卡片，可直接粘贴发给家人/同事')
+  else toastError('复制失败，请手动选中')
+}
+
+function onGlobalSlashKey(e) {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+  const tag = (e.target && e.target.tagName) || ''
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+  e.preventDefault()
+  searchInpEl.value?.focus()
+}
+
+function onDocClickCloseQuick(e) {
+  if (quickOpen.value && searchEl.value && !searchEl.value.contains(e.target)) {
+    quickOpen.value = false
+  }
+}
 
 function openMapEdit(targetType, item) {
   edit.value = { open: true, targetType, item }
@@ -458,6 +652,32 @@ function onMapPoiSaved() {
   edit.value.open = false
   loadPoints()
 }
+
+// 列表页点击「在地图上查看」：直接复用搜索命中定位（飞到点位并打开信息卡）
+function onFocusPoi(e) {
+  const item = e && e.detail
+  if (item && item.lng && item.lat) pickResult(item)
+}
+
+// 切换全局城市：清旧城点位/缓存、飞到新城中心并重新拉点。
+// 原实现只 flyToCity，地图仍显示上一座城市的点位——切城市=空数据观感的根因之一。
+function onCityChanged(e) {
+  reloadForCity(e && e.detail)
+}
+
+onMounted(() => {
+  window.addEventListener('poi:focus-poi', onFocusPoi)
+  window.addEventListener('poi:city-changed', onCityChanged)
+  document.addEventListener('click', onDocClickCloseQuick)
+  document.addEventListener('keydown', onGlobalSlashKey)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('poi:focus-poi', onFocusPoi)
+  window.removeEventListener('poi:city-changed', onCityChanged)
+  document.removeEventListener('click', onDocClickCloseQuick)
+  document.removeEventListener('keydown', onGlobalSlashKey)
+})
 
 </script>
 
@@ -493,6 +713,71 @@ function onMapPoiSaved() {
   border-color: var(--brand);
   background: var(--brand-50);
 }
+.popup-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.nav-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.pop-tel {
+  color: var(--brand);
+  text-decoration: none;
+}
+.pop-tel:hover { text-decoration: underline; }
+.search-clear {
+  flex-shrink: 0;
+  width: 26px;
+  height: 100%;
+  background: transparent;
+  color: var(--t3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.search-clear:hover { color: var(--t1); }
+.search-quick {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 36;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sq-section { display: flex; flex-direction: column; gap: 5px; }
+.sq-row-head { display: flex; justify-content: space-between; align-items: center; }
+.sq-label { font-size: 11.5px; font-weight: 600; color: var(--t3); }
+.sq-clear { background: transparent; color: var(--t3); font-size: 11px; padding: 0; }
+.sq-clear:hover { color: var(--danger); }
+.sq-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sq-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--brand);
+  background: rgba(37, 99, 235, 0.07);
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.sq-chip:hover { background: rgba(37, 99, 235, 0.14); }
+.sq-chip.hist {
+  color: var(--t2);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.sq-chip.hist:hover { color: var(--t1); border-color: var(--border-strong); }
 
 /* ============ 移动端（≤720px）============
    只覆盖断点内的取值，桌面端的浮层位置 / 尺寸一律不动。

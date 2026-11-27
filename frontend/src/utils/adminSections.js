@@ -26,6 +26,43 @@ export const ADMIN_SECTIONS = Object.freeze([
 export const ADMIN_SECTION_KEYS = Object.freeze(ADMIN_SECTIONS.map((s) => s.key))
 
 /**
+ * 管理工作台四分组：把 8 个分区按「用户要做的事」归拢，默认只展开一组，
+ * 普通访客不必面对 8 块长面板。每个分区必须恰好属于一个分组（有单测钉住），
+ * 否则会出现「某个功能在任何分组下都看不到」的静默丢功能。
+ */
+export const ADMIN_GROUPS = Object.freeze([
+  { key: 'review', label: '纠错审核', desc: '审核用户提交的纠错与新增申请（业务闭环核心）', sections: ['review', 'new'] },
+  { key: 'crawl', label: '数据采集', desc: '多源 POI 采集、房价采集与任务调度', sections: ['crawl', 'price'] },
+  { key: 'maintain', label: '数据维护', desc: '字段编辑留痕与已停用记录恢复', sections: ['edits', 'inactive'] },
+  { key: 'system', label: '授权与版本', desc: '管理令牌设置与数据版本留痕', sections: ['token', 'version'] },
+])
+
+export const ADMIN_GROUP_KEYS = Object.freeze(ADMIN_GROUPS.map((g) => g.key))
+export const DEFAULT_ADMIN_GROUP = 'review'
+
+/** 分区 → 所属分组；未知分区返回 null。 */
+export function groupOfSection(sectionKey) {
+  const g = ADMIN_GROUPS.find((x) => x.sections.includes(sectionKey))
+  return g ? g.key : null
+}
+
+/**
+ * 当前分组下某分区是否可见。'all' 为「全部展开」模式，兼容原 8 区滚动视图。
+ * 非法分组退回默认分组，保证页面永远至少有一组内容可见。
+ */
+export function isSectionVisible(activeGroup, sectionKey) {
+  if (activeGroup === 'all') return true
+  const group = ADMIN_GROUP_KEYS.includes(activeGroup) ? activeGroup : DEFAULT_ADMIN_GROUP
+  return groupOfSection(sectionKey) === group
+}
+
+/** 外部（进度胶囊 / 列表空态 / URL）传入的分组名清洗：只认已知分组与 'all'。 */
+export function normalizeAdminGroup(value) {
+  if (value === 'all' || ADMIN_GROUP_KEYS.includes(value)) return value
+  return DEFAULT_ADMIN_GROUP
+}
+
+/**
  * 清洗外部传入的锚点数据：丢掉没有 key / top 不是有限数的项，按 top 升序排列。
  * 排序是必需的——IntersectionObserver 回调、querySelectorAll 的结果都可能乱序，
  * 而「当前区」的判定本质是一次按位置的前缀匹配。

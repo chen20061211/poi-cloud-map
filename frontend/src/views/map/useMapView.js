@@ -16,6 +16,7 @@ import { useMapHeatmap } from './useMapHeatmap.js'
 import { useMapLocator } from './useMapLocator.js'
 import { useMapZoomSlider } from './useMapZoomSlider.js'
 import { describeError } from '../../utils/apiError.js'
+import { useCity } from '../../composables/useCity.js'
 import { loadAMap } from '../../utils/amap.js'
 import { createRequestGate } from '../../utils/requestGate.js'
 import { boundsToBbox } from '../../utils/mapBounds.js'
@@ -103,7 +104,10 @@ const nearby = reactive({
   collapsed: false, // 列表折叠（只留标题栏）：窄屏省空间，点击图钉命中时会自动展开
 })
 
-const city = '深圳'
+// 与全局城市状态联动：原先写死'深圳'，导致切城市后地图只飞视野、点位仍是深圳的。
+// 现用 useCity 的响应式 currentCity，请求与切换处理都读 .value。
+const { currentCity, currentCityMeta } = useCity()
+const city = currentCity
 const CENTER = [114.057868, 22.543099]
 // 当前视野读数（地图 moveend / zoomend 时同步）
 const view = reactive({ lng: CENTER[0], lat: CENTER[1], zoom: 12 })
@@ -449,9 +453,11 @@ async function initMap() {
   try {
     const AMap = await loadAMap()
     if (!map) {
+      const initialCenter = Array.isArray(currentCityMeta.value?.center)
+        ? currentCityMeta.value.center : CENTER
       map = new AMap.Map(mapEl.value, {
-        zoom: 12,
-        center: CENTER, // 深圳中心
+        zoom: currentCityMeta.value?.zoom || 12,
+        center: initialCenter, // 当前城市中心（含 localStorage 恢复的城市）
         viewMode: '2D',
         zooms: [ZOOM_MIN, ZOOM_MAX], // 允许到 20 级，最高级展开同坐标聚合簇
         // 素色底图，与纸面图志统一
@@ -525,7 +531,7 @@ async function fetchLayers(kinds, seq) {
   // 逐图层并发请求：两层首次开启时总耗时≈单层耗时，而非串行相加
   await Promise.all(kinds.map(async (kind) => {
     const cache = layerCache[kind]
-    const res = await fetchMapPointsConditional({ city, layers: kind }, cache.etag)
+    const res = await fetchMapPointsConditional({ city: city.value, layers: kind }, cache.etag)
     if (!pointsGate.isCurrent(seq)) return // 已有更新请求 / 组件已卸载，丢弃
     if (res.notModified) return // 304：数据未变，缓存与索引原样保留
     const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
@@ -583,6 +589,30 @@ async function loadPoints() {
   scheduleWarmup()
 }
 
+// 切换全局城市：清掉旧城市的点位缓存 / ETag / 聚类索引 / 高亮与框选，
+// 底图飞到新城中心后重新拉点。不清缓存会导致切城市仍显示旧城点位（ETag 还会命中 304）。
+function reloadForCity(meta) {
+  for (const k of ['bank', 'community']) {
+    layerCache[k] = { rows: [], etag: null, loaded: false }
+    clusterIndexes[k] = null
+    layerTotals[k] = 0
+  }
+  allBanks = []
+  allCommunities = []
+  clearMarkers()
+  clearHeatmap()
+  closePopup()
+  closeBox()
+  closeNearby()
+  highlightIds = null
+  const center = Array.isArray(meta?.center) ? meta.center : null
+  const zoom = meta?.zoom || 12
+  if (map && center) {
+    flyToCity(center, zoom)
+  }
+  loadPoints()
+}
+
 // 图层预热：首屏只请求「当前开启」的图层，另一层等浏览器空闲时再拉一次，
 // 数据进缓存并建好索引，但不渲染。用户点开另一层时就是纯本地渲染，
 // 感知上从「等一次网络往返」变成「瞬间出现」——弱网 / 演示现场尤其明显。
@@ -605,7 +635,7 @@ async function warmUpLayers() {
   for (const kind of targets) {
     const cache = layerCache[kind]
     try {
-      const res = await fetchMapPointsConditional({ city, layers: kind }, cache.etag)
+      const res = await fetchMapPointsConditional({ city: city.value, layers: kind }, cache.etag)
       if (res.notModified) continue
       const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
       cache.rows = rows
@@ -956,7 +986,14 @@ function toggleLayer(key) {
 
 function resetView() {
   if (map) {
-    map.setZoomAndCenter(12, CENTER)
+    const center = Array.isArray(currentCityMeta.value?.center) ? currentCityMeta.value.center : CENTER
+    map.setZoomAndCenter(currentCityMeta.value?.zoom || 12, center)
+  }
+}
+
+function flyToCity(center, zoom = 12) {
+  if (map && Array.isArray(center) && center.length === 2) {
+    map.setZoomAndCenter(Number(zoom) || 12, center)
   }
 }
 
@@ -1254,6 +1291,7 @@ function retry() {
     loadPoints,
     loadTimer,
     loading,
+    reloadForCity,
     locate,
     locateByIp,
     locateErrorText,
@@ -1301,6 +1339,7 @@ function retry() {
     renderRetryTimer,
     resetHighlight,
     resetView,
+    flyToCity,
     retry,
     retryNearby,
     scheduleRenderRetry,

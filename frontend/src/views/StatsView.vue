@@ -1,5 +1,34 @@
 <template>
   <div class="stats-view">
+    <!-- 视角切换：默认大众「生活洞察」，一键切「数据质量与闭环」（专业/评委视角） -->
+    <div class="mode-bar" role="tablist" aria-label="统计视角切换">
+      <div class="mode-tabs">
+        <button
+          type="button"
+          class="mode-tab"
+          :class="{ on: viewMode === 'public' }"
+          role="tab"
+          :aria-selected="viewMode === 'public'"
+          @click="viewMode = 'public'"
+        >
+          生活洞察
+        </button>
+        <button
+          type="button"
+          class="mode-tab"
+          :class="{ on: viewMode === 'pro' }"
+          role="tab"
+          :aria-selected="viewMode === 'pro'"
+          @click="viewMode = 'pro'"
+        >
+          数据质量与闭环
+        </button>
+      </div>
+      <span class="mode-hint">
+        {{ viewMode === 'public' ? '点击任意区县条目，可直接跳转列表查看该区详情' : '面向运维与评委：新鲜度、闭环三数与房价来源凭证' }}
+      </span>
+    </div>
+
     <!-- 加载 / 错误状态条 -->
     <div v-if="error" class="state-bar" role="alert">
       <span>{{ error }}</span>
@@ -7,8 +36,45 @@
     </div>
     <div v-else-if="loading" class="state-bar" role="status" aria-live="polite">正在加载统计数据…</div>
 
+    <!-- 大众视角顶部 3 张白话结论卡 -->
+    <div v-if="viewMode === 'public' && !loading && (bankDensity.length || priceDist.length || hotRegions.length)" class="insight-kpis">
+      <button
+        v-if="bankDensity.length"
+        type="button"
+        class="kpi-card clickable"
+        :title="`查看${top(bankDensity).label}银行网点列表`"
+        @click="jumpDistrict(top(bankDensity).label, 'bank')"
+      >
+        <span class="kpi-label">网点最密集</span>
+        <strong class="kpi-val">{{ top(bankDensity).label }}</strong>
+        <span class="kpi-sub">{{ top(bankDensity).count }} 家银行 · 点击查看 →</span>
+      </button>
+      <button
+        v-if="priceDist.length"
+        type="button"
+        class="kpi-card clickable"
+        :title="`查看${top(priceDist).label}价位的小区列表`"
+        @click="jumpPriceRange(top(priceDist).label)"
+      >
+        <span class="kpi-label">主流小区价位</span>
+        <strong class="kpi-val">{{ top(priceDist).label }}</strong>
+        <span class="kpi-sub">{{ top(priceDist).count }} 个小区 · 点击查看 →</span>
+      </button>
+      <button
+        v-if="hotRegions.length"
+        type="button"
+        class="kpi-card clickable"
+        :title="`查看${top(hotRegions).label}相关列表`"
+        @click="jumpDistrict(top(hotRegions).label, 'bank')"
+      >
+        <span class="kpi-label">大家最常搜</span>
+        <strong class="kpi-val">{{ top(hotRegions).label }}</strong>
+        <span class="kpi-sub">{{ top(hotRegions).count }} 次查询 · 点击查看 →</span>
+      </button>
+    </div>
+
     <div class="stats-grid">
-      <div class="stat-card" role="region" aria-label="银行网点密度（按区县）">
+      <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">
         <h4>银行网点密度（按区县）</h4>
         <div class="chart-sum" v-if="!loading && bankDensity.length">
           <span>合计 <b>{{ total(bankDensity) }}</b> 家</span>
@@ -26,7 +92,16 @@
             <div class="axis" aria-hidden="true" title="条形按本图最高值归一，右侧为占总量比例">
               <span v-for="(t, i) in axisTicks(bankDensity)" :key="i">{{ t }}</span>
             </div>
-            <div v-for="d in bankDensity" :key="d.district" class="bar-row" role="listitem">
+            <div
+              v-for="d in bankDensity"
+              :key="d.district"
+              class="bar-row clickable"
+              role="listitem"
+              tabindex="0"
+              :title="`点击查看${d.district}的银行网点列表`"
+              @click="jumpDistrict(d.district, 'bank')"
+              @keydown.enter.prevent="jumpDistrict(d.district, 'bank')"
+            >
               <span class="bar-label">{{ d.district }}</span>
               <div class="bar-track">
                 <div class="bar-fill bank" :style="{ width: barWidth(d.count, bankDensity) }"></div>
@@ -41,7 +116,7 @@
       </div>
 
       <!-- 小区价格分布：SVG 环图 + 联动图例 -->
-      <div class="stat-card" role="region" aria-label="小区价格分布">
+      <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="小区价格分布">
         <h4>小区价格分布</h4>
         <div class="chart-sum" v-if="!loading && priceDist.length">
           <span>合计 <b>{{ total(priceDist) }}</b> 个小区</span>
@@ -74,9 +149,12 @@
               <div
                 v-for="s in donutSegs"
                 :key="s.label"
-                class="legend-row"
+                class="legend-row clickable"
                 role="listitem"
-                :title="`${s.label}：${s.count} 个小区，占 ${s.pct}%`"
+                tabindex="0"
+                :title="`点击查看${s.label}的小区列表（${s.count} 个，占 ${s.pct}%）`"
+                @click="jumpPriceRange(s.label)"
+                @keydown.enter.prevent="jumpPriceRange(s.label)"
               >
                 <span class="lg-dot" :style="{ background: s.color }"></span>
                 <span class="lg-label">{{ s.label }}</span>
@@ -91,7 +169,7 @@
       </div>
 
       <!-- 查询热点区域：名次徽章 + 进度条 -->
-      <div class="stat-card" role="region" aria-label="查询热点区域">
+      <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="查询热点区域">
         <h4>查询热点区域</h4>
         <div class="chart-sum" v-if="!loading && hotRegions.length">
           <span>合计 <b>{{ total(hotRegions) }}</b> 次查询</span>
@@ -109,7 +187,16 @@
             <div class="axis" aria-hidden="true" title="条形按本图最高值归一，右侧为占总量比例">
               <span v-for="(t, i) in axisTicks(hotRegions)" :key="i">{{ t }}</span>
             </div>
-            <div v-for="(d, i) in hotRegions" :key="d.district" class="bar-row" role="listitem">
+            <div
+              v-for="(d, i) in hotRegions"
+              :key="d.district"
+              class="bar-row clickable"
+              role="listitem"
+              tabindex="0"
+              :title="`点击查看${d.district}的银行网点列表`"
+              @click="jumpDistrict(d.district, 'bank')"
+              @keydown.enter.prevent="jumpDistrict(d.district, 'bank')"
+            >
               <span class="rank-badge" :class="`r${i + 1}`" aria-hidden="true">{{ i + 1 }}</span>
               <span class="bar-label">{{ d.district }}</span>
               <div class="bar-track">
@@ -126,7 +213,7 @@
       </div>
 
       <!-- 数据质量与新鲜度：四维指标 + 14 天真实事件趋势 + 区县明细 -->
-      <div class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
+      <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
         <h4>数据质量与新鲜度</h4>
         <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算数据质量指标…</div>
         <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
@@ -182,7 +269,7 @@
       </div>
 
       <!-- 业务闭环三数：有留痕 → 有指标 -->
-      <div class="stat-card quality-card" role="region" aria-label="业务闭环量化指标">
+      <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="业务闭环量化指标">
         <h4>业务闭环量化指标</h4>
         <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算闭环指标…</div>
         <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
@@ -213,7 +300,7 @@
       </div>
 
       <!-- 房价数据来源构成 + 实采价格趋势：让「房价从哪来」可量化、可复核 -->
-      <div class="stat-card" role="region" aria-label="房价数据来源构成与实采趋势">
+      <div v-show="viewMode === 'pro'" class="stat-card" role="region" aria-label="房价数据来源构成与实采趋势">
         <h4>房价数据来源构成</h4>
         <div v-if="priceMetaLoading" class="state-bar" role="status" aria-live="polite">正在读取房价来源统计…</div>
         <p v-else-if="priceMetaError" class="empty">{{ priceMetaError }}</p>
@@ -250,30 +337,87 @@
             是参考均价而非成交价；点列表页价格旁的「实采价」徽章可查看原始凭证。
           </p>
         </template>
-        <p v-else class="empty">尚无房价来源统计，到「运营」触发一次房价采集即可查看</p>
+        <p v-else class="empty">尚无房价来源统计，到「管理工作台 → 数据采集」触发一次房价采集即可查看</p>
+      </div>
+
+      <!-- 数据异常自动巡检：发现问题 → 一键跳列表定位修复的数据治理闭环 -->
+      <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据异常自动巡检">
+        <h4>数据异常自动巡检</h4>
+        <div v-if="anomalyLoading" class="quality-note" role="status" aria-live="polite">正在巡检活跃点位数据质量…</div>
+        <div v-else-if="anomalyError" class="quality-note quality-error" role="alert">
+          <span>{{ anomalyError }}</span>
+          <button class="btn btn-ghost" @click="loadAnomalies">重试</button>
+        </div>
+        <template v-else-if="anomalies">
+          <div class="metric-row">
+            <div class="metric" title="经纬度缺失或超出中国大陆范围">
+              <span>坐标无效</span><b>{{ anomalies.summary?.invalid_coord ?? 0 }}</b>
+            </div>
+            <div class="metric" title="地址、电话或核心房产字段缺失">
+              <span>缺关键字段</span><b>{{ anomalies.summary?.missing_fields ?? 0 }}</b>
+            </div>
+            <div class="metric" title="均价超出合理区间">
+              <span>异常均价</span><b>{{ anomalies.summary?.abnormal_price ?? 0 }}</b>
+            </div>
+            <div class="metric" title="同区县、严格同名且距离小于 50 米的疑似重复记录">
+              <span>疑似重复</span><b>{{ anomalies.summary?.suspected_duplicate ?? 0 }}</b>
+            </div>
+          </div>
+          <div v-if="anomalies.items?.length" class="anomaly-list">
+            <div v-for="a in anomalies.items.slice(0, 8)" :key="`${a.kind}-${a.target_type}-${a.id}`" class="anomaly-row">
+              <span class="anom-tag" :class="a.kind">{{ anomalyLabel(a.kind) }}</span>
+              <span class="anom-name">{{ a.name || `#${a.id}` }}</span>
+              <span class="anom-reason">{{ a.reason }}</span>
+              <button
+                type="button"
+                class="link-btn anom-fix"
+                :title="`跳到列表页定位「${a.name}」并修复`"
+                @click="jumpFixAnomaly(a)"
+              >
+                去修复 →
+              </button>
+            </div>
+          </div>
+          <p v-else class="hint">当前城市未检出异常记录，数据健康度良好。</p>
+        </template>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, watch, onMounted } from 'vue'
+import { useCity } from '../composables/useCity.js'
 import {
   fetchBankDensity, fetchPriceDistribution, fetchHotRegions,
-  fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend,
+  fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend, fetchAnomalies,
 } from '../api/poi.js'
 import {
   pctRatio, fmtTime, freshLabel, topDistricts,
   trendPaths, trendDots as computeTrendDots,
-  priorityText as priorityLabel,
+  priorityText as priorityLabel, parsePriceRange,
 } from '../utils/qualityFormat.js'
 import { describeError } from '../utils/apiError.js'
 
+const { currentCity } = useCity()
+const viewMode = ref('public') // 'public' = 生活洞察 | 'pro' = 数据质量与闭环
 const bankDensity = ref([])
 const priceDist = ref([])
 const hotRegions = ref([])
 const loading = ref(false)
 const error = ref('')
+
+function jumpDistrict(district, type = 'bank') {
+  if (!district) return
+  window.dispatchEvent(new CustomEvent('poi:goto-list', { detail: { district, type } }))
+}
+
+function jumpPriceRange(label) {
+  const { priceMin, priceMax } = parsePriceRange(label)
+  window.dispatchEvent(new CustomEvent('poi:goto-list', {
+    detail: { type: 'community', district: '', priceMin, priceMax },
+  }))
+}
 
 // 新指标单独请求、单独三态：旧版后端没有这两个接口时，上面三张图照常可用，
 // 不会让整个统计页一起报错（与后端「统计服务不可用时降级」同一思路）。
@@ -288,6 +432,39 @@ const priceCoverage = ref(null)
 const priceTrendRows = ref([])
 const priceMetaLoading = ref(false)
 const priceMetaError = ref('')
+
+const anomalies = ref(null)
+const anomalyLoading = ref(false)
+const anomalyError = ref('')
+
+const ANOMALY_LABELS = {
+  invalid_coord: '坐标无效',
+  missing_fields: '缺字段',
+  abnormal_price: '异常均价',
+  suspected_duplicate: '疑似重复',
+}
+function anomalyLabel(kind) {
+  return ANOMALY_LABELS[kind] || kind
+}
+
+function jumpFixAnomaly(row) {
+  window.dispatchEvent(new CustomEvent('poi:goto-list', {
+    detail: { type: row.target_type || 'bank', district: '', keyword: row.name || '' },
+  }))
+}
+
+async function loadAnomalies() {
+  anomalyLoading.value = true
+  anomalyError.value = ''
+  try {
+    anomalies.value = await fetchAnomalies(currentCity.value || '深圳', 20)
+  } catch (e) {
+    anomalyError.value = '异常巡检加载失败：' + describeError(e)
+    anomalies.value = null
+  } finally {
+    anomalyLoading.value = false
+  }
+}
 
 const PRICE_COLORS = {
   user_verified: '#7c5cff', crawled: '#0d9488', estimated: '#e0a33e', none: '#94a3b8',
@@ -311,8 +488,9 @@ async function loadPriceMeta() {
   priceMetaLoading.value = true
   priceMetaError.value = ''
   try {
+    const city = currentCity.value || '深圳'
     const [coverage, trendData] = await Promise.all([
-      fetchPriceCoverage('深圳'), fetchPriceTrend('深圳'),
+      fetchPriceCoverage(city), fetchPriceTrend(city),
     ])
     priceCoverage.value = coverage
     priceTrendRows.value = trendData.items || []
@@ -325,19 +503,44 @@ async function loadPriceMeta() {
   }
 }
 
-onMounted(() => {
-  loadAll()
+// 专业视角（新鲜度 / 闭环三数 / 房价来源 / 异常巡检）按需懒加载：
+// 默认打开「生活洞察」只发 3 个轻量图表请求，切到「数据质量与闭环」才拉取 5 个重聚合接口，
+// 首屏并发请求量减少 60%+，页面秒开且不挤占单进程后端。
+const proLoaded = ref(false)
+function loadProPanels() {
+  proLoaded.value = true
   loadQuality()
   loadPriceMeta()
+  loadAnomalies()
+}
+
+onMounted(() => {
+  loadAll()
+  if (viewMode.value === 'pro') loadProPanels()
+})
+
+watch(viewMode, (mode) => {
+  if (mode === 'pro' && !proLoaded.value) loadProPanels()
+})
+
+watch(currentCity, () => {
+  loadAll()
+  if (viewMode.value === 'pro') {
+    loadProPanels()
+  } else {
+    // 切换城市后标记专业面板失效，下次点开专业视角时自动按新城市重拉
+    proLoaded.value = false
+  }
 })
 
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
+    const city = currentCity.value || '深圳'
     const [d1, d2, d3] = await Promise.all([
-      fetchBankDensity('深圳'),
-      fetchPriceDistribution('深圳'),
+      fetchBankDensity(city),
+      fetchPriceDistribution(city),
       fetchHotRegions(),
     ])
     bankDensity.value = d1.items || []
@@ -357,7 +560,7 @@ async function loadQuality() {
   qualityLoading.value = true
   qualityError.value = ''
   try {
-    const [f, c] = await Promise.all([fetchFreshness('深圳'), fetchClosedLoop()])
+    const [f, c] = await Promise.all([fetchFreshness(currentCity.value || '深圳'), fetchClosedLoop()])
     freshness.value = f
     loop.value = c
   } catch (e) {
@@ -736,7 +939,141 @@ const donutSegs = computed(() => {
 }
 .loop-detail b { color: var(--t1); white-space: nowrap; }
 
+/* 视角切换条 + 大众白话结论卡 + 可点击区县行 */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
+.mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.mode-tab {
+  padding: 6px 16px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t2);
+  background: transparent;
+  transition: all 0.16s ease;
+}
+.mode-tab:hover { color: var(--t1); }
+.mode-tab.on {
+  background: var(--brand-grad);
+  color: var(--brand-ink);
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+}
+.mode-hint {
+  font-size: 12px;
+  color: var(--t3);
+}
+.insight-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  text-align: left;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.kpi-card.clickable { cursor: pointer; }
+.kpi-card.clickable:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.1);
+}
+.kpi-label { font-size: 12px; color: var(--t3); font-weight: 500; }
+.kpi-val { font-size: 20px; font-weight: 700; color: var(--t1); line-height: 1.25; }
+.kpi-sub { font-size: 12px; color: var(--brand); }
+.bar-row.clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  transition: background 0.14s ease;
+}
+.bar-row.clickable:hover,
+.bar-row.clickable:focus-visible,
+.legend-row.clickable:hover,
+.legend-row.clickable:focus-visible {
+  background: rgba(37, 99, 235, 0.06);
+  outline: none;
+}
+.legend-row.clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  transition: background 0.14s ease;
+}
+.anomaly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.anomaly-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  font-size: 12px;
+}
+.anom-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  white-space: nowrap;
+}
+.anom-tag.invalid_coord,
+.anom-tag.abnormal_price {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--danger);
+}
+.anom-name { font-weight: 600; color: var(--t1); }
+.anom-reason { color: var(--t3); flex: 1; min-width: 140px; }
+.anom-fix {
+  background: transparent;
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0;
+  white-space: nowrap;
+}
+.anom-fix:hover { text-decoration: underline; }
+
 @media (max-width: 768px) {
+  .insight-kpis { grid-template-columns: minmax(0, 1fr); }
   /* 窄屏改单列，避免 minmax(320px) 造成横向溢出 */
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .bar-label { width: 56px; }

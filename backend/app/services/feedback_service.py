@@ -51,6 +51,27 @@ def submit_correction(db: Session, target_type: str, target_id: int | None,
                 "可能已被清理，请刷新页面后重新选择"
             )
 
+    # 幂等去重：防止用户双击或重复提交完全相同的 pending 纠错，避免队列污染与重复调 LLM
+    dup_q = db.query(Correction).filter(
+        Correction.status == "pending",
+        Correction.target_type == target_type,
+        Correction.field == field,
+        Correction.new_value == new_value,
+    )
+    if target_type in FEEDBACK_ONLY_TYPES:
+        dup_q = dup_q.filter(Correction.poi_name == poi_name)
+    else:
+        dup_q = dup_q.filter(Correction.target_id == target_id)
+    existing = dup_q.order_by(Correction.id.desc()).first()
+    if existing is not None:
+        return {
+            "id": existing.id,
+            "status": existing.status,
+            "ai_suggestion": existing.ai_suggestion or "",
+            "ai_source": "cached",
+            "deduplicated": True,
+        }
+
     assessment = ai_service.assess_correction(
         target_type, field, old_value, new_value, note
     )
@@ -67,6 +88,9 @@ def submit_correction(db: Session, target_type: str, target_id: int | None,
     )
     db.add(correction)
     db.commit()
+    # 新纠错入队不写 DataVersion，须主动失效统计短缓存，让 closed-loop 立刻反映新 pending 数
+    from app.services import stats_cache
+    stats_cache.invalidate_stats_cache()
     return {
         "id": correction.id,
         "status": correction.status,
@@ -110,6 +134,9 @@ def review_correction(db: Session, correction_id: int, approve: bool,
         c.reviewer = reviewer
         c.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
+        # 驳回不写 DataVersion，须主动失效统计短缓存，让采纳率与审核时长立刻更新
+        from app.services import stats_cache
+        stats_cache.invalidate_stats_cache()
         return {"id": c.id, "status": "rejected"}
 
     # 「新增 POI」类反馈不回写主表（改为触发重新抓取），applied=False 属预期结果
@@ -249,6 +276,12 @@ def _apply_correction(db: Session, c: Correction) -> bool:
     # 其它字段的核实留痕本来就完整保存在 corrections 审核队列里。
     if c.target_type == "community" and field == "avg_price":
         obj.source = "user_verified"
+        # 同步 price_origin，防止原 crawled 小区核实后被闭环指标同时计入 verified 与 crawled
+        obj.price_origin = "user_verified"
+        obj.price_as_of = datetime.now(timezone.utc).strftime("%Y-%m")
+    if field == "name" and hasattr(obj, "pinyin_initials"):
+        from app.services import search_service
+        obj.pinyin_initials, obj.pinyin_full = search_service.pinyin_forms(obj.name or "")
     obj.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     return True
 

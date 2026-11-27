@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import {
   TREND_W, TREND_H, TREND_PAD,
   trendGeometry, trendPaths, trendDots,
-  pctRatio, fmtTime, freshLabel, priorityText, topDistricts,
+  pctRatio, fmtTime, freshLabel, priorityText, topDistricts, parsePriceRange,
 } from '../src/utils/qualityFormat.js'
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8')
@@ -112,4 +112,13 @@ test('统计页两张新卡片具备独立三态，且不把完整率说成准�
   assert.match(view, /stale 优先，其次热点/)
   // 新指标失败不得清空原有三张图的数据
   assert.doesNotMatch(view, /qualityError[\s\S]{0,200}bankDensity\.value = \[\]/)
+})
+
+test('parsePriceRange 正确解析小区价格区间标签，供图数联动筛选使用', () => {
+  assert.deepEqual(parsePriceRange('3万以下'), { priceMin: '', priceMax: '30000' })
+  assert.deepEqual(parsePriceRange('3-5万'), { priceMin: '30000', priceMax: '50000' })
+  assert.deepEqual(parsePriceRange('5~8万/㎡'), { priceMin: '50000', priceMax: '80000' })
+  assert.deepEqual(parsePriceRange('10万以上'), { priceMin: '100000', priceMax: '' })
+  assert.deepEqual(parsePriceRange(''), { priceMin: '', priceMax: '' })
+  assert.deepEqual(parsePriceRange('未知区间'), { priceMin: '', priceMax: '' })
 })

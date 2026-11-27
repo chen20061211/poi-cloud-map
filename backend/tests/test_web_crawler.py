@@ -227,7 +227,7 @@ def test_deployment_hard_switch_overrides_ui(db_factory, monkeypatch):
 
 def test_registry_payload_declares_compliance():
     payload = registry.as_payload()
-    assert [x["key"] for x in payload["items"]] == ["amap", "web", "seed", "manual"]
+    assert [x["key"] for x in payload["items"]] == ["amap", "osm", "web", "seed", "manual"]
     assert payload["default"] == "web"
     web = next(x for x in payload["items"] if x["key"] == "web")
     assert any("robots" in c for c in web["compliance"])

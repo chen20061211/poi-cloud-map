@@ -308,13 +308,19 @@ def create_poi(db: Session, target_type: str, fields: dict,
                 created_at=_utcnow(), updated_at=_utcnow())
     for key, val in values.items():
         setattr(obj, key, val)
+    # 人工录入时即时生成拼音索引列，确保新录入点位立刻支持首字母/全拼搜索
+    if hasattr(obj, "pinyin_initials"):
+        from app.services import search_service
+        obj.pinyin_initials, obj.pinyin_full = search_service.pinyin_forms(obj.name or "")
+    from app.data.cities import city_province
+    resolved_province = city_province(values.get("city")) or "广东省"
     # JSONB 列显式给空列表，避免不同方言下 default 的序列化差异
     if target_type == "bank":
         obj.tags = []
-        obj.province = "广东省"
+        obj.province = resolved_province
     else:
         obj.facilities = []
-        obj.province = "广东省"
+        obj.province = resolved_province
         # 人工录入即人工核实价：优先级最高，不带估算模型的经验波动带。
         # source 沿用既有的 user_verified 取值，让 estate_service 的 force 重估
         # 与 price_crawl_service 的回写闸门都能显式识别；「人工录入」这一
@@ -405,6 +411,9 @@ def update_poi(db: Session, target_type: str, target_id: int, fields: dict,
 
     if target_type == "community" and any(c["field"] == "avg_price" for c in changes):
         _apply_price_verification(obj)
+    if any(c["field"] == "name" for c in changes) and hasattr(obj, "pinyin_initials"):
+        from app.services import search_service
+        obj.pinyin_initials, obj.pinyin_full = search_service.pinyin_forms(obj.name or "")
     obj.revision = current_revision + 1
     obj.updated_at = _utcnow()
 

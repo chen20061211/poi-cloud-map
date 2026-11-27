@@ -376,6 +376,111 @@ def test_seed_closed_loop_demo_idempotent(monkeypatch):
     assert body["data"]["estimated_price_ratio"] < 1.0
 
 
+def test_correction_dedup_cache_invalidation_and_price_origin_sync(monkeypatch):
+    """回归：重复待审纠错去重、提交/驳回即时失效统计缓存、实采价核实同步 price_origin 不双计。"""
+    client, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        com = Community(
+            poi_id="CR-1", name="华润城润府", city="深圳市", district="南山区",
+            address="大冲一路1号", avg_price=120000.0,
+            source="crawled", price_origin="crawled",
+            lng=113.95, lat=22.54, is_active=True,
+        )
+        db.add(com)
+        db.commit()
+        cid_com = com.id
+    finally:
+        db.close()
+
+    # 1) 预热 closed-loop 缓存
+    r0 = client.get("/api/poi/stats/closed-loop")
+    assert r0.status_code == 200
+    assert r0.json()["corrections"]["total"] == 0
+    assert r0.json()["data"]["crawled_count"] == 1
+    assert r0.json()["data"]["verified_count"] == 0
+
+    # 2) 提交纠错 + 重复提交同一条 → 去重不产生双条，且 closed-loop 立刻反映 pending=1
+    payload = {
+        "target_type": "community", "target_id": cid_com,
+        "poi_name": "华润城润府", "field": "avg_price",
+        "old_value": "120000", "new_value": "125000", "note": "成交价核实",
+    }
+    s1 = client.post("/api/poi/corrections", json=payload)
+    assert s1.status_code == 200
+    s2 = client.post("/api/poi/corrections", json=payload)
+    assert s2.status_code == 200
+    assert s2.json()["id"] == s1.json()["id"]
+    assert s2.json().get("deduplicated") is True
+
+    r1 = client.get("/api/poi/stats/closed-loop")
+    assert r1.json()["corrections"]["total"] == 1
+    assert r1.json()["corrections"]["pending"] == 1
+
+    # 2b) 公开回执状态查询（无需管理令牌）
+    st1 = client.get(f"/api/poi/corrections/{s1.json()['id']}/status")
+    assert st1.status_code == 200
+    assert st1.json()["status"] == "pending"
+    assert st1.json()["poi_name"] == "华润城润府"
+    assert client.get("/api/poi/corrections/999999/status").status_code == 404
+
+    # 3) 审核通过 → source 与 price_origin 同步变为 user_verified，不再同时计入 crawled 导致双计
+    rev = client.post(
+        f"/api/poi/corrections/{s1.json()['id']}/review",
+        json={"approve": True, "reviewer": "admin"},
+    )
+    assert rev.status_code == 200
+    r2 = client.get("/api/poi/stats/closed-loop")
+    data = r2.json()["data"]
+    assert data["verified_count"] == 1
+    assert data["crawled_count"] == 0
+    assert data["real_price_count"] == 1
+    assert data["real_price_ratio"] <= 1.0
+
+    # 4) 再提交一条并驳回 → 统计缓存立刻失效，rejected 立即为 1
+    s3 = client.post("/api/poi/corrections", json={
+        "target_type": "community", "target_id": cid_com,
+        "poi_name": "华润城润府", "field": "property_fee",
+        "old_value": "", "new_value": "9.9", "note": "待驳回",
+    })
+    assert s3.status_code == 200
+    rej = client.post(
+        f"/api/poi/corrections/{s3.json()['id']}/review",
+        json={"approve": False, "reviewer": "admin"},
+    )
+    assert rej.status_code == 200
+    r3 = client.get("/api/poi/stats/closed-loop")
+    assert r3.json()["corrections"]["rejected"] == 1
+
+
+def test_manual_edit_refreshes_pinyin(monkeypatch):
+    """回归：人工录入与改名自动刷新拼音索引列，确保立刻支持拼音搜索。"""
+    from app.services import edit_service
+
+    _, Session = _make_client_and_db(monkeypatch)
+    db = Session()
+    try:
+        created = edit_service.create_poi(
+            db, "bank",
+            {"name": "平安银行科技园支行", "district": "南山区", "lng": 113.94, "lat": 22.54},
+            reason="测试拼音生成",
+        )
+        row = db.get(Bank, created["item"]["id"])
+        assert row.pinyin_initials.startswith("payh")
+        assert "pinganyinhang" in row.pinyin_full
+
+        edit_service.update_poi(
+            db, "bank", row.id,
+            {"name": "招商银行后海支行"},
+            reason="测试改名刷新拼音",
+        )
+        db.refresh(row)
+        assert row.pinyin_initials.startswith("zsyh")
+        assert "zhaoshangyinhang" in row.pinyin_full
+    finally:
+        db.close()
+
+
 def test_demo_price_never_impersonates_real_crawl(monkeypatch):
     """演示预热的均价/凭证必须在溯源与解释里如实标注为非真实采集，不能冒充合规实采价。"""
     from app.models.poi import PriceQuote

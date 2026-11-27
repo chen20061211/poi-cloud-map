@@ -30,7 +30,6 @@
   min-width: 0;
   height: 42px;
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px) saturate(130%);
 
   border: 1px solid rgba(203, 213, 225, 0.85);
   border-radius: 12px;
@@ -240,7 +239,6 @@
   padding: 0 14px;
   border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px) saturate(125%);
 
   border: 1px solid rgba(203, 213, 225, 0.85);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.06);
@@ -740,7 +738,6 @@
   font-size: 11px;
   color: var(--t2);
   background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(6px);
 
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
@@ -779,7 +776,6 @@
   flex-direction: column;
   align-items: center;
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(8px);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   padding: 6px;
@@ -895,7 +891,6 @@
   bottom: 120px;
   right: 20px;
   background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(8px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px;

@@ -5,6 +5,16 @@
       <div class="tabs" role="tablist" aria-label="数据类型切换">
         <button class="tab" :class="{ on: type === 'bank' }" :aria-pressed="type === 'bank'" role="tab" @click="switchType('bank')">银行网点</button>
         <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" @click="switchType('community')">小区</button>
+        <button
+          type="button"
+          class="tab fav-filter-tab"
+          :class="{ on: onlyFavorites }"
+          :aria-pressed="onlyFavorites"
+          title="只查看已收藏的银行或小区"
+          @click="onlyFavorites = !onlyFavorites"
+        >
+          ★ 我的收藏<template v-if="favCountForType"> ({{ favCountForType }})</template>
+        </button>
       </div>
       <div class="filters">
         <input v-model="keyword" class="inp" placeholder="搜索名称 / 地址" aria-label="按名称或地址搜索" @keyup.enter="applyFilters" />
@@ -28,29 +38,40 @@
         </button>
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
         <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV（后端全量，导出当前区县全部记录）`">导出 CSV</a>
-        <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
-        <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
+        <button
+          type="button"
+          class="btn btn-ghost manage-toggle"
+          :class="{ on: manageMode }"
+          :aria-pressed="manageMode"
+          title="展开或收起管理端操作（人工录入、批量导入、批量停用与直接编辑）"
+          @click="manageMode = !manageMode"
+        >
+          {{ manageMode ? '退出管理操作' : '管理编辑' }}
+        </button>
+        <template v-if="manageMode">
+          <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
+          <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
+        </template>
       </div>
     </div>
 
-    <!-- 列表式查询入口说明：老师追问「编辑入口在哪里、列表式查询入口在哪里」，
-         把两条路径直接写在列表上方，评委不用猜。管理端可直接编辑，用户侧走纠错审核。 -->
-    <div class="list-guide" role="note">
-      <span class="guide-tag">列表式查询</span>
-      <span>按上方条件筛选 / 排序 / 分页查看，或导出 CSV；勾选多条后可</span>
-      <strong>批量停用</strong>
-      <span>或</span>
-      <strong>导出选中</strong>
-      <span>；每条记录均可</span>
-      <strong>直接编辑</strong>
-      <span>（管理端，逐字段留痕）或</span>
-      <strong>提交纠错</strong>
-      <span>（用户侧，进入审核队列）。数据来源在编辑抽屉中可查。</span>
+    <!-- 首次使用一次性引导条（介绍收藏与小区对比，点「知道了」后持久化关闭） -->
+    <div v-if="showFeatureTip" class="feature-tip" role="note">
+      <span>
+        <strong>小技巧：</strong>每张卡片都可点 <b>☆ 收藏</b>（免登录本机保存）；小区卡片点 <b>＋ 对比</b> 最多可并排 PK 3 个小区的均价与金融便利度。
+      </span>
+      <button type="button" class="btn btn-ghost tip-ok" @click="dismissFeatureTip">知道了</button>
     </div>
 
-    <!-- 批量操作条：放在滚动区之外（列表本身是内部滚动容器），
-         翻卡片时它不会被滚走，选中状态随时可见可操作。 -->
-    <div v-if="!loading && !error && items.length" class="bulk-bar">
+    <!-- 精简引导条：大众看到的是「筛选 / 地图定位 / 纠错」，开启管理编辑后可批量处理 -->
+    <div class="list-guide" role="note">
+      <span class="guide-tag">{{ manageMode ? '管理模式' : '快捷提示' }}</span>
+      <span v-if="!manageMode">可按区县、价格、年代筛选排序；点击卡片「在地图上查看」可直达定位，发现信息有误可直接点「纠错 / 补充」。</span>
+      <span v-else>已展开管理操作：支持勾选多条<strong>批量停用</strong>或<strong>导出选中</strong>，以及单条<strong>直接编辑</strong>（逐字段留痕）与 CSV 批量导入。</span>
+    </div>
+
+    <!-- 批量操作条：仅管理编辑模式展开，减少普通用户的视觉噪音 -->
+    <div v-if="manageMode && !loading && !error && items.length" class="bulk-bar">
       <label class="bulk-check">
         <input
           type="checkbox"
@@ -106,21 +127,39 @@
         <p>{{ error }}</p>
         <button class="btn btn-ghost" title="重新加载列表" @click="load">重试</button>
       </div>
-      <!-- 空态：不只说「没有」，也给两条能马上走通的路（清条件 / 去采集） -->
-      <div v-else-if="!items.length" class="state-block empty">
-        <p class="empty-title">还没有找到相关{{ type === 'bank' ? '银行网点' : '小区' }}</p>
-        <p class="empty-sub">试试调整筛选条件，或到「数据运营」触发一次抓取</p>
+      <!-- 空态：不只说「没有」，也给两条能马上走通的路（清条件 / OSM 零额度一键采集） -->
+      <div v-else-if="!displayItems.length" class="state-block empty">
+        <p class="empty-title">
+          {{ onlyFavorites
+            ? `还没有收藏任何${type === 'bank' ? '银行网点' : '小区'}`
+            : `当前城市「${currentCity}」暂无相关${type === 'bank' ? '银行网点' : '小区'}` }}
+        </p>
+        <p class="empty-sub">
+          {{ onlyFavorites
+            ? '在列表或地图弹窗点击「☆ 收藏」即可加入收藏夹（免登录，自动保存在本机）'
+            : (manageMode
+              ? '试试清空筛选条件，或直接用 OpenStreetMap 开源零额度一键采集该城市数据'
+              : '试试清空筛选条件、切换回深圳主库，或直接反馈补充您想查的网点/小区') }}
+        </p>
         <div class="empty-actions">
-          <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
-          <button class="btn btn-primary" title="切到数据运营页，触发一次采集" @click="gotoAdmin">去运营页触发采集</button>
+          <button v-if="onlyFavorites" class="btn btn-primary" @click="onlyFavorites = false">查看全部列表</button>
+          <template v-else-if="manageMode">
+            <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
+            <button class="btn btn-primary" title="切到管理工作台并预选 OpenStreetMap 零额度源" @click="gotoAdminOsm">用 OSM 零额度一键采集</button>
+          </template>
+          <template v-else>
+            <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
+            <button v-if="currentCity !== '深圳'" class="btn btn-ghost" @click="selectCity('深圳')">切回深圳主库</button>
+            <button class="btn btn-primary" title="无需权限，直接提交想补充的银行或小区" @click="openPublicFeedback">＋ 反馈补充网点</button>
+          </template>
         </div>
       </div>
       <!-- 数据 -->
       <template v-else>
-        <div v-for="item in items" :key="item.id" class="card" :class="[type, { on: isSelected(item.id) }]" role="listitem">
+        <div v-for="item in displayItems" :key="item.id" class="card" :class="[type, { on: isSelected(item.id) }]" role="listitem">
           <div class="card-head">
-            <!-- 单条勾选：不改变卡片原有的点击行为，只有复选框参与批量选择 -->
-            <label class="row-check" :title="`选择「${item.name}」`">
+            <!-- 单条勾选：仅管理编辑模式显示，普通用户界面更干净 -->
+            <label v-if="manageMode" class="row-check" :title="`选择「${item.name}」`">
               <input
                 type="checkbox"
                 :checked="isSelected(item.id)"
@@ -144,7 +183,11 @@
                                 :as-of="item.price_as_of" compact />
             </span>
           </div>
-          <p class="c-addr" v-if="item.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ item.address }}</p>
+          <p class="c-addr" v-if="item.address">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>
+            <span>{{ item.address }}</span>
+            <button type="button" class="copy-chip" title="复制地址" @click="copyAddress(item)">复制</button>
+          </p>
           <!-- 周边配套：由高德 place/around 按小区坐标 1km 内抓取 -->
           <div v-if="type === 'community' && item.facilities && item.facilities.length" class="c-fac">
             <span v-for="f in item.facilities.slice(0, 5)" :key="f.type + f.name" class="c-tag" :title="`${f.type}：${f.name}${f.distance ? ' · ' + formatDistance(f.distance) : ''}`">
@@ -152,20 +195,73 @@
             </span>
           </div>
           <div class="c-meta">
-            <span v-if="type === 'bank' && item.phone"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ item.phone }}</span>
+            <a
+              v-if="type === 'bank' && item.phone && telHref(item.phone)"
+              class="tel-link"
+              :href="telHref(item.phone)"
+              title="点击拨打电话"
+            >
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>{{ item.phone }}
+            </a>
             <span v-else-if="type === 'community' && item.built_year"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 5v15.5M5 20.5h14M15 9h3.5v11.5M8.5 7h3M8.5 10.5h3M8.5 14h3"/></svg>{{ item.built_year }}年</span>
-            <button class="link-btn" :title="`直接编辑「${item.name}」的字段（管理端，逐字段留痕）`" @click="openEdit(item)">编辑</button>
+            <button
+              v-if="item.lng && item.lat"
+              type="button"
+              class="link-btn locate-btn"
+              :title="`在地图上定位「${item.name}」并打开详情卡`"
+              @click="focusOnMap(item)"
+            >
+              在地图上查看
+            </button>
+            <a
+              v-if="amapNavUrl(item)"
+              class="link-btn"
+              :href="amapNavUrl(item)"
+              target="_blank"
+              rel="noopener noreferrer"
+              :title="`打开高德地图导航到「${item.name}」`"
+            >
+              导航
+            </a>
+            <button
+              type="button"
+              class="link-btn"
+              title="复制名称、地址与导航链接（方便发给家人或同事）"
+              @click="copyCard(item)"
+            >
+              复制卡片
+            </button>
+            <button
+              type="button"
+              class="link-btn fav-btn"
+              :class="{ on: isFavorite(type, item.id) }"
+              :title="isFavorite(type, item.id) ? '取消收藏' : '加入本地收藏夹（免登录）'"
+              @click="onToggleFav(item)"
+            >
+              {{ isFavorite(type, item.id) ? '★ 已收藏' : '☆ 收藏' }}
+            </button>
+            <button
+              v-if="type === 'community'"
+              type="button"
+              class="link-btn cmp-btn"
+              :class="{ on: isComparing(item.id) }"
+              :title="isComparing(item.id) ? '移出小区对比栏' : '加入小区并排 PK 对比（最多 3 个）'"
+              @click="onToggleCompare(item)"
+            >
+              {{ isComparing(item.id) ? '✓ 已选对比' : '＋ 对比' }}
+            </button>
+            <button v-if="manageMode" class="link-btn" :title="`直接编辑「${item.name}」的字段（管理端，逐字段留痕）`" @click="openEdit(item)">编辑</button>
             <button class="link-btn" :title="`对「${item.name}」提交纠错或补充`" @click="openFeedback(item)">纠错 / 补充</button>
           </div>
-          <!-- 价格构成：列表里也能就地拆开看（基准 / 特征 / 区间 / 可信度），
-               放在卡片末尾，避免打断「名称 → 价格 → 地址」的主视线 -->
+          <!-- 金融便利度评分 + 价格构成：小区卡片专属决策双组件，按需展开不阻塞列表加载 -->
+          <FinanceScoreBadge v-if="type === 'community'" :community-id="item.id" />
           <PriceExplain v-if="type === 'community' && item.avg_price" :community-id="item.id" />
         </div>
       </template>
     </div>
 
-    <!-- 分页 -->
-    <div class="pager" v-if="total > pageSize" role="navigation" aria-label="分页">
+    <!-- 分页（查看本地收藏夹时隐藏服务端分页） -->
+    <div class="pager" v-if="!onlyFavorites && total > pageSize" role="navigation" aria-label="分页">
       <button class="btn btn-ghost" :disabled="page <= 1 || loading" title="上一页" @click="page--; load()">上一页</button>
       <span class="page-info">{{ page }} / {{ Math.ceil(total / pageSize) }}（共 {{ total }} 条）</span>
       <button class="btn btn-ghost" :disabled="page >= Math.ceil(total / pageSize) || loading" title="下一页" @click="page++; load()">下一页</button>
@@ -219,13 +315,15 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
-  fetchBanks, fetchCommunities, submitCorrection, exportUrl, setPoiActive,
+  fetchBanks, fetchCommunities, submitCorrection, exportUrl, setPoiActive, getAdminToken,
 } from '../api/poi.js'
 import { describeError } from '../utils/apiError.js'
 import { createRequestGate } from '../utils/requestGate.js'
 import { useToast } from '../composables/useToast.js'
+import { useCity } from '../composables/useCity.js'
+import { useFavorites } from '../composables/useFavorites.js'
 import { toCsv, downloadCsv } from '../utils/csvExport.js'
 import {
   chunk, summarizeBatch, batchErrorText, progressLabel, DEFAULT_BATCH_SIZE,
@@ -233,16 +331,25 @@ import {
 import {
   formatMoney, formatPrice, formatDistance, formatWan,
 } from '../utils/formatUnits.js'
+import { amapNavUrl, telHref, formatShareText, copyText } from '../utils/mapActions.js'
 import PriceExplain from '../components/PriceExplain.vue'
+import FinanceScoreBadge from '../components/FinanceScoreBadge.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
 import PoiEditDrawer from '../components/PoiEditDrawer.vue'
 import PoiImportDialog from '../components/PoiImportDialog.vue'
 
+const props = defineProps({
+  initialFilter: { type: Object, default: null },
+})
+const emit = defineEmits(['filter-applied'])
+
 // load 的请求门闩：切换筛选 / 翻页 / 切回页面时，只保留最后一次请求的响应
 const listGate = createRequestGate()
 
 const type = ref('bank')
+// 已设置管理令牌时默认展开管理编辑，普通访客默认干净视角，一键可切换
+const manageMode = ref(!!getAdminToken())
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -257,14 +364,71 @@ const yearMax = ref('')
 const sortBy = ref('')
 const order = ref('asc')
 
-// 导出与当前区县筛选保持一致；CSV 内含房价来源字段，便于线下核对
-const exportHref = computed(() => exportUrl(
-  type.value === 'bank' ? 'banks' : 'communities',
-  { district: district.value || undefined },
+const { currentCity, currentDistricts: DISTRICTS, selectCity } = useCity()
+
+// 首次使用一次性引导（localStorage 记住关闭状态，不打扰老用户）
+const FEATURE_TIP_KEY = 'poiYuntuFeatureTipSeen:v1'
+const showFeatureTip = ref(
+  typeof localStorage === 'undefined' ? false : localStorage.getItem(FEATURE_TIP_KEY) !== '1',
+)
+function dismissFeatureTip() {
+  showFeatureTip.value = false
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(FEATURE_TIP_KEY, '1')
+  } catch { /* ignore */ }
+}
+
+function openPublicFeedback() {
+  window.dispatchEvent(new CustomEvent('poi:open-feedback'))
+}
+const {
+  favorites, isFavorite, toggleFavorite, isComparing, toggleCompare,
+} = useFavorites()
+const onlyFavorites = ref(false)
+const favCountForType = computed(() => favorites.value.filter((f) => f.type === type.value).length)
+// 修复跨页收藏 Bug：开启「我的收藏」时直接渲染本地持久化的全量收藏快照，
+// 即使收藏的点位在第 5 页或其他城市也能立刻看到、定位、对比或导航。
+const displayItems = computed(() => (
+  onlyFavorites.value
+    ? favorites.value.filter((f) => f.type === type.value)
+    : items.value
 ))
 
-// 深圳市行政区划，与后端 district 字段取值保持一致
-const DISTRICTS = ['南山区', '福田区', '罗湖区', '宝安区', '龙岗区', '龙华区', '盐田区', '坪山区', '光明区']
+async function copyAddress(item) {
+  const ok = await copyText(`${item.name || ''} ${item.address || ''}`.trim())
+  showToast(ok ? 'success' : 'error', ok ? '已复制地址' : '复制失败，请手动选中')
+}
+
+async function copyCard(item) {
+  const ok = await copyText(formatShareText(type.value, item))
+  showToast(ok ? 'success' : 'error', ok ? '已复制位置卡片，可直接粘贴发给微信/同事' : '复制失败')
+}
+
+function onToggleFav(item) {
+  const added = toggleFavorite(type.value, item)
+  showToast('info', added ? `已收藏「${item.name}」` : `已取消收藏「${item.name}」`)
+}
+
+function onToggleCompare(item) {
+  const res = toggleCompare(item)
+  if (res.action === 'full') {
+    showToast('warning', `最多同时对比 ${res.max} 个小区，请先移除一个`)
+  } else if (res.action === 'added') {
+    showToast('success', `已加入对比（${res.count}/3），点左下角「开始对比」查看 PK`)
+  } else if (res.action === 'removed') {
+    showToast('info', `已移出对比「${item.name}」`)
+  }
+}
+
+function gotoAdminOsm() {
+  window.dispatchEvent(new CustomEvent('poi:goto-admin', { detail: { group: 'crawl', source: 'osm' } }))
+}
+
+// 导出与当前城市/区县筛选保持一致；CSV 内含房价来源字段，便于线下核对
+const exportHref = computed(() => exportUrl(
+  type.value === 'bank' ? 'banks' : 'communities',
+  { city: currentCity.value || undefined, district: district.value || undefined },
+))
 
 // 排序选项：取值必须在后端 sort_by 白名单内，否则会被回退为主键排序
 const SORT_OPTIONS = {
@@ -348,7 +512,41 @@ function refreshOnFocus() {
   if (document.visibilityState === 'visible') load()
 }
 
+function applyInitialFilter(f) {
+  if (!f) return
+  if (f.type === 'bank' || f.type === 'community') type.value = f.type
+  if (typeof f.district === 'string') district.value = f.district
+  if (typeof f.keyword === 'string') keyword.value = f.keyword
+  if (typeof f.priceMin === 'string') priceMin.value = f.priceMin
+  if (typeof f.priceMax === 'string') priceMax.value = f.priceMax
+  onlyFavorites.value = false
+  page.value = 1
+  emit('filter-applied')
+}
+
+function focusOnMap(item) {
+  window.dispatchEvent(new CustomEvent('poi:focus-poi', {
+    detail: { ...item, type: type.value },
+  }))
+}
+
+watch(
+  () => props.initialFilter,
+  (f) => {
+    if (!f) return
+    applyInitialFilter(f)
+    load()
+  },
+)
+
+watch(currentCity, () => {
+  district.value = ''
+  page.value = 1
+  load()
+})
+
 onMounted(() => {
+  if (props.initialFilter) applyInitialFilter(props.initialFilter)
   load()
   document.addEventListener('visibilitychange', refreshOnFocus)
 })
@@ -434,6 +632,7 @@ function clearSelection() {
 }
 
 function resetFilters() {
+  onlyFavorites.value = false
   keyword.value = ''
   district.value = ''
   bankType.value = ''
@@ -447,9 +646,9 @@ function resetFilters() {
   load()
 }
 
-// 不引入路由：运营页由 App 统一切换视图，浮层与列表页只负责「请求跳转」
+// 不引入路由：管理工作台由 App 统一切换视图，浮层与列表页只负责「请求跳转」
 function gotoAdmin() {
-  window.dispatchEvent(new CustomEvent('poi:goto-admin'))
+  window.dispatchEvent(new CustomEvent('poi:goto-admin', { detail: { group: 'crawl' } }))
 }
 
 // ============ 导出选中（前端生成，不是后端全量） ============
@@ -584,6 +783,7 @@ async function load() {
     const params = {
       page: page.value,
       page_size: pageSize,
+      city: currentCity.value || undefined,
       keyword: keyword.value || undefined,
       district: district.value || undefined,
       sort_by: sortBy.value || undefined,
@@ -721,6 +921,8 @@ async function submitFeedback() {
   border-radius: var(--radius);
   padding: 15px 18px;
   box-shadow: var(--shadow-1);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
   transition: border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
 /* 左侧类型色条：银行=品蓝 / 小区=青，与地图图钉同一套语言 */
@@ -911,6 +1113,65 @@ async function submitFeedback() {
 @media (max-width: 768px) {
   .inp.num { width: 100%; }
   .card { padding: 12px 14px; }
+}
+
+.manage-toggle.on {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--brand);
+  background: var(--brand-50);
+  font-weight: 600;
+}
+.locate-btn {
+  color: var(--brand);
+  font-weight: 500;
+}
+.fav-filter-tab {
+  margin-left: auto;
+}
+.fav-btn.on {
+  color: #d97706;
+  font-weight: 600;
+}
+.cmp-btn.on {
+  color: #15803d;
+  font-weight: 600;
+}
+.copy-chip {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--t3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.copy-chip:hover { color: var(--brand); border-color: rgba(37, 99, 235, 0.35); }
+.tel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t2);
+  text-decoration: none;
+}
+.tel-link:hover { color: var(--brand); text-decoration: underline; }
+.feature-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(37, 99, 235, 0.06);
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  font-size: 12px;
+  color: var(--t2);
+}
+.tip-ok {
+  padding: 3px 10px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 /* 窄屏（手机）：列表本来就是卡片式，这里只做「不横向溢出 + 可点」的退化：

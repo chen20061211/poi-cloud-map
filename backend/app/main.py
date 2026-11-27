@@ -2,6 +2,7 @@
 import asyncio
 import contextvars
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 
@@ -328,20 +329,34 @@ async def attach_request_id(request: Request, call_next):
     request_id = "".join(ch for ch in raw if " " <= ch <= "~")[:64] or uuid.uuid4().hex[:12]
     request.state.request_id = request_id
     token = _request_id_var.set(request_id)
+    started = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception:  # noqa: BLE001
-        logger.exception("请求未捕获异常（request_id=%s %s %s）",
-                         request_id, request.method, request.url.path)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.exception("请求未捕获异常（request_id=%s %s %s %.1fms）",
+                         request_id, request.method, request.url.path, elapsed_ms)
         failed = JSONResponse(
             status_code=500,
             content={"detail": "Internal Server Error", "request_id": request_id},
         )
         failed.headers["X-Request-ID"] = request_id
+        failed.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+        failed.headers["X-Content-Type-Options"] = "nosniff"
+        failed.headers["X-Frame-Options"] = "SAMEORIGIN"
+        failed.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         return failed
     finally:
         _request_id_var.reset(token)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    if elapsed_ms >= 500.0:
+        logger.warning("慢请求告警（%s %s %.1fms status=%s）",
+                       request.method, request.url.path, elapsed_ms, response.status_code)
     response.headers["X-Request-ID"] = request_id
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return response
 
 

@@ -69,6 +69,8 @@ export function needsAdminToken(config) {
   const rawUrl = String(config?.url || '')
   const path = rawUrl.split('?')[0].replace(/\/+$/, '') || '/'
   if (method === 'post' && PUBLIC_POST_PATHS.has(path)) return false
+  // 公开反馈回执状态查询（GET /poi/corrections/:id/status）无需令牌
+  if (method === 'get' && /^\/poi\/corrections\/\d+\/status$/.test(path)) return false
   if (['post', 'put', 'patch', 'delete'].includes(method)) return true
   return ADMIN_READ_PATHS.some((p) => path === p || path.startsWith(`${p}/`))
 }
@@ -117,6 +119,10 @@ http.interceptors.response.use(
 // 侧边栏状态灯：真实探活（含数据库连通性），不再用业务接口冒充健康检查
 export function fetchHealth() {
   return http.get('/health').then((r) => r.data)
+}
+
+export function fetchCities() {
+  return http.get('/poi/cities').then((r) => r.data)
 }
 
 // 房价来源登记：公开只读、不查库，价格旁「来源」徽章与来源卡共用一次请求。
@@ -355,6 +361,16 @@ export function fetchClosedLoop() {
   return http.get('/poi/stats/closed-loop').then((r) => r.data)
 }
 
+// 数据质量异常自动巡检：坐标越界 / 缺字段 / 异常均价 / 疑似重复
+export function fetchAnomalies(city, limit = 30) {
+  return http.get('/poi/stats/anomalies', { params: { city, limit } }).then((r) => r.data)
+}
+
+// 小区金融便利度评分（0~100 分 + S/A/B/C 等级 + 周边银行数/品牌多样性/最近距离）
+export function fetchFinanceScore(communityId, radius = 1000) {
+  return http.get(`/poi/community/${communityId}/finance-score`, { params: { radius } }).then((r) => r.data)
+}
+
 // 数据版本留痕：抓取 / 用户纠错对主表的变更记录
 export function fetchDataVersions(limit = 20) {
   return http.get('/poi/data-versions', { params: { limit } }).then((r) => r.data)
@@ -365,12 +381,20 @@ export function submitCorrection(body) {
   return http.post('/poi/corrections', body).then((r) => r.data)
 }
 
+export function fetchCorrectionStatus(id) {
+  return http.get(`/poi/corrections/${id}/status`).then((r) => r.data)
+}
+
 export function fetchCorrections(status) {
   return http.get('/poi/corrections', { params: { status } }).then((r) => r.data)
 }
 
 export function reviewCorrection(id, approve) {
   return http.post(`/poi/corrections/${id}/review`, { approve }).then((r) => r.data)
+}
+
+export function batchReviewCorrections(ids, approve, reviewer = 'admin') {
+  return http.post('/poi/corrections/batch-review', { ids, approve, reviewer }).then((r) => r.data)
 }
 
 // ============ 人工录入 / 直接编辑 / 字段级变更审计 ============

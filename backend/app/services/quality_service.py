@@ -55,11 +55,18 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _expected_districts() -> tuple[str, ...]:
-    """应覆盖的区县清单，直接复用抓取引擎的 adcode 表，避免两处口径漂移。"""
+def _expected_districts(city: str | None = None) -> tuple[str, ...]:
+    """应覆盖的区县清单：优先读多城市注册表，未指定城市时回退默认深圳。"""
+    try:
+        from app.data.cities import DEFAULT_CITY, city_districts
+        found = city_districts(city or DEFAULT_CITY)
+        if found:
+            return found
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取城市注册表区县失败: %s", e)
     try:
         from app.services.crawler import DISTRICTS
-        return tuple(DISTRICTS)
+        return tuple(DISTRICTS) if not city else ()
     except Exception as e:  # noqa: BLE001 - 抓取引擎不可用时不能让统计接口 500
         logger.warning("读取区县清单失败，覆盖率按已出现区县计算: %s", e)
         return ()
@@ -270,7 +277,7 @@ def _collect(db: Session, city: str | None, now: datetime) -> dict:
         "last_by_district": last_by_district,
         "citywide_last": citywide_last,
         "query_7d": query_7d,
-        "expected": _expected_districts(),
+        "expected": _expected_districts(city),
     }
 
 

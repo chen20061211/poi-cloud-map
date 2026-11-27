@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.services.sources.base import SourceInfo
 
 #: 允许出现在 POST /crawl 的 source 参数里的键
-SOURCE_KEYS = ("amap", "web", "seed", "manual")
+SOURCE_KEYS = ("amap", "osm", "web", "seed", "manual")
 
 
 def _source_definitions() -> list[SourceInfo]:
@@ -31,6 +31,24 @@ def _source_definitions() -> list[SourceInfo]:
             ],
             available=amap_ready,
             requires_key=True,
+            default=False,
+        ),
+        SourceInfo(
+            key="osm",
+            label="OpenStreetMap 开源采集（零额度）",
+            kind="open_data",
+            description=(
+                "调用 OpenStreetMap 公共 Overpass API，免费拉取全国任意城市的银行网点与住宅小区，"
+                "不消耗高德配额、无需 API Key；入库前自动执行 WGS-84 → GCJ-02 坐标纠偏。"
+            ),
+            compliance=[
+                "基于 OpenStreetMap 开源开放许可（ODbL），无需商业 API 密钥与月度额度",
+                "自动执行 WGS-84 → GCJ-02 数学纠偏，解决开源坐标在高德底图 300~500 米漂移",
+                "支持多公共镜像容错与单次查询页数上限，不发起高并发暴力请求",
+                "按 osm:type:id 增量去重，复用人工核实字段保护与版本留痕",
+            ],
+            available=True,
+            requires_key=False,
             default=False,
         ),
         SourceInfo(

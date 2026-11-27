@@ -108,7 +108,10 @@ def data_anomalies(
     db: Session = Depends(get_db),
 ):
     """扫描活跃点位的坐标越界、关键字段缺失、异常均价与疑似同区县跨源重复记录。"""
-    return quality_service.detect_anomalies(db, city=city, limit=limit)
+    return _stats_cached(
+        db, f"anomalies:{limit}", city,
+        lambda: quality_service.detect_anomalies(db, city=city, limit=limit),
+    )
 
 
 # ============ 用户反馈 / 纠错（业务闭环）============
@@ -132,6 +135,26 @@ def submit_correction(body: CorrectionIn, db: Session = Depends(get_db),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/corrections/{correction_id}/status",
+            summary="公开查询单条反馈/纠错回执状态（无需管理令牌）")
+def get_correction_status(correction_id: int, db: Session = Depends(get_db)):
+    """面向普通提交者的回执状态查询：只返回编号、目标名称、字段与审核状态，不暴露敏感信息。"""
+    from app.models.poi import Correction
+
+    row = db.get(Correction, correction_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="未找到该反馈编号")
+    return {
+        "id": row.id,
+        "target_type": row.target_type,
+        "poi_name": row.poi_name or "",
+        "field": row.field or "",
+        "status": row.status or "pending",
+        "created_at": poi_service.iso_utc(row.created_at),
+        "reviewed_at": poi_service.iso_utc(row.reviewed_at),
+    }
 
 
 @router.get("/corrections", summary="纠错审核队列",

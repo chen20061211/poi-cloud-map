@@ -6,6 +6,12 @@ import { readFileSync } from 'node:fs'
 import {
   ADMIN_SECTIONS,
   ADMIN_SECTION_KEYS,
+  ADMIN_GROUPS,
+  ADMIN_GROUP_KEYS,
+  DEFAULT_ADMIN_GROUP,
+  groupOfSection,
+  isSectionVisible,
+  normalizeAdminGroup,
   normalizeSectionEntries,
   pickActiveSection,
   isScrolledToBottom,
@@ -125,5 +131,29 @@ describe('isScrolledToBottom：末区高亮的触发条件', () => {
   it('非法入参返回 false', () => {
     assert.equal(isScrolledToBottom(Number.NaN, 800, 2400), false)
     assert.equal(isScrolledToBottom(0, undefined, 2400), false)
+  })
+})
+
+describe('管理工作台四分组：分区无遗漏、不重叠', () => {
+  it('8 个分区恰好各归属 1 个分组（防止新增或重构后静默丢失入口）', () => {
+    const mapped = ADMIN_GROUPS.flatMap((g) => g.sections)
+    assert.equal(mapped.length, ADMIN_SECTION_KEYS.length)
+    assert.deepEqual([...mapped].sort(), [...ADMIN_SECTION_KEYS].sort())
+    for (const key of ADMIN_SECTION_KEYS) {
+      assert.ok(ADMIN_GROUP_KEYS.includes(groupOfSection(key)), `${key} 缺少归属分组`)
+    }
+    assert.equal(groupOfSection('unknown'), null)
+  })
+
+  it('isSectionVisible 与 normalizeAdminGroup 行为正确', () => {
+    assert.equal(isSectionVisible('all', 'token'), true)
+    assert.equal(isSectionVisible('all', 'crawl'), true)
+    assert.equal(isSectionVisible('review', 'review'), true)
+    assert.equal(isSectionVisible('review', 'crawl'), false)
+    assert.equal(isSectionVisible('invalid_group', 'review'), true) // 回退默认 review
+    assert.equal(normalizeAdminGroup('crawl'), 'crawl')
+    assert.equal(normalizeAdminGroup('all'), 'all')
+    assert.equal(normalizeAdminGroup(''), DEFAULT_ADMIN_GROUP)
+    assert.equal(normalizeAdminGroup('nope'), DEFAULT_ADMIN_GROUP)
   })
 })

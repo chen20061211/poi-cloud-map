@@ -143,10 +143,14 @@ def run(args) -> int:
             "detail": (detail or "").replace("|", "/").replace("\n", " ")[:120],
         })
 
+    interval_s = max(0.0, float(getattr(args, "interval", 0.0) or 0.0))
+
     def call(run_id: str, step: str, method: str, path: str,
              params: dict | None = None, payload: dict | None = None):
         status, ms, body, err = client.request(method, path, params=params, payload=payload)
         record(run_id, step, status, ms, body, detail=err)
+        if interval_s > 0:
+            time.sleep(interval_s)
         return status, body
 
     # 先探一次真实数据，给闭环步骤准备一个真实存在的 POI；取不到就跳过，不编 id。
@@ -254,6 +258,7 @@ def run(args) -> int:
         "finished_at": finished_wall.strftime("%Y-%m-%d %H:%M:%S"),
         "base_url": args.base_url,
         "rounds": args.rounds,
+        "interval_s": interval_s,
         "executor": "automated script (非真人用户)",
         "log_file": LOG_CSV,
         "steps": steps,
@@ -284,6 +289,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="自动化端到端任务基准（真实 HTTP 调用）")
     ap.add_argument("--base-url", default="http://localhost:8000", help="服务根地址")
     ap.add_argument("--rounds", type=int, default=20, help="任务轮数（1 轮 = 1 组固定步骤）")
+    ap.add_argument("--interval", type=float, default=0.15,
+                    help="每次请求间隔秒数（默认 0.15s，贴近真实节奏并避免触发 nginx 20r/s 限流）")
     ap.add_argument("--timeout", type=float, default=8.0, help="单请求超时秒数")
     ap.add_argument("--admin-token", default=os.environ.get("POI_ADMIN_TOKEN"),
                     help="管理令牌；优先用环境变量 POI_ADMIN_TOKEN，避免留在命令历史")

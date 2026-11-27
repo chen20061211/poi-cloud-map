@@ -36,6 +36,8 @@ test('地图页能起来，搜索与一句话查在主流程上可用', async ({
   page.on('pageerror', (err) => consoleErrors.push(String(err)))
 
   let askCalls = 0
+  // 主动拦截高德外网脚本，确保本机配了 VITE_AMAP_KEY 时同样确定性验证「地图挂了搜索依旧可用」
+  await page.route(/webapi\.amap\.com/, (route) => route.abort())
   // 用一个函数式匹配器统一拦后端：通配符 `**/api/**` 会连前端源码 /src/api/poi.js
   // 一起拦掉，页面直接白屏——这类坑只有真跑一次浏览器才会暴露。
   await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
@@ -100,16 +102,17 @@ test('地图页能起来，搜索与一句话查在主流程上可用', async ({
 })
 
 test('样式表拆到 styles/mapview.css 后仍然生效（scoped src 不丢样式）', async ({ page }) => {
+  await page.route(/webapi\.amap\.com/, (route) => route.abort())
   await page.route((url) => url.pathname.startsWith('/api/'), (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify({ status: 'ok', items: [], total: 0, banks: [], communities: [] }),
   }))
   await page.goto('/')
-  // 这两条规则来自被搬走的样式表：display:flex 是布局本身，height:38px 是尺寸。
+  // 这两条规则来自被搬走的样式表：display:flex 是布局本身，height:42px 是尺寸。
   // 如果 <style scoped src> 没生效，两个值都会退回浏览器默认（block / auto）。
   const box = page.locator('.search-box')
   await expect(box).toBeVisible()
   expect(await box.evaluate((el) => getComputedStyle(el).display)).toBe('flex')
-  expect(await box.evaluate((el) => getComputedStyle(el).height)).toBe('38px')
+  expect(await box.evaluate((el) => getComputedStyle(el).height)).toBe('42px')
 })

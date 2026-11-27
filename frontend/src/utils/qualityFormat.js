@@ -66,3 +66,28 @@ export function topDistricts(snapshot, limit = 6) {
   const list = Array.isArray(snapshot?.districts) ? snapshot.districts : []
   return list.filter((d) => Number(d?.record_count) > 0).slice(0, Math.max(0, limit))
 }
+
+/**
+ * 将小区价格区间标签（如「3万以下」「3-5万」「5~8万/㎡」「10万以上」）
+ * 解析成列表页筛选所需的 `{ priceMin, priceMax }`（单位：元/㎡，字符串便于直接绑定输入框）。
+ */
+export function parsePriceRange(label) {
+  const s = String(label || '').replace(/\s+/g, '')
+  if (!s) return { priceMin: '', priceMax: '' }
+  const range = s.match(/(\d+(?:\.\d+)?)[-~–—](\d+(?:\.\d+)?)万/)
+  if (range) {
+    return {
+      priceMin: String(Math.round(Number(range[1]) * 10000)),
+      priceMax: String(Math.round(Number(range[2]) * 10000)),
+    }
+  }
+  const below = s.match(/(\d+(?:\.\d+)?)万以下/)
+  if (below) {
+    return { priceMin: '', priceMax: String(Math.round(Number(below[1]) * 10000)) }
+  }
+  const above = s.match(/(\d+(?:\.\d+)?)万以上/)
+  if (above) {
+    return { priceMin: String(Math.round(Number(above[1]) * 10000)), priceMax: '' }
+  }
+  return { priceMin: '', priceMax: '' }
+}

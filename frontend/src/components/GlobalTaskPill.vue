@@ -59,7 +59,7 @@ function resumeAfterTokenSaved() {
 }
 
 function gotoAdmin() {
-  window.dispatchEvent(new CustomEvent('poi:goto-admin'))
+  window.dispatchEvent(new CustomEvent('poi:goto-admin', { detail: { group: 'crawl' } }))
 }
 
 function onVisible() {
@@ -101,7 +101,6 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(37, 99, 235, 0.35);
   border-radius: var(--radius-pill);
   background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
-  backdrop-filter: blur(8px);
   box-shadow: 0 2px 8px rgba(37, 99, 235, 0.16), var(--shadow-1);
   color: var(--brand-600);
   font-size: 12.5px;

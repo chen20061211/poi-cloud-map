@@ -333,6 +333,50 @@ def nearby_communities(
     return result
 
 
+# ============ 多城市元信息（公开只读，供前端城市切换器与动态区县下拉使用） ============
+@router.get("/cities", summary="已支持城市清单（含地图中心、行政区与实时数据量）")
+def get_cities(db: Session = Depends(get_db)):
+    """返回已登记城市列表及库内各城市当前活跃银行 / 小区条数。"""
+    from sqlalchemy import func
+    from app.data.cities import DEFAULT_CITY, list_cities, normalize_city_name
+    from app.models.poi import Bank, Community
+
+    bank_counts: dict[str, int] = {}
+    for city_name, cnt in (
+        poi_service._visible(db.query(Bank.city, func.count(Bank.id)).filter(Bank.is_active.is_(True)), Bank)
+        .group_by(Bank.city)
+        .all()
+    ):
+        key = normalize_city_name(city_name)
+        bank_counts[key] = bank_counts.get(key, 0) + int(cnt or 0)
+
+    com_counts: dict[str, int] = {}
+    for city_name, cnt in (
+        poi_service._visible(
+            db.query(Community.city, func.count(Community.id)).filter(Community.is_active.is_(True)),
+            Community,
+        )
+        .group_by(Community.city)
+        .all()
+    ):
+        key = normalize_city_name(city_name)
+        com_counts[key] = com_counts.get(key, 0) + int(cnt or 0)
+
+    items = []
+    for meta in list_cities():
+        name = meta["name"]
+        items.append({
+            "name": name,
+            "province": meta["province"],
+            "center": meta["center"],
+            "zoom": meta["zoom"],
+            "districts": meta["districts"],
+            "bank_count": bank_counts.get(name, 0),
+            "community_count": com_counts.get(name, 0),
+        })
+    return {"default": DEFAULT_CITY, "items": items}
+
+
 # 在核心 POI 查询路由注册完成后引入统计与纠错路由，保持路由注册顺序与拆分前一致
 from app.api.stats_feedback_routes import (  # noqa: E402
     bank_density,

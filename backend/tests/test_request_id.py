@@ -58,6 +58,10 @@ def test_response_has_generated_request_id(app):
     assert r.status_code == 200, r.text
     rid = r.headers.get("X-Request-ID")
     assert rid and len(rid) == 12, "未带 X-Request-ID 时应生成 uuid4 的前 12 位"
+    assert "x-process-time-ms" in r.headers and float(r.headers["x-process-time-ms"]) >= 0.0
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert r.headers.get("x-frame-options") == "SAMEORIGIN"
+    assert r.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
 
 
 def test_incoming_request_id_is_echoed(app):
