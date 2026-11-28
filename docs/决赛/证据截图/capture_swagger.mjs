@@ -47,6 +47,14 @@ if (TOKEN) {
   }
 }
 
+// 截图 01：先滚动到 poi 组末尾，确保 /api/poi/cities 与 price-ref 接口可见（它们在列表下方）
+try {
+  const citiesBlock = page.locator('.swagger-ui .opblock').filter({ hasText: '/cities' }).first()
+  await citiesBlock.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(400)
+} catch (e) {
+  console.log('  ! 滚动到 /cities 失败（按默认首屏拍）:', String(e).slice(0, 120))
+}
 await page.screenshot({ path: path.join(OUT, '接口实测_01_Swagger接口列表.png') })
 console.log('  saved 接口实测_01_Swagger接口列表.png')
 

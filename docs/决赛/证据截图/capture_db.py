@@ -25,9 +25,23 @@ from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
 
-LOCAL_CONTAINER = "poi-yuntu-db-1"
+# 容器名因 compose 项目名而异：服务器项目目录 message-hub → message-hub-db-1，
+# 本地早期 compose 项目 poi-yuntu → poi-yuntu-db-1。自动探测，按实际存在的容器取。
+LOCAL_CONTAINER = "message-hub-db-1"
 DEFAULT_DIR = "/root/message-hub"
 DEFAULT_DB = "messagehub"
+
+
+def detect_container() -> str:
+    """返回实际存在的 db 容器名；都探测不到则回退默认名，让 docker 报错提示。"""
+    for name in ("message-hub-db-1", "poi-yuntu-db-1"):
+        r = subprocess.run(
+            ["docker", "inspect", name],
+            capture_output=True, text=True, timeout=15,
+        )
+        if r.returncode == 0:
+            return name
+    return LOCAL_CONTAINER
 
 
 def build_cmd(host: str | None, project_dir: str, db: str) -> list[str]:
@@ -51,11 +65,14 @@ def main() -> None:
     args = ap.parse_args()
 
     use_remote = bool(args.host)
+    container = detect_container() if not use_remote else LOCAL_CONTAINER
     target = (
         f"线上服务器 root@{args.host}" if use_remote
-        else f"本地 Docker 容器 {LOCAL_CONTAINER}"
+        else f"本地 Docker 容器 {container}"
     )
     prefix = build_cmd(args.host if use_remote else None, DEFAULT_DIR, DEFAULT_DB)
+    if not use_remote:
+        prefix = ["docker", "exec", container, "psql", "-U", "postgres", "-d", DEFAULT_DB]
 
     lines = [
         "数据库实测证据（PostgreSQL/PostGIS 真实 psql 查询输出）",
