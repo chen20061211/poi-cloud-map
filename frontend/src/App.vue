@@ -27,6 +27,14 @@
             {{ c.name }}{{ (c.bank_count + c.community_count) > 0 ? ` (${c.bank_count + c.community_count})` : '' }}
           </option>
         </select>
+        <!-- 城市级参考均价：只有登记了公开基准的城市才显示；深圳走小区级板块基准，不出现此项 -->
+        <span
+          v-if="currentCityMeta?.price_ref"
+          class="city-price-ref"
+          :title="`${currentCityMeta.price_ref.source}（${currentCityMeta.price_ref.as_of}）· ${currentCityMeta.price_ref.price_kind}。城市级口径，不用于单个小区标价。`"
+        >
+          <em>城市参考</em>{{ (currentCityMeta.price_ref.avg_price / 10000).toFixed(2) }} 万/㎡
+        </span>
       </div>
 
       <nav class="seg" role="tablist" aria-label="视图切换">
@@ -159,7 +167,7 @@ const hasAdminToken = ref(!!getAdminToken())
 const listFilter = ref(null)
 const adminGroup = ref('')
 const adminSource = ref('')
-const { cities, currentCity, loadCities, selectCity } = useCity()
+const { cities, currentCity, currentCityMeta, loadCities, selectCity } = useCity()
 
 function onCityChange(e) {
   selectCity(e.target.value)
@@ -441,6 +449,28 @@ onBeforeUnmount(() => {
   border-color: var(--brand);
   background: var(--surface);
   outline: none;
+}
+
+/* 城市级参考均价标签：虚线边框 + 弱色，视觉上与「实采 / 估算」徽章区分开，
+   提醒这是城市口径而非小区价（悬停有 title 说明来源与数据期）。 */
+.city-price-ref {
+  margin-left: 2px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed var(--border);
+  background: rgba(13, 148, 136, 0.06);
+  color: var(--t2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.city-price-ref em {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--t3);
+  margin-right: 3px;
 }
 
 /* 分段导航 */
@@ -809,6 +839,11 @@ onBeforeUnmount(() => {
   .topbar {
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  /* 窄屏顶栏空间紧张：城市参考均价收起，改由列表页 / 城市洞察展示 */
+  .city-price-ref {
+    display: none;
   }
 
   .brand-text p {

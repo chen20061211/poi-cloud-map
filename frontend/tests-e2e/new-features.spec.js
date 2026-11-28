@@ -14,6 +14,16 @@ const CITIES_PAYLOAD = {
     {
       name: '广州', province: '广东省', center: [113.264385, 23.129112], zoom: 12,
       districts: ['天河区', '越秀区', '海珠区'], bank_count: 59, community_count: 60,
+      // 城市级参考均价：只有登记了公开基准的城市才返回；深圳为 null（走小区级板块基准）
+      price_ref: {
+        avg_price: 32059, median_price: 28571, mom_pct: -0.79, as_of: '2026-10',
+        source: '中指研究院 · 2026 年 10 月百城二手住宅价格指数',
+        source_short: '中指院百城指数',
+        source_url: 'https://m.cih-index.com/research/indexresearch/',
+        layer: 'L2', price_kind: '二手住宅样本平均价格（非成交均价、非实时挂牌价）',
+        granularity: '城市级（主城区口径），不细分到区县 / 小区',
+        scope_note: '',
+      },
     },
   ],
 }
@@ -95,6 +105,32 @@ test('多城市切换：切到广州后区县下拉联动更新，且刷新后�
   // 刷新后仍保持广州（localStorage 持久化生效）
   await page.reload()
   await expect(page.locator('.city-sel')).toHaveValue('广州')
+})
+
+test('城市级参考均价：深圳不显示（走小区级基准），切到广州显示并标注来源与数据期', async ({ page }) => {
+  await setupBaseMocks(page)
+  await page.goto('/')
+
+  // 深圳：价格走小区级板块基准，顶栏不应出现「城市参考」标签
+  await expect(page.locator('.city-sel')).toHaveValue('深圳')
+  await expect(page.locator('.city-price-ref')).toHaveCount(0)
+
+  // 切到广州：出现城市参考均价（32059 → 3.21 万/㎡）
+  await page.locator('.city-sel').selectOption('广州')
+  const ref = page.locator('.city-price-ref')
+  await expect(ref).toBeVisible()
+  await expect(ref).toContainText('城市参考')
+  await expect(ref).toContainText('3.21')
+
+  // 悬停说明必须点明来源与数据期，避免被读成小区价
+  const title = await ref.getAttribute('title')
+  expect(title).toContain('中指研究院')
+  expect(title).toContain('2026-10')
+  expect(title).toContain('城市级口径')
+
+  // 切回深圳后标签消失
+  await page.locator('.city-sel').selectOption('深圳')
+  await expect(page.locator('.city-price-ref')).toHaveCount(0)
 })
 
 test('小区收藏与并排 PK 对比：跨口径混排不标「更实惠」并展示口径提示与金融评分', async ({ page }) => {

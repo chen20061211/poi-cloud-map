@@ -336,9 +336,14 @@ def nearby_communities(
 # ============ 多城市元信息（公开只读，供前端城市切换器与动态区县下拉使用） ============
 @router.get("/cities", summary="已支持城市清单（含地图中心、行政区与实时数据量）")
 def get_cities(db: Session = Depends(get_db)):
-    """返回已登记城市列表及库内各城市当前活跃银行 / 小区条数。"""
+    """返回已登记城市列表及库内各城市当前活跃银行 / 小区条数。
+
+    每个城市额外透出 ``price_ref``（城市级参考均价，来源中指院百城二手住宅
+    样本均价）。深圳不登记该项：它走小区级板块基准，城市级数值只会混淆口径。
+    """
     from sqlalchemy import func
     from app.data.cities import DEFAULT_CITY, list_cities, normalize_city_name
+    from app.data.city_price_ref import get_city_price_ref
     from app.models.poi import Bank, Community
 
     bank_counts: dict[str, int] = {}
@@ -373,8 +378,20 @@ def get_cities(db: Session = Depends(get_db)):
             "districts": meta["districts"],
             "bank_count": bank_counts.get(name, 0),
             "community_count": com_counts.get(name, 0),
+            "price_ref": get_city_price_ref(name),
         })
     return {"default": DEFAULT_CITY, "items": items}
+
+
+@router.get("/cities/price-ref", summary="城市级参考均价的来源与口径登记")
+def get_cities_price_ref():
+    """城市级参考均价的来源、数据期、口径边界（不含任何小区级价格）。
+
+    与 ``/cities`` 里的 ``price_ref`` 同源；单独开一个端点是为了让评委 / 前端
+    可以只取口径说明，不必拉整张城市清单。
+    """
+    from app.data.city_price_ref import price_ref_meta
+    return price_ref_meta()
 
 
 # 在核心 POI 查询路由注册完成后引入统计与纠错路由，保持路由注册顺序与拆分前一致

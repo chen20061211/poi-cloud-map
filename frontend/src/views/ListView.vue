@@ -156,6 +156,15 @@
       </div>
       <!-- 数据 -->
       <template v-else>
+        <!-- 城市级参考均价：本城没有逐小区实采价时给一个有出处的城市口径数值，
+             明确写成「城市参考」而不是小区价，避免把城市样本均价误读成某个小区的价格 -->
+        <p v-if="type === 'community' && cityPriceRef" class="city-ref-note">
+          <b>城市参考均价 {{ formatWan(cityPriceRef.avg_price) }} 万/㎡</b>
+          <span>
+            （{{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}，城市级口径、不代表单个小区；
+            点开任一小区可提交真实成交价纠错）
+          </span>
+        </p>
         <div v-for="item in displayItems" :key="item.id" class="card" :class="[type, { on: isSelected(item.id) }]" role="listitem">
           <div class="card-head">
             <!-- 单条勾选：仅管理编辑模式显示，普通用户界面更干净 -->
@@ -366,7 +375,10 @@ const yearMax = ref('')
 const sortBy = ref('')
 const order = ref('asc')
 
-const { currentCity, currentDistricts: DISTRICTS, selectCity } = useCity()
+const { currentCity, currentCityMeta, currentDistricts: DISTRICTS, selectCity } = useCity()
+
+// 城市级参考均价（仅非深圳等已登记城市有）：明确标「城市口径」，不给单个小区标价。
+const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 
 // 首次使用一次性引导（localStorage 记住关闭状态，不打扰老用户）
 const FEATURE_TIP_KEY = 'poiYuntuFeatureTipSeen:v1'
@@ -917,6 +929,27 @@ async function submitFeedback() {
 .sort-order:disabled { opacity: .45; cursor: not-allowed; }
 .inp.area { width: 100%; resize: vertical; }
 .card-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+/* 城市级参考均价提示条：虚线与弱底色，与小区价格卡片在视觉上明确分层 */
+.city-ref-note {
+  margin: 0 0 10px;
+  padding: 9px 13px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: rgba(13, 148, 136, 0.055);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--t2);
+}
+
+.city-ref-note b {
+  color: var(--t1);
+  margin-right: 4px;
+}
+
+.city-ref-note span {
+  color: var(--t3);
+}
+
 .card {
   background: var(--surface-grad, var(--surface));
   border: 1px solid var(--border);
