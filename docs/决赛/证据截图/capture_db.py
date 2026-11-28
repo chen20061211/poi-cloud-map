@@ -92,11 +92,14 @@ def main() -> None:
                      "SELECT city FROM banks WHERE is_active = true UNION ALL "
                      "SELECT city FROM communities WHERE is_active = true) t "
                      "GROUP BY city ORDER BY 点位数 DESC;"),
-        "【3】数据来源口径（如实标注，不冒充）",
-        psql(prefix, "SELECT source, count(*) AS 行数 FROM banks GROUP BY source ORDER BY 行数 DESC;"),
-        "【4】价格来源口径（source 血缘与 price_origin 已分离，字段串位修复后自证）",
-        psql(prefix, "SELECT price_origin, count(*) AS 行数 FROM communities "
-                     "GROUP BY price_origin ORDER BY 行数 DESC;"),
+        "【3】数据来源口径（banks+communities，如实标注，不冒充）",
+        psql(prefix, "SELECT 'banks' AS 表, COALESCE(source, '(无来源)') AS source, count(*) AS 行数 "
+                     "FROM banks GROUP BY 1,2 "
+                     "UNION ALL SELECT 'communities', COALESCE(source, '(无来源)'), count(*) "
+                     "FROM communities GROUP BY 1,2 ORDER BY 1, 行数 DESC;"),
+        "【4】价格来源口径（source 血缘与 price_origin 已分离，字段串位修复后自证；NULL=OSM 种子无价格，属正常）",
+        psql(prefix, "SELECT COALESCE(price_origin, '(null=OSM种子无价格)') AS price_origin, count(*) AS 行数 "
+                     "FROM communities GROUP BY 1 ORDER BY 行数 DESC;"),
         "【5】纠错闭环留痕（真实审核状态分布）",
         psql(prefix, "SELECT status, count(*) AS 条数 FROM corrections GROUP BY status ORDER BY 条数 DESC;"),
         "【6】PostGIS 空间扩展在线自证",
