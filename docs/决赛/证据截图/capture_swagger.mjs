@@ -1,0 +1,66 @@
+// 补拍评委指出的「缺明确接口调用实测证据」（初赛评语 T6/W6）。
+// 在 Swagger UI 里真实展开 /api/poi/cities 并点 Execute，滚动到 Responses 区，
+// 拍到 HTTP 200 + 真实 JSON 返回；另拍健康检查原始 JSON。
+// 全部走运行中的本地 Docker 服务，不截任何编造内容。
+// 用法：cd frontend && node ../docs/决赛/证据截图/capture_swagger.mjs
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// playwright 装在 frontend/node_modules，从脚本所在 docs 目录解析不到，显式从 frontend 加载
+const require = createRequire(path.resolve(process.cwd(), 'node_modules/'))
+const { chromium } = require('playwright')
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const OUT = __dirname
+const BASE = 'http://localhost'
+const VIEWPORT = { width: 1600, height: 1000 }
+
+const browser = await chromium.launch({ headless: true })
+const page = await browser.newPage({ viewport: VIEWPORT })
+
+await page.goto(`${BASE}/api/docs`, { wait_until: 'domcontentloaded', timeout: 45000 })
+await page.waitForSelector('.swagger-ui .opblock', { timeout: 45000 })
+await page.waitForTimeout(1500)
+await page.screenshot({ path: path.join(OUT, '接口实测_01_Swagger接口列表.png') })
+console.log('  saved 接口实测_01_Swagger接口列表.png')
+
+let target = null
+for (const op of await page.locator('.swagger-ui .opblock').all()) {
+  try {
+    if ((await op.innerText()).includes('/cities')) { target = op; break }
+  } catch { /* ignore */ }
+}
+if (target) {
+  await target.locator('.opblock-summary').click()
+  await page.waitForTimeout(400)
+  try {
+    await target.getByRole('button', { name: 'Try it out' }).click()
+    await page.waitForTimeout(300)
+    await target.getByRole('button', { name: 'Execute' }).click()
+    await page.waitForTimeout(1500)
+  } catch (e) {
+    console.log('  ! Execute 异常:', String(e).slice(0, 120))
+  }
+  // 关键：把 Responses 区（含 HTTP 200 与返回体）滚进视口再截
+  try {
+    const responses = target.locator('.responses-wrapper')
+    await responses.scrollIntoViewIfNeeded()
+    await page.mouse.wheel(0, 220)
+    await page.waitForTimeout(400)
+  } catch (e) {
+    console.log('  ! 滚动 Responses 失败:', String(e).slice(0, 120))
+  }
+  await page.screenshot({ path: path.join(OUT, '接口实测_02_Swagger执行返回200.png') })
+  console.log('  saved 接口实测_02_Swagger执行返回200.png')
+} else {
+  console.log('  ! 未找到 /cities 接口块')
+}
+
+await page.goto(`${BASE}/api/health`, { wait_until: 'domcontentloaded', timeout: 30000 })
+await page.waitForTimeout(600)
+await page.screenshot({ path: path.join(OUT, '接口实测_03_健康检查JSON.png') })
+console.log('  saved 接口实测_03_健康检查JSON.png')
+
+await browser.close()
+console.log('Swagger 实测截图完成')

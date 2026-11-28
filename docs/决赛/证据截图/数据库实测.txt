@@ -1,0 +1,49 @@
+数据库实测证据（本地 Docker PostgreSQL/PostGIS，真实 psql 查询输出）
+========================================================================
+查询时间：2026-11-28 10:05:29
+环境：docker compose -p poi-yuntu，容器 poi-yuntu-db-1，库 messagehub
+
+【1】业务表行数
+      表       | 行数 
+---------------+------
+ banks         | 2404
+ communities   | 2815
+ crawl_tasks   |   14
+ corrections   |    5
+ data_versions |   47
+ price_quotes  |    5
+(6 rows)
+
+
+【2】各城市 POI 分布（证明多城市数据真实入库、按 city 隔离）
+  city  | 点位数 
+--------+--------
+ 深圳市 |   3902
+ 成都   |    155
+ 上海   |    155
+ 北京   |    155
+ 南京   |    154
+ 杭州   |    152
+ 武汉   |    147
+ 重庆   |    142
+ 苏州   |    138
+ 广州   |    119
+(10 rows)
+
+
+【3】数据来源口径（如实标注，不冒充）
+ source | 行数 
+--------+------
+ amap   | 1787
+ osm    |  617
+(2 rows)
+
+
+【4】纠错闭环留痕（真实审核状态分布）
+  status  | 条数 
+----------+------
+ approved |    3
+ rejected |    1
+ pending  |    1
+(3 rows)
+
