@@ -64,14 +64,14 @@ doc = Document()
 # ---------- 页面 ----------
 sec = doc.sections[0]
 sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-sec.top_margin = sec.bottom_margin = Cm(2.4)
-sec.left_margin = sec.right_margin = Cm(2.4)
+sec.top_margin = sec.bottom_margin = Cm(2.3)
+sec.left_margin = sec.right_margin = Cm(2.3)
 
 normal = doc.styles["Normal"]
 normal.font.name = WEST
 normal.font.size = Pt(12)
 normal._element.rPr.rFonts.set(qn("w:eastAsia"), SONG)
-normal.paragraph_format.line_spacing = 1.15
+normal.paragraph_format.line_spacing = 1.12
 normal.paragraph_format.space_before = Pt(0)
 normal.paragraph_format.space_after = Pt(0)
 
@@ -689,10 +689,10 @@ table(
     ["检查", "覆盖什么", "实测结果"],
     [
         ["静态检查", "后端 ruff（E9+F）、前端 ESLint（no-undef / no-unreachable 等）", "双端 0 问题"],
-        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 空间查询 / 批量审核 / SSE / 异常巡检 / 限流 / 路由级 HTTP；--cov=app", "595 passed，总覆盖 85%"],
+        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 空间查询 / 批量审核 / SSE / 异常巡检 / 限流 / 路由级 HTTP；--cov=app", "607 passed，总覆盖 85%"],
         ["HTTP 冒烟", "临时 SQLite 真起应用，7 组 30 项断言（含 ETag 304、fail-closed 503）", "30 项全通过"],
-        ["前端单测", "请求门闩、周边卡片、地图浮层护栏、一句话查回显、鉴权与缓存、错误文案、模板绑定完整性", "158 passed"],
-        ["浏览器级 e2e", "Playwright 12 条：主流程 / 样式表 / 错误文案 3 / 地图 4 / 价格与性能 3", "12 passed"],
+        ["前端单测", "请求门闩、周边卡片、地图浮层护栏、一句话查回显、鉴权与缓存、错误文案、模板绑定完整性", "169 passed"],
+        ["浏览器级 e2e", "Playwright 15 条：主流程 / 样式表 / 错误文案 3 / 地图 4 / 价格与性能 3 / 新功能 3", "15 passed"],
         ["依赖扫描", "pip-audit / npm audit", "两端零已知漏洞"],
         ["部署制品检查", "两份 compose 解析 + 高可用配置断言 + 演练脚本语法", "通过"],
     ],
@@ -728,15 +728,15 @@ table(
     widths=[3.0, 6.0, 7.8],
 )
 
-body("本轮增强围绕「查得准、看得见」：一句话查补上 radius_m（100–50000 米）与球面距离过滤排序，每条附 distance，"
-     "缺坐标则忽略并提示；金融便利度评分把「周边有没有银行」拆成密度 40 / 多样性 35 / 可达性 25 三项可解释分。"
-     "性能与治理同轮落地：统计按版本指纹做 LRU 短缓存（TTL 120 秒）写入即失效、拼音下推 SQL 索引、CSV 流式导出保留 BOM 与防注入；"
-     "抓取进度改 SSE 实时推送，异常巡检自动扫坐标 / 字段 / 均价问题，均带专项回归用例。")
+body("本轮增强围绕「查得准、看得见」：一句话查补 radius_m（100–50000 米）与球面距离排序，附 distance；"
+     "金融便利度评分拆成密度 40 / 多样性 35 / 可达性 25 三项可解释分。"
+     "性能与治理同轮落地：统计 LRU 短缓存（TTL 120 秒）、拼音下推 SQL、CSV 流式导出保留 BOM、"
+     "SSE 抓取进度、异常巡检自动扫坐标 / 字段 / 均价，均带专项回归用例。")
 
 h2("9.2　合规边界与已知限制")
 body("合规三条：只用高德官方接口并守配额；房产三字段不碰房产网站，只做公开基准区间预估并标 estimated；"
-     "纠错须人工审核才写主表。限制：估价是区间不是成交价，不能作交易依据；新鲜度取决于抓取频率；"
-     "无 Key 时一句话查只覆盖常见句式。")
+     "纠错须人工审核才写主表。限制：估价是区间非成交价，不能作交易依据；新鲜度取决于抓取频率；"
+     "无 Key 时一句话查仅覆盖常见句式。")
 
 doc.save(str(OUT))
 print("saved:", OUT)

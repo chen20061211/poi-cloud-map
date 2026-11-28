@@ -33,7 +33,7 @@ $d.Close($false); $word.Quit()
 
 ## 排版约定（改内容时别破坏）
 
-- 页面 A4、页边距 2.4 cm、正文宋体 12pt、行距 1.15（为守住 15 页上限从 1.5 收紧了）。
+- 页面 A4、页边距 2.3 cm、正文宋体 12pt、行距 1.12（为守住 15 页上限从 1.5 逐步收紧）。
 - 编号只用一个体系：`1` → `1.1`，不混中文层级。
 - 表题在表上方、图题在图下方，均 `keep_with_next`，不与表头/图片分页。
 - 表格统一 `cantSplit`（行不跨页）+ 表头 `tblHeader`（跨页重复表头）；表头底纹只一种。
@@ -42,15 +42,15 @@ $d.Close($false); $word.Quit()
 
 ## 事实来源
 
-文内所有数字（281 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 65 前端 / 12 条 Playwright / 22 路径 23 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
+文内所有数字（607 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 169 前端 / 15 条 Playwright / 57 路径 63 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
 
 ## 数字的单一来源
 
 文档正文的数字不再手改，统一写在 `metrics.json`：
 
 ```json
-{ "backend_tests": 234, "coverage_pct": 79, "http_smoke": 30,
-  "frontend_tests": 65, "e2e_tests": 12, "ci_steps": 10, "build_modules": 106 }
+{ "backend_tests": 607, "coverage_pct": 85, "http_smoke": 30,
+  "frontend_tests": 169, "e2e_tests": 15, "ci_steps": 10, "build_modules": 155 }
 ```
 
 改数字的顺序是：先跑脚本拿到真实值 → 改 `metrics.json` → 改 `build_design_doc.py` 里引用到的表述
