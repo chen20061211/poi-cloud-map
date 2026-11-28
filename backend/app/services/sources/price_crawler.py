@@ -14,7 +14,7 @@
 3. ``estimated``    公开基准 + 特征加权的合规预估 —— 无真实数据时的兜底
 
 ``estate_service.run_estimation`` 默认只补 ``avg_price IS NULL`` 的行、
-``force=True`` 只重估 ``source='estimated'`` 的行，因此 ``crawled`` 行天然
+``force=True`` 只重估 ``price_origin='estimated'`` 的行，因此 ``crawled`` 行天然
 不会被估算覆盖；本模块也显式跳过 ``user_verified`` 行。两者零耦合，
 不需要改动已通过 281 项回归的估价服务一行代码。
 

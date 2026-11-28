@@ -276,8 +276,9 @@
           <div class="price-main">
             <span class="price-num mono">{{ (popup.data.avg_price / 10000).toFixed(1) }}</span>
             <span class="price-unit">万/㎡</span>
-            <!-- 三层来源署名：估算看公开锚点登记，实采 / 人工核实看原始凭证与来源页 -->
-            <PriceSourceBadge v-if="popup.data.source === 'estimated'" compact />
+            <!-- 三层来源署名：估算看公开锚点登记，实采 / 人工核实看原始凭证与来源页。
+                 判断用 price_origin；source 仅兜底历史数据（估价已不改写 source）。 -->
+            <PriceSourceBadge v-if="popup.data.price_origin === 'estimated' || popup.data.source === 'estimated'" compact />
             <PriceOriginBadge v-else-if="popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'"
                               :community-id="popup.data.id" :origin="popup.data.price_origin"
                               :as-of="popup.data.price_as_of" compact />

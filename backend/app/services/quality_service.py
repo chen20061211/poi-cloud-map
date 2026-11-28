@@ -143,7 +143,8 @@ def _grouped_price_counts(db: Session, city_names: tuple[str, ...]) -> dict[str,
     是合规实采价，剩下的才算 estimated 兜底估算。
     """
     priced = Community.avg_price.isnot(None)
-    verified = and_(priced, Community.source == "user_verified")
+    verified = and_(priced, or_(Community.price_origin == "user_verified",
+                                Community.source == "user_verified"))
     crawled = and_(priced, or_(Community.price_origin == "crawled",
                                Community.source == "crawled"))
     q = db.query(
@@ -490,7 +491,8 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
     com_row = _visible(db.query(
         func.count(),
         func.sum(case((priced, 1), else_=0)),
-        func.sum(case((and_(priced, Community.source == "user_verified"), 1), else_=0)),
+        func.sum(case((and_(priced, or_(Community.price_origin == "user_verified",
+                                        Community.source == "user_verified")), 1), else_=0)),
         func.sum(case((and_(priced, or_(Community.price_origin == "crawled",
                                         Community.source == "crawled")), 1), else_=0)),
     ).filter(Community.is_active.is_(True)), Community).one()

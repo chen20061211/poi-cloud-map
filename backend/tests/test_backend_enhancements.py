@@ -318,7 +318,8 @@ def test_seed_closed_loop_demo_idempotent(monkeypatch):
         ])
         db.add_all([
             Community(poi_id=f"SC-{i}", name=f"演示小区{i}", city="深圳市", district="南山区",
-                      address=f"科苑路{i}号", avg_price=65000.0 + i * 1000, source="estimated",
+                      address=f"科苑路{i}号", avg_price=65000.0 + i * 1000,
+                      source="amap", price_origin="estimated",
                       lng=113.94, lat=22.54, is_active=True)
             for i in range(10)
         ])

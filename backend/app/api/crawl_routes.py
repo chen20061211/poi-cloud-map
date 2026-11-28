@@ -425,7 +425,7 @@ def estimate_estate_fields(_: None = Depends(require_admin),
                            db: Session = Depends(get_db)):
     """兜底预估：补齐尚无真实采集价的小区房产字段（高德不返回这些字段）。
 
-    默认 force=false 只补 avg_price 为 NULL 的记录；force=true 对 source="estimated"
+    默认 force=false 只补 avg_price 为 NULL 的记录；force=true 对 price_origin="estimated"
     存量估算行按最新板块基准重估，user_verified 真值行任何模式下都不触碰。
     """
     return estate_service.run_estimation(db, force=force)

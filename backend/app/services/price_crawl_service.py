@@ -26,7 +26,7 @@
 3. ``estimated``    公开基准 + 特征加权兜底 —— 可被实采价升级
 
 ``estate_service`` 默认只补 ``avg_price IS NULL``、force 只重估
-``source='estimated'``，所以实采价写 ``source='crawled'`` 后天然不会被
+``price_origin='estimated'``，所以实采价写 ``price_origin='crawled'`` 后天然不会被
 估算回滚。历史数据期的凭证只入库、不回写主表，避免旧价覆盖新价。
 """
 from __future__ import annotations

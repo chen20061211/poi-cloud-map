@@ -6,8 +6,8 @@
 背景：高德 place/text 不返回房产字段，贝壳/链家等商业平台无免费额度，
 且赛题红线禁止爬取房产网站。方案为「政府公开统计数据 + 小区特征加权」
 的合规预估（详见 estate_service.py 模块注释），生成值标注
-source="estimated"，用户纠错审核通过后可替换为真实值；每次执行写
-data_versions 留痕。
+price_origin="estimated"（source 保留 amap / osm 等原始数据行来源），
+用户纠错审核通过后可替换为真实值；每次执行写 data_versions 留痕。
 
 用法（两者等价，二选一）：
   # 方式一：接口触发（推荐，Swagger /api/docs 可点，或 curl）

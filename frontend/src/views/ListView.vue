@@ -176,8 +176,10 @@
                    列表与地图弹窗 / 统计分档 / 来源解释统一用「万/㎡」，
                    元/㎡ 只出现在导出文件与悬停提示里（数据要能直接求和）。 -->
               <span v-if="item.price_low && item.price_high" class="c-band mono" :title="`区间 ${formatMoney(item.price_low)} ~ ${formatMoney(item.price_high)} 元/㎡`">{{ formatWan(item.price_low) }}~{{ formatWan(item.price_high) }}万</span>
-              <!-- 三层来源徽章：估算看公开锚点登记；实采 / 人工核实看原始凭证与来源页 -->
-              <PriceSourceBadge v-if="item.source === 'estimated'" compact />
+              <!-- 三层来源徽章：估算看公开锚点登记；实采 / 人工核实看原始凭证与来源页。
+                   判断用 price_origin（均价来源），source 只作历史数据兜底——
+                   估价服务已不再把 source 改写成 estimated，数据行血缘要留给「数据来源」列。 -->
+              <PriceSourceBadge v-if="item.price_origin === 'estimated' || item.source === 'estimated'" compact />
               <PriceOriginBadge v-else-if="item.price_origin === 'crawled' || item.price_origin === 'user_verified'"
                                 :community-id="item.id" :origin="item.price_origin"
                                 :as-of="item.price_as_of" compact />

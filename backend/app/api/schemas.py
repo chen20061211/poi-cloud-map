@@ -129,7 +129,13 @@ class MapCommunityRow(_Row):
     facility_types: list[str] = Field(default_factory=list, description="配套类别去重列表")
     district: str | None = Field(None)
     address: str | None = Field(None)
-    source: str | None = Field(None)
+    source: str | None = Field(None, description="数据行来源：amap / osm / web / seed / manual")
+    # 弹窗要按「均价从哪来」显示徽章，必须与 source（数据行血缘）分开下发，
+    # 否则前端只能拿 source 猜，估价行一旦不再改写 source 就全成空白。
+    price_origin: str | None = Field(None, description="均价来源：crawled / estimated / user_verified / 空")
+    price_as_of: str | None = Field(None, description="实采数据期，如 2026-10")
+    price_ref_url: str | None = Field(None, description="脱敏后的公开来源页")
+    price_sample_count: int | None = Field(None, description="挂牌 / 样本套数")
 
 
 class BankPageOut(BaseModel):

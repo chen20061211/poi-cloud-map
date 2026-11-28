@@ -77,10 +77,11 @@ def seed() -> None:
                   built_year=2002, property_fee=2.5, price_low=43200.0,
                   price_high=52800.0, confidence=0.72,
                   facilities=[{"type": "地铁", "name": "科苑站"}],
-                  source="estimated", is_active=True),
+                  source="amap", price_origin="estimated", is_active=True),
         Community(poi_id="C2", name="梅林新村", city="深圳市", district="福田区",
                   lng=114.06, lat=22.57, address="梅林路3号", avg_price=72000.0,
-                  built_year=1998, property_fee=1.8, source="estimated", is_active=True),
+                  built_year=1998, property_fee=1.8,
+                  source="amap", price_origin="estimated", is_active=True),
     ])
     db.commit()
     db.close()

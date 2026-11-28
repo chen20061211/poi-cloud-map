@@ -883,18 +883,18 @@ class TestForceReestimation:
         return db
 
     def test_force_reestimates_estimated_only(self, monkeypatch):
-        """force=True 时 WHERE 守卫是 source='estimated'，user_verified 不可被覆盖。"""
+        """force=True 时 WHERE 守卫是 price_origin='estimated'，user_verified 不可被覆盖。"""
         from app.services import map_cache
         monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
 
         estimated = SimpleNamespace(
             id=1, district="南山区", name="测试小区", facilities=[],
             lng=113.948, lat=22.540, built_year=None, property_fee=None,
-            source="estimated", avg_price=80000.0)
+            source="amap", price_origin="estimated", avg_price=80000.0)
         verified = SimpleNamespace(
             id=9, district="南山区", name="真值小区", facilities=[],
             lng=113.950, lat=22.542, built_year=2020, property_fee=3.0,
-            source="user_verified", avg_price=120000.0)
+            source="user_verified", price_origin="user_verified", avg_price=120000.0)
         priced_all = [verified]
         db = self._make_db(priced_all, [estimated, verified])
 
@@ -902,11 +902,35 @@ class TestForceReestimation:
         assert report["force"] is True
         assert db.commit.call_count == 1
 
-        # WHERE 条件：force 模式必须只允许 estimated 行更新，绝不触碰真值
+        # WHERE 条件：force 模式必须只允许估算行更新，绝不触碰真值
         stmt = db.execute.call_args_list[0][0][0]
         sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
-        assert "estimated" in sql          # source='estimated' 守卫
-        assert "IS NULL" not in sql        # 不再是「补缺失」语义
+        assert "price_origin" in sql       # price_origin='estimated' 守卫
+        assert "estimated" in sql
+        assert "avg_price IS NULL" not in sql   # 不再是「补缺失」语义
+
+    def test_estimation_never_rewrites_source(self, monkeypatch):
+        """估价只写 price_origin，绝不改写 source（数据行血缘必须保留）。
+
+        回归背景：修复前 ``values["source"] = "estimated"`` 会把高德 / OSM 采集
+        的行标成「估算」，线上 2000+ 条小区因此丢失 amap 来源，按 source 一查
+        就与「数据来自高德采集」的叙事矛盾。
+        """
+        from app.services import map_cache
+        monkeypatch.setattr(map_cache, "invalidate_map_cache", lambda: None)
+
+        c = SimpleNamespace(
+            id=1, district="南山区", name="测试小区", facilities=[],
+            lng=113.948, lat=22.540, built_year=None, property_fee=None,
+            source="amap", price_origin="", avg_price=None)
+        db = self._make_db([], [c])
+
+        est.run_estimation(db)
+        stmt = db.execute.call_args_list[0][0][0]
+        sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        set_clause = sql.split("WHERE")[0]
+        assert "source" not in set_clause, "SET 子句不得出现 source 赋值"
+        assert "price_origin" in set_clause, "应写入 price_origin='estimated'"
 
     def test_default_mode_fills_null_only(self, monkeypatch):
         """默认模式保持幂等语义：WHERE 含 avg_price IS NULL，只补缺失。"""
@@ -916,7 +940,7 @@ class TestForceReestimation:
         estimated = SimpleNamespace(
             id=1, district="南山区", name="缺失小区", facilities=[],
             lng=113.948, lat=22.540, built_year=None, property_fee=None,
-            source="estimated", avg_price=None)
+            source="amap", price_origin="", avg_price=None)
         db = self._make_db([], [estimated])
 
         report = est.run_estimation(db)
@@ -933,7 +957,7 @@ class TestForceReestimation:
         estimated = SimpleNamespace(
             id=1, district="南山区", name="测试小区", facilities=[],
             lng=113.948, lat=22.540, built_year=None, property_fee=None,
-            source="estimated", avg_price=None)
+            source="amap", price_origin="", avg_price=None)
         db = self._make_db([], [estimated])
 
         est.run_estimation(db)
@@ -1076,7 +1100,9 @@ class TestVerifiedPriceSource:
         assert "_verified_price_ids" in src
         assert "if c.built_year is None" in src
         assert "if c.property_fee is None" in src
-        assert 'if c.source != "user_verified"' in src
+        # 估价只写 price_origin，绝不把 source（数据行血缘）改成 estimated
+        assert 'values["price_origin"] = "estimated"' in src
+        assert 'values["source"] = "estimated"' not in src
 
 
 class TestReviewStateMachine:
