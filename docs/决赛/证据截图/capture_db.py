@@ -1,56 +1,89 @@
 # -*- coding: utf-8 -*-
-"""补拍评委指出的「缺数据库实测证据」（初赛评语 W6）。
+"""补拍评委指出的「缺数据库实测证据」（初赛评语 T6/W6）——决赛·线上版。
 
-用 psql 真查询运行中的 PG 库（容器 poi-yuntu-db-1），把各业务表行数、9 城分布、
-数据来源口径落地为文本证据。全部是真实 SQL 输出，不编造。
-用法：python docs/决赛/证据截图/capture_db.py
+用 psql 真查询运行中的 PostgreSQL/PostGIS，把各业务表行数、多城分布、来源口径、
+纠错留痕落地为文本证据。全部是真实 SQL 输出，不编造。
+
+两种目标：
+  1. 线上服务器（默认推荐）：SSH 到 ECS 后 `docker compose exec -T db psql ...`
+     用法：python docs/决赛/证据截图/capture_db.py --host 47.120.71.87
+  2. 本地 Docker：`docker exec poi-yuntu-db-1 psql ...`
+     用法：python docs/决赛/证据截图/capture_db.py
+
+环境变量（可选）：
+  POI_DIR  服务器项目目录，默认 /root/message-hub
+  POI_DB   数据库名，默认 messagehub
+
 产物：docs/决赛/证据截图/数据库实测.txt
 """
 from __future__ import annotations
 
+import argparse
 import subprocess
 import time
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
 
+LOCAL_CONTAINER = "poi-yuntu-db-1"
+DEFAULT_DIR = "/root/message-hub"
+DEFAULT_DB = "messagehub"
 
-def psql(sql: str) -> str:
-    r = subprocess.run(
-        ["docker", "exec", "poi-yuntu-db-1", "psql", "-U", "postgres",
-         "-d", "messagehub", "-c", sql],
-        capture_output=True, text=True, timeout=60,
-    )
+
+def build_cmd(host: str | None, project_dir: str, db: str) -> list[str]:
+    """返回 psql 命令前缀（不含 -c 与 SQL）。host 为 None 时走本地容器。"""
+    if host:
+        return [
+            "ssh", f"root@{host}",
+            f"cd {project_dir} && docker compose exec -T db psql -U postgres -d {db}",
+        ]
+    return ["docker", "exec", LOCAL_CONTAINER, "psql", "-U", "postgres", "-d", db]
+
+
+def psql(prefix: list[str], sql: str) -> str:
+    r = subprocess.run(prefix + ["-c", sql], capture_output=True, text=True, timeout=120)
     return (r.stdout or "") + (r.stderr or "")
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default=None, help="线上 ECS 地址（如 47.120.71.87）；省略则用本地容器")
+    args = ap.parse_args()
+
+    use_remote = bool(args.host)
+    target = (
+        f"线上服务器 root@{args.host}" if use_remote
+        else f"本地 Docker 容器 {LOCAL_CONTAINER}"
+    )
+    prefix = build_cmd(args.host if use_remote else None, DEFAULT_DIR, DEFAULT_DB)
+
     lines = [
-        "数据库实测证据（本地 Docker PostgreSQL/PostGIS，真实 psql 查询输出）",
+        "数据库实测证据（PostgreSQL/PostGIS 真实 psql 查询输出）",
         "=" * 72,
         "查询时间：" + time.strftime("%Y-%m-%d %H:%M:%S"),
-        "环境：docker compose -p poi-yuntu，容器 poi-yuntu-db-1，库 messagehub",
+        f"环境：{target}，库 {DEFAULT_DB}",
         "",
         "【1】业务表行数",
-        psql(
-            "SELECT 'banks' AS 表, count(*) AS 行数 FROM banks "
-            "UNION ALL SELECT 'communities', count(*) FROM communities "
-            "UNION ALL SELECT 'crawl_tasks', count(*) FROM crawl_tasks "
-            "UNION ALL SELECT 'corrections', count(*) FROM corrections "
-            "UNION ALL SELECT 'data_versions', count(*) FROM data_versions "
-            "UNION ALL SELECT 'price_quotes', count(*) FROM price_quotes;"
-        ),
+        psql(prefix, "SELECT 'banks' AS 表, count(*) AS 行数 FROM banks "
+                     "UNION ALL SELECT 'communities', count(*) FROM communities "
+                     "UNION ALL SELECT 'crawl_tasks', count(*) FROM crawl_tasks "
+                     "UNION ALL SELECT 'corrections', count(*) FROM corrections "
+                     "UNION ALL SELECT 'data_versions', count(*) FROM data_versions "
+                     "UNION ALL SELECT 'price_quotes', count(*) FROM price_quotes;"),
         "【2】各城市 POI 分布（证明多城市数据真实入库、按 city 隔离）",
-        psql(
-            "SELECT city, count(*) AS 点位数 FROM ("
-            "SELECT city FROM banks WHERE is_active = true UNION ALL "
-            "SELECT city FROM communities WHERE is_active = true) t "
-            "GROUP BY city ORDER BY 点位数 DESC;"
-        ),
+        psql(prefix, "SELECT city, count(*) AS 点位数 FROM ("
+                     "SELECT city FROM banks WHERE is_active = true UNION ALL "
+                     "SELECT city FROM communities WHERE is_active = true) t "
+                     "GROUP BY city ORDER BY 点位数 DESC;"),
         "【3】数据来源口径（如实标注，不冒充）",
-        psql("SELECT source, count(*) AS 行数 FROM banks GROUP BY source ORDER BY 行数 DESC;"),
-        "【4】纠错闭环留痕（真实审核状态分布）",
-        psql("SELECT status, count(*) AS 条数 FROM corrections GROUP BY status ORDER BY 条数 DESC;"),
+        psql(prefix, "SELECT source, count(*) AS 行数 FROM banks GROUP BY source ORDER BY 行数 DESC;"),
+        "【4】价格来源口径（source 血缘与 price_origin 已分离，字段串位修复后自证）",
+        psql(prefix, "SELECT price_origin, count(*) AS 行数 FROM communities "
+                     "GROUP BY price_origin ORDER BY 行数 DESC;"),
+        "【5】纠错闭环留痕（真实审核状态分布）",
+        psql(prefix, "SELECT status, count(*) AS 条数 FROM corrections GROUP BY status ORDER BY 条数 DESC;"),
+        "【6】PostGIS 空间扩展在线自证",
+        psql(prefix, "SELECT PostGIS_Version();"),
     ]
     text = "\n".join(lines)
     (OUT / "数据库实测.txt").write_text(text, encoding="utf-8")
