@@ -37,7 +37,7 @@ def main():
         result = estate_service.run_estimation(db)
 
         filled, total = result["filled"], result["total"]
-        print(f"\n完成：{filled}/{total} 个小区已补齐房产字段（source=estimated）\n")
+        print(f"\n完成：{filled}/{total} 个小区已补齐房产字段（price_origin=estimated，source 不变）\n")
         print(f"{'区县':<12} {'数量':>5} {'均价区间(元/㎡)':<22} {'均值':>10}")
         print("-" * 55)
         for row in result["by_district"]:
