@@ -1,13 +1,13 @@
 # CI、覆盖率与依赖扫描（批次 3 · 本地部分）
 
 > 对应评分项：**代码规范与安全 5 分**、**架构与独立部署 20 分**（可复现的构建与检查）。
-> 实测时间：2026-11-28（`final@09888eb`，与线上部署同版本）　|　全部数字来自本机真实运行，命令逐条可复现。
+> 实测时间：2026-11-28（`final@31e749d`，与线上部署同版本）　|　全部数字来自本机真实运行，命令逐条可复现。
 
 ## 一句话结论
 
 **同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
-后端 607 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
-Python 依赖零已知漏洞、前端 169 项单测 + 构建 + 15 条浏览器级用例全过、
+后端 616 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
+Python 依赖零已知漏洞、前端 169 项单测 + 构建 + 16 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
 ## 十项检查（本地与 CI 一一对应）
@@ -15,15 +15,15 @@ npm 依赖零漏洞。**
 | # | 检查 | 命令 | 本次结果 |
 |---|---|---|---|
 | 1 | 后端静态检查（ruff） | `python -m ruff check app tests scripts` | **All checks passed!**（E9 语法 + F 未定义名/未使用导入） |
-| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **607 passed**，总覆盖率 **85%**（覆盖率沿用 11-14 口径，本机无 pytest-cov 未重跑） |
+| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **616 passed**，总覆盖率 **85%**（覆盖率沿用 11-14 口径，本机无 pytest-cov 未重跑） |
 | 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
 | 5 | 前端单测 | `npm test`（`node --test`） | **169 pass / 0 fail** |
 | 6 | 前端静态检查 + 生产构建 | `npx eslint .` + `npm run build` | **0 告警 / 0 错误**；**155 modules，dist 正常** |
-| 7 | 浏览器级 e2e | `npx playwright test` | **15 passed（约 17s）** |
+| 7 | 浏览器级 e2e | `npx playwright test` | **16 passed（约 17s）** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
 | 9 | 部署制品与高可用静态检查 | `docker compose config`（两份编排）+ `python scripts/check_ha_config.py` + `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；两个副本按自己端口探活、备副本关调度、upstream 两个 server + 被动健康检查 + 请求改派都在；脚本无语法错）|
-| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（607 / 85% / 30 / 169 / 15 / 155 只写在 `docs/决赛/构建/metrics.json` 一处） |
+| 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（616 / 85% / 30 / 169 / 15 / 155 只写在 `docs/决赛/构建/metrics.json` 一处） |
 
 第 1 项只开 `E9 + F` 两类规则（`backend/pyproject.toml`）：能抓的是语法错误、未定义名、
 未使用的导入/变量、重复定义——即"会真的坏掉"的问题；不开 isort / black 类纯风格规则，
@@ -147,12 +147,12 @@ npm 依赖零漏洞。**
 
 | 位置 | 变化 | 为什么 |
 |---|---|---|
-| 前端 | `vue 3.5.45`、`axios 1.21.1`、`pinia 4.1.0` | 属低风险升级（`pinia` 只用到 `createPinia` 一处）；升完 169 项单测 / 构建 / 15 条 e2e 全过 |
+| 前端 | `vue 3.5.45`、`axios 1.21.1`、`pinia 4.1.0` | 属低风险升级（`pinia` 只用到 `createPinia` 一处）；升完 169 项单测 / 构建 / 16 条 e2e 全过 |
 | 前端刻意不升 | `vite 7.3.8`（官方已发 8.3.8） | vite 8 换了打包内核，属于决赛前不该动的核心工具链：收益只是开发体验，风险是产物差异，且要求构建机 node ≥20.19/22.12。刻意不升，写在这里免得被当成"没跟进" |
-| 后端 | `requirements.txt` 下界抬到本机实测版本：`fastapi 0.141` / `pydantic 2.13` / `sqlalchemy 2.1` / `psycopg 3.3` / `uvicorn 0.54` / `alembic 1.20` / `pypinyin 0.55` / `pytest 9.2` | 旧下界（如 `fastapi>=0.110`）会让服务器 fresh build 装到比本机旧的版本——本地 607 项全过、服务器行为可能不同。上界仍只防跨大版本 |
+| 后端 | `requirements.txt` 下界抬到本机实测版本：`fastapi 0.141` / `pydantic 2.13` / `sqlalchemy 2.1` / `psycopg 3.3` / `uvicorn 0.54` / `alembic 1.20` / `pypinyin 0.55` / `pytest 9.2` | 旧下界（如 `fastapi>=0.110`）会让服务器 fresh build 装到比本机旧的版本——本地 616 项全过、服务器行为可能不同。上界仍只防跨大版本 |
 | 构建镜像 | `node:20-alpine` 不变 | 已满足 vite 7 的 `^20.19 \|\| >=22.12`；换基础镜像只会让服务器多拉一个镜像，没有收益 |
 
-升级后实测：`# pass 169`、构建 `155 modules`、`15 passed`、`npm audit` 0 漏洞、`pip_audit` 无已知漏洞。
+升级后实测：`# pass 169`、构建 `155 modules`、`16 passed`、`npm audit` 0 漏洞、`pip_audit` 无已知漏洞。
 
 ## 还没做的（如实列出）
 

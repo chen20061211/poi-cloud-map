@@ -118,7 +118,7 @@
 
 - **讨论脉络**：按模块分工，后端负责采集服务、数据模型与接口的升级调试。
 - **关键结论**：字段清洗与幂等迁移；异常巡检改用严格归一化 + 50 米距离双条件（误报 1398→0）；改动配回归测试，结论用测试数说话。
-- **证据锚点**：`backend/app/services/quality_service.py`；`backend/tests/test_backend_enhancements.py`；后端测试 607 passed。
+- **证据锚点**：`backend/app/services/quality_service.py`；`backend/tests/test_backend_enhancements.py`；后端测试 616 passed。
 
 ---
 
@@ -126,7 +126,7 @@
 
 - **讨论脉络**：前端负责地图页与运营页升级调试。
 - **关键结论**：MarkerCluster + 视野抽稀替代数字聚合圈；首屏只请求当前图层、另一层空闲预热（首屏出点 <3s、切层 <400ms）；429/502/断连都有中文文案；新增模板绑定完整性测试，防「逻辑搬出视图漏解构、搜索点了没反应」的事故重演。
-- **证据锚点**：`frontend/src/views/map/useMapView.js`；`frontend/tests/templateBindings.test.js`；Playwright 15 条。
+- **证据锚点**：`frontend/src/views/map/useMapView.js`；`frontend/tests/templateBindings.test.js`；Playwright 16 条。
 
 ---
 

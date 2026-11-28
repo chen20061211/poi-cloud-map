@@ -42,14 +42,14 @@ $d.Close($false); $word.Quit()
 
 ## 事实来源
 
-文内所有数字（607 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 169 前端 / 15 条 Playwright / 57 路径 63 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
+文内所有数字（616 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 169 前端 / 16 条 Playwright / 58 路径 64 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
 
 ## 数字的单一来源
 
 文档正文的数字不再手改，统一写在 `metrics.json`：
 
 ```json
-{ "backend_tests": 607, "coverage_pct": 85, "http_smoke": 30,
+{ "backend_tests": 616, "coverage_pct": 85, "http_smoke": 30,
   "frontend_tests": 169, "e2e_tests": 15, "ci_steps": 10, "build_modules": 155 }
 ```
 

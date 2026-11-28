@@ -1,13 +1,13 @@
 {
   "as_of": "2026-11-28",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（11-28）实测：后端 607 / 前端 169 / e2e 15 / 构建 155 模块；607 = 606 + 来源字段修复回归 1 条（estate_service 只写 price_origin、不得改写 source）。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 57 路径 / 63 操作按线上部署实测（/api/openapi.json）。",
-  "backend_tests": 607,
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（11-28）实测：后端 616 / 前端 169 / e2e 16 / 构建 155 模块；616 = 607 + 城市级参考均价 9 条回归（test_city_price_ref.py）；16 条 e2e = 15 + 城市参考均价切换回归 1 条。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 58 路径 / 64 操作 = 线上实测 57/63 + 新增 /api/poi/cities/price-ref 一个端点（部署后以 /api/openapi.json 实测为准）。",
+  "backend_tests": 616,
   "coverage_pct": 85,
   "http_smoke": 30,
   "frontend_tests": 169,
-  "e2e_tests": 15,
+  "e2e_tests": 16,
   "ci_steps": 10,
   "build_modules": 155,
-  "openapi_paths": 57,
-  "openapi_ops": 63
+  "openapi_paths": 58,
+  "openapi_ops": 64
 }
