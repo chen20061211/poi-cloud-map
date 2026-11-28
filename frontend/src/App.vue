@@ -273,6 +273,7 @@ function onKeyDown(e) {
 
 function refreshTokenState() {
   hasAdminToken.value = !!getAdminToken()
+  window.dispatchEvent(new CustomEvent('poi:token-changed'))
 }
 
 // 跨组件的「跳转运营页」请求：进度胶囊等浮层不持有路由/视图状态，
@@ -451,16 +452,16 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
-/* 城市级参考均价标签：虚线边框 + 弱色，视觉上与「实采 / 估算」徽章区分开，
-   提醒这是城市口径而非小区价（悬停有 title 说明来源与数据期）。 */
+/* 城市级参考均价徽章：柔和青绿底+实线轻边框，醒目易读且与逐小区「实采 / 估算」徽章视觉区分，
+   提醒这是城市级公开机构口径而非单个小区价（悬停有 title 说明来源与数据期）。 */
 .city-price-ref {
   margin-left: 2px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
-  border: 1px dashed var(--border);
-  background: rgba(13, 148, 136, 0.06);
-  color: var(--t2);
-  font-size: 11.5px;
+  border: 1px solid rgba(13, 148, 136, 0.32);
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: help;
@@ -469,8 +470,8 @@ onBeforeUnmount(() => {
 .city-price-ref em {
   font-style: normal;
   font-weight: 500;
-  color: var(--t3);
-  margin-right: 3px;
+  color: #0d9488;
+  margin-right: 4px;
 }
 
 /* 分段导航 */

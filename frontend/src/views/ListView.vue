@@ -22,23 +22,26 @@
           <option value="">全部区县</option>
           <option v-for="d in DISTRICTS" :key="d" :value="d">{{ d }}</option>
         </select>
-        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="applyFilters" />
-        <template v-else>
-          <input v-model="priceMin" class="inp num" placeholder="最低价(元/㎡)" aria-label="最低价" @keyup.enter="applyFilters" />
-          <input v-model="priceMax" class="inp num" placeholder="最高价(元/㎡)" aria-label="最高价" @keyup.enter="applyFilters" />
-          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
-          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
-        </template>
-        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
-          <option value="">默认排序</option>
-          <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
-        </select>
-        <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
-          {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
-        </button>
         <button class="btn btn-primary" :disabled="loading" title="按条件查询" @click="applyFilters">{{ loading ? '查询中…' : '查询' }}</button>
-        <a class="btn btn-ghost" :href="exportHref" :title="`按当前区县导出${type === 'bank' ? '银行网点' : '小区'} CSV（后端全量，导出当前区县全部记录）`">导出 CSV</a>
         <button
+          type="button"
+          class="btn btn-ghost more-toggle"
+          :class="{ on: moreFiltersOpen || activeMoreFilterCount > 0 }"
+          :aria-expanded="moreFiltersOpen"
+          title="展开或收起银行类型、价格、年代与排序等更多筛选"
+          @click="moreFiltersOpen = !moreFiltersOpen"
+        >
+          {{ moreFiltersOpen ? '收起筛选 ▴' : '更多筛选 ▾' }}<template v-if="activeMoreFilterCount"> ({{ activeMoreFilterCount }})</template>
+        </button>
+        <a
+          class="btn btn-ghost"
+          :href="exportHref"
+          :title="`导出${district || currentCity}全部${type === 'bank' ? '银行网点' : '小区'} CSV（按当前城市/区县全量导出，非仅当前关键词筛选结果）`"
+        >
+          导出{{ district ? district : currentCity }}全部 CSV
+        </a>
+        <button
+          v-if="hasAdminToken || manageMode"
           type="button"
           class="btn btn-ghost manage-toggle"
           :class="{ on: manageMode }"
@@ -52,6 +55,38 @@
           <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
           <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
         </template>
+      </div>
+      <div v-if="moreFiltersOpen" class="more-filters">
+        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="applyFilters" />
+        <template v-else>
+          <input
+            v-model="priceMin"
+            class="inp num"
+            :disabled="!hasCommunityPrices"
+            :placeholder="hasCommunityPrices ? '最低价(元/㎡)' : '当前城无小区价'"
+            :title="hasCommunityPrices ? '按小区最低均价筛选（元/㎡）' : '当前城市以城市级参考均价展示，暂无逐小区价格可筛选'"
+            aria-label="最低价"
+            @keyup.enter="applyFilters"
+          />
+          <input
+            v-model="priceMax"
+            class="inp num"
+            :disabled="!hasCommunityPrices"
+            :placeholder="hasCommunityPrices ? '最高价(元/㎡)' : '当前城无小区价'"
+            :title="hasCommunityPrices ? '按小区最高均价筛选（元/㎡）' : '当前城市以城市级参考均价展示，暂无逐小区价格可筛选'"
+            aria-label="最高价"
+            @keyup.enter="applyFilters"
+          />
+          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
+          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
+        </template>
+        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
+          <option value="">默认排序</option>
+          <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+        <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
+          {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
+        </button>
       </div>
     </div>
 
@@ -192,6 +227,22 @@
               <PriceOriginBadge v-else-if="item.price_origin === 'crawled' || item.price_origin === 'user_verified'"
                                 :community-id="item.id" :origin="item.price_origin"
                                 :as-of="item.price_as_of" compact />
+            </span>
+            <span
+              v-else-if="type === 'community' && cityPriceRef"
+              class="c-price-cityref"
+              :title="`${cityPriceRef.source}（${cityPriceRef.as_of}）· ${cityPriceRef.price_kind}。城市级口径，非本小区成交价；点「纠错 / 补充」可提交本小区真实价格。`"
+            >
+              <span class="cityref-val">参考城市均价 ≈ {{ formatWan(cityPriceRef.avg_price) }}<em>万/㎡</em></span>
+              <a
+                v-if="cityPriceRef.source_url"
+                class="cityref-src"
+                :href="cityPriceRef.source_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                @click.stop
+              >城市口径·来源 ↗</a>
+              <span v-else class="cityref-src">城市口径</span>
             </span>
           </div>
           <p class="c-addr" v-if="item.address">
@@ -359,8 +410,14 @@ const emit = defineEmits(['filter-applied'])
 const listGate = createRequestGate()
 
 const type = ref('bank')
-// 已设置管理令牌时默认展开管理编辑，普通访客默认干净视角，一键可切换
-const manageMode = ref(!!getAdminToken())
+// 已设置管理令牌时才展示管理编辑入口，普通访客默认干净查询视角
+const hasAdminToken = ref(!!getAdminToken())
+const manageMode = ref(hasAdminToken.value)
+const moreFiltersOpen = ref(false)
+function syncAdminToken() {
+  hasAdminToken.value = !!getAdminToken()
+  if (!hasAdminToken.value) manageMode.value = false
+}
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -379,6 +436,14 @@ const { currentCity, currentCityMeta, currentDistricts: DISTRICTS, selectCity } 
 
 // 城市级参考均价（仅非深圳等已登记城市有）：明确标「城市口径」，不给单个小区标价。
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
+// 非深圳城市若当前页小区均无逐小区价格，置灰价格区间筛选，避免用户填了条件查出空结果
+const hasCommunityPrices = computed(() => !cityPriceRef.value || items.value.some((it) => it.avg_price != null))
+const activeMoreFilterCount = computed(() => {
+  const vals = type.value === 'bank'
+    ? [bankType.value, sortBy.value]
+    : [priceMin.value, priceMax.value, yearMin.value, yearMax.value, sortBy.value]
+  return vals.filter((v) => String(v || '').trim() !== '').length
+})
 
 // 首次使用一次性引导（localStorage 记住关闭状态，不打扰老用户）
 const FEATURE_TIP_KEY = 'poiYuntuFeatureTipSeen:v1'
@@ -533,6 +598,7 @@ function applyInitialFilter(f) {
   if (typeof f.keyword === 'string') keyword.value = f.keyword
   if (typeof f.priceMin === 'string') priceMin.value = f.priceMin
   if (typeof f.priceMax === 'string') priceMax.value = f.priceMax
+  if (f.priceMin || f.priceMax) moreFiltersOpen.value = true
   onlyFavorites.value = false
   page.value = 1
   emit('filter-applied')
@@ -563,10 +629,14 @@ onMounted(() => {
   if (props.initialFilter) applyInitialFilter(props.initialFilter)
   load()
   document.addEventListener('visibilitychange', refreshOnFocus)
+  window.addEventListener('poi:token-changed', syncAdminToken)
+  window.addEventListener('storage', syncAdminToken)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshOnFocus)
+  window.removeEventListener('poi:token-changed', syncAdminToken)
+  window.removeEventListener('storage', syncAdminToken)
   // 卸载后让在途的 load 响应失效，避免回写已销毁组件的状态
   listGate.invalidate()
 })
@@ -1150,11 +1220,50 @@ async function submitFeedback() {
   .card { padding: 12px 14px; }
 }
 
-.manage-toggle.on {
+.manage-toggle.on,
+.more-toggle.on {
   border-color: rgba(37, 99, 235, 0.35);
   color: var(--brand);
   background: var(--brand-50);
   font-weight: 600;
+}
+.more-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.c-price-cityref {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(13, 148, 136, 0.08);
+  border: 1px dashed rgba(13, 148, 136, 0.32);
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: help;
+}
+.c-price-cityref em {
+  font-style: normal;
+  font-weight: 500;
+  margin-left: 1px;
+}
+.cityref-src {
+  font-size: 11px;
+  font-weight: 500;
+  color: #0d9488;
+  text-decoration: none;
+}
+a.cityref-src:hover {
+  text-decoration: underline;
 }
 .locate-btn {
   color: var(--brand);

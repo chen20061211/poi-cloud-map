@@ -163,6 +163,22 @@
               </div>
             </div>
           </template>
+          <div v-else-if="cityPriceRef" class="city-ref-empty">
+            <div class="cre-val mono">
+              <span>参考城市均价</span>
+              <strong>≈ {{ (cityPriceRef.avg_price / 10000).toFixed(2) }} 万/㎡</strong>
+            </div>
+            <p class="cre-meta">
+              {{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}（城市级口径，非单小区均价）
+              <a
+                v-if="cityPriceRef.source_url"
+                :href="cityPriceRef.source_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >查看出处 ↗</a>
+            </p>
+            <p class="cre-note">当前城市暂未采集逐小区价格，不编造小区级价格分档；欢迎通过「纠错 / 补充」提交真实小区价。</p>
+          </div>
           <p v-else class="empty">暂时没有价格分布数据，用户纠错补充后会更完整</p>
         </div>
         <p class="hint">均价依据双期公开月报锚点校准的板块价格带 + 小区特征加权，非官方成交价；点价格旁「来源」可查看完整登记，也可由用户纠错更正</p>
@@ -399,7 +415,8 @@ import {
 } from '../utils/qualityFormat.js'
 import { describeError } from '../utils/apiError.js'
 
-const { currentCity } = useCity()
+const { currentCity, currentCityMeta } = useCity()
+const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 const viewMode = ref('public') // 'public' = 生活洞察 | 'pro' = 数据质量与闭环
 const bankDensity = ref([])
 const priceDist = ref([])
@@ -1071,6 +1088,43 @@ const donutSegs = computed(() => {
   white-space: nowrap;
 }
 .anom-fix:hover { text-decoration: underline; }
+.city-ref-empty {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: rgba(13, 148, 136, 0.06);
+  border: 1px dashed rgba(13, 148, 136, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cre-val {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #0f766e;
+}
+.cre-val strong {
+  font-size: 20px;
+  font-weight: 700;
+}
+.cre-meta {
+  font-size: 12px;
+  color: var(--t2);
+  margin: 0;
+}
+.cre-meta a {
+  color: #0f766e;
+  margin-left: 6px;
+  text-decoration: underline;
+}
+.cre-note {
+  font-size: 11.5px;
+  color: var(--t3);
+  margin: 0;
+  line-height: 1.5;
+}
 
 @media (max-width: 768px) {
   .insight-kpis { grid-template-columns: minmax(0, 1fr); }

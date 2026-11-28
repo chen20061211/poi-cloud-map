@@ -8,7 +8,7 @@
          「关键词」还是「自然语言需求」。两者的结果都落在同一个下拉里，
          点一条的行为完全一致（飞到点位 + 弹窗），用户不必学两套交互。 -->
     <div ref="searchEl" class="map-search">
-      <div class="search-box">
+      <div class="search-box" :class="{ 'ask-on': ask.enabled }">
         <button
           class="ask-toggle"
           :class="{ on: ask.enabled }"
@@ -16,7 +16,7 @@
           title="一句话查：用中文描述需求（如「南山区均价5万以下、2000年后的小区」），系统解析成筛选条件后直接查"
           @click="toggleAsk"
         >
-          {{ ask.enabled ? '一句话·开' : '一句话查' }}
+          <svg class="ask-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3zm6.5 11.5l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4z" fill="currentColor" /></svg>{{ ask.enabled ? '一句话·开' : '一句话查' }}
         </button>
         <input
           ref="searchInpEl"
@@ -262,7 +262,7 @@
             {{ isFavorite('bank', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
           </button>
           <button class="mini-btn" title="复制名称、地址、电话与导航链接" @click="onCopyPopup('bank', popup.data)">复制卡片</button>
-          <button class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
+          <button v-if="hasAdminToken" class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
         </div>
       </template>
       <template v-else-if="popup.type === 'community'">
@@ -295,6 +295,23 @@
             <span class="conf-text">{{ popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'
               ? '真实价 · 来源可查' : '参考可信度 ' + Math.round(popup.data.confidence * 100) + '%' }}</span>
           </div>
+        </div>
+        <!-- 非深圳城市无小区级均价时：诚实展示城市级参考均价并注明口径与出处，不写冷冰冰的空白 -->
+        <div v-else-if="cityPriceRef" class="price-hero city-ref-hero">
+          <div class="price-main">
+            <span class="cityref-prefix">参考城市均价 ≈</span>
+            <span class="price-num mono">{{ (cityPriceRef.avg_price / 10000).toFixed(2) }}</span>
+            <span class="price-unit">万/㎡</span>
+          </div>
+          <p class="cityref-caption">
+            城市级口径 · 非本小区成交价（{{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}）
+            <a
+              v-if="cityPriceRef.source_url"
+              :href="cityPriceRef.source_url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >来源 ↗</a>
+          </p>
         </div>
         <!-- 价格构成：把均价拆成基准带 / 特征加成 / 波动带 / 可信度，点开才请求 -->
         <PriceExplain v-if="popup.data.avg_price" :community-id="popup.data.id" />
@@ -341,7 +358,7 @@
             {{ isFavorite('community', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
           </button>
           <button class="mini-btn" title="复制名称、均价、地址与导航链接" @click="onCopyPopup('community', popup.data)">复制卡片</button>
-          <button class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
+          <button v-if="hasAdminToken" class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
         </div>
       </template>
     </div>
@@ -485,6 +502,7 @@ import FinanceScoreBadge from '../components/FinanceScoreBadge.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
 import PoiEditDrawer from '../components/PoiEditDrawer.vue'
+import { getAdminToken } from '../api/poi.js'
 import { useCity } from '../composables/useCity.js'
 import { useFavorites } from '../composables/useFavorites.js'
 import { useSearchHistory } from '../composables/useSearchHistory.js'
@@ -560,9 +578,14 @@ const {
 
 // 地图信息卡的编辑入口 + 收藏/对比 + 快捷示例胶囊与搜索历史
 const edit = ref({ open: false, targetType: 'bank', item: {} })
+const hasAdminToken = ref(!!getAdminToken())
 const quickOpen = ref(false)
 const searchInpEl = ref(null)
-const { currentDistricts } = useCity()
+const { currentDistricts, currentCityMeta } = useCity()
+const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
+function syncAdminToken() {
+  hasAdminToken.value = !!getAdminToken()
+}
 const { isFavorite, toggleFavorite, isComparing, toggleCompare } = useFavorites()
 const { history: searchHistory, addHistory, clearHistory } = useSearchHistory()
 const { success: toastSuccess, info: toastInfo, warning: toastWarning, error: toastError } = useToast()
@@ -669,6 +692,8 @@ function onCityChanged(e) {
 onMounted(() => {
   window.addEventListener('poi:focus-poi', onFocusPoi)
   window.addEventListener('poi:city-changed', onCityChanged)
+  window.addEventListener('poi:token-changed', syncAdminToken)
+  window.addEventListener('storage', syncAdminToken)
   document.addEventListener('click', onDocClickCloseQuick)
   document.addEventListener('keydown', onGlobalSlashKey)
 })
@@ -676,6 +701,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('poi:focus-poi', onFocusPoi)
   window.removeEventListener('poi:city-changed', onCityChanged)
+  window.removeEventListener('poi:token-changed', syncAdminToken)
+  window.removeEventListener('storage', syncAdminToken)
   document.removeEventListener('click', onDocClickCloseQuick)
   document.removeEventListener('keydown', onGlobalSlashKey)
 })
