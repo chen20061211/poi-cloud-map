@@ -638,13 +638,33 @@ async function loadAll() {
   }
 }
 
+// 闭环接口可能因后端版本 / 局部降级少返回子对象。模板里的指标是 v-show 常驻的，
+// 少了 corrections 就会在渲染期抛错、整个统计页白屏。这里把缺失分组补成 0 值，
+// 保证「指标降级」不会演变成「整页不可用」。
+function normalizeLoop(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    ...raw,
+    corrections: {
+      total: 0, approved: 0, rejected: 0, adoption_rate: 0, avg_review_minutes: null,
+      ...(raw.corrections || {}),
+    },
+    data: { verified_price_ratio: 0, ...(raw.data || {}) },
+    feedback_loop: {
+      query_log_count: 0, hot_district_count: 0, scheduled_district_crawl_count: 0,
+      ...(raw.feedback_loop || {}),
+    },
+    provenance: { data_version_count: 0, ...(raw.provenance || {}) },
+  }
+}
+
 async function loadQuality() {
   qualityLoading.value = true
   qualityError.value = ''
   try {
     const [f, c] = await Promise.all([fetchFreshness(currentCity.value || '深圳'), fetchClosedLoop()])
     freshness.value = f
-    loop.value = c
+    loop.value = normalizeLoop(c)
   } catch (e) {
     qualityError.value = '数据质量指标加载失败：' + describeError(e)
     freshness.value = null

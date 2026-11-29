@@ -83,6 +83,7 @@ export const FAKE_AMAP_INIT = `
       makeEmitter(this)
       state.maps.push(this)
     }
+    setDefaultCursor(c) { this.cursor = c; return this }
     getZoom() { return this.zoom }
     setZoom(z) { this.zoom = Math.min(20, Math.max(3, z)); this.emit('zoomend'); return this }
     getCenter() { return this.center }
@@ -167,7 +168,9 @@ export const FAKE_AMAP_INIT = `
     close() { state.rectangleArmed = false; return this }
     // 测试用：模拟用户拖出一个矩形，回调收到一个带 getBounds() 的覆盖物
     _complete(rectBounds) {
-      const overlay = { getBounds: () => rectBounds }
+      // 真实高德 MouseTool 画出的 Rectangle 是覆盖物，带 setMap；测试桩也要带，
+      // 否则切到「选点测算」时 closeBox() 调 setMap(null) 会抛错中断状态切换。
+      const overlay = { getBounds: () => rectBounds, setMap(m) { this.map = m; return this } }
       this.emit('draw', { obj: overlay })
     }
   }

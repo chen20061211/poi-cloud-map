@@ -62,26 +62,30 @@ export function useMapPointAssess({
     map.add([circleOverlay, pinOverlay])
   }
 
+  // 光标样式是锦上添花：个别高德版本 / 测试桩没有 setDefaultCursor，
+  // 不能让它抛错中断选点模式切换或测算流程。
+  function setCursor(shape) {
+    const map = getMap()
+    try { if (map && typeof map.setDefaultCursor === 'function') map.setDefaultCursor(shape) } catch { /* 光标设置失败不影响业务流程 */ }
+  }
+
   function toggleSitePick() {
     if (pickingSite.value) {
       pickingSite.value = false
-      const map = getMap()
-      if (map) map.setDefaultCursor('default')
+      setCursor('default')
       return
     }
     closeBox()
     closeNearby()
     closePopup()
     pickingSite.value = true
-    const map = getMap()
-    if (map) map.setDefaultCursor('crosshair')
+    setCursor('crosshair')
   }
 
   async function assessPoint(lng, lat, radius = siteAssess.radius || 1000) {
     const seq = gate.next()
     pickingSite.value = false
-    const map = getMap()
-    if (map) map.setDefaultCursor('default')
+    setCursor('default')
     closeBox()
     closeNearby()
     closePopup()

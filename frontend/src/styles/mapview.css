@@ -628,12 +628,19 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  /* 操作按钮组固定不收缩（复制简报 / 打印 PDF / CSV / 关闭），
+     窄面板里若不允许换行，标题会被挤到只剩一个字宽而逐字竖排。 */
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 12px 14px;
   background: linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
   border-bottom: 1px solid var(--border);
   font-size: 13.5px;
 }
 .nearby-head strong {
+  /* 标题至少保留 8 个汉字的宽度；放不下时按钮组整组换到下一行。 */
+  flex: 1 1 auto;
+  min-width: 8em;
   word-break: break-word;
 }
 .nearby-list {

@@ -53,7 +53,9 @@ export function useMapBoxSelect({
       }
     }
     if (clearRect && boxRect) {
-      boxRect.setMap(null)
+      // 覆盖物可能已被地图回收或尚未就绪；清理失败不能阻断后续状态切换
+      // （例如从框选直接切到选点测算，曾因 setMap 抛错导致选点模式进不去）
+      try { boxRect.setMap(null) } catch { /* 忽略已销毁的覆盖物 */ }
       boxRect = null
     }
   }
@@ -63,7 +65,7 @@ export function useMapBoxSelect({
     box.visible = false
     box.warning = ''
     if (boxRect) {
-      boxRect.setMap(null)
+      try { boxRect.setMap(null) } catch { /* 忽略已销毁的覆盖物 */ }
       boxRect = null
     }
     resetHighlight()

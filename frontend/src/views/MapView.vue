@@ -1002,6 +1002,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  /* 与 nearby-head 的 flex-wrap 配套：同行时靠右，换行后仍靠右。 */
+  margin-left: auto;
 }
 .nearby-head-actions .close {
   position: static;
