@@ -65,7 +65,13 @@ def main() -> int:
         "8000:8000" not in compose and "8000}" not in compose,
         "后端副本不映射宿主机端口（最小暴露面）",
     )
-    check('"${HTTP_PORT:-80}:80"' in compose, "只有边缘 frontend 暴露 HTTP 端口")
+    # 端口必须用独立变量 HA_PORT（默认 8080），不能复用线上的 HTTP_PORT：
+    # 线上 .env 里 HTTP_PORT=80，${HTTP_PORT:-8080} 会读到 80，HA 就去抢线上端口，
+    # `up` 直接 port is already allocated —— 隔离的第 3 层失效。这条断言就是防回退。
+    check(
+        '"${HA_PORT:-8080}:80"' in compose and "${HTTP_PORT" not in compose,
+        "只有边缘 frontend 暴露 HTTP 端口，且用独立 HA_PORT（默认 8080），不复用线上 HTTP_PORT",
+    )
 
     print("[2] 边缘负载均衡")
     upstream = re.search(r"upstream\s+poi_backend\s*\{([^}]*)\}", nginx, re.S)
