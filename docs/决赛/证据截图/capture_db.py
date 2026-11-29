@@ -62,12 +62,16 @@ def psql(prefix: list[str], sql: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=None, help="线上 ECS 地址（如 47.120.71.87）；省略则用本地容器")
+    ap.add_argument("--label", default=None,
+                    help="环境行标注（如在服务器上本地跑时写「线上服务器 root@47.120.71.87」）；"
+                         "省略则按 host/本地容器自动推断")
     args = ap.parse_args()
 
     use_remote = bool(args.host)
     container = detect_container() if not use_remote else LOCAL_CONTAINER
     target = (
-        f"线上服务器 root@{args.host}" if use_remote
+        args.label if args.label
+        else f"线上服务器 root@{args.host}" if use_remote
         else f"本地 Docker 容器 {container}"
     )
     prefix = build_cmd(args.host if use_remote else None, DEFAULT_DIR, DEFAULT_DB)
