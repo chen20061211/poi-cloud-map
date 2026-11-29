@@ -64,14 +64,14 @@ doc = Document()
 # ---------- 页面 ----------
 sec = doc.sections[0]
 sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-sec.top_margin = sec.bottom_margin = Cm(2.3)
+sec.top_margin = sec.bottom_margin = Cm(2.2)
 sec.left_margin = sec.right_margin = Cm(2.3)
 
 normal = doc.styles["Normal"]
 normal.font.name = WEST
 normal.font.size = Pt(12)
 normal._element.rPr.rFonts.set(qn("w:eastAsia"), SONG)
-normal.paragraph_format.line_spacing = 1.12
+normal.paragraph_format.line_spacing = 1.09
 normal.paragraph_format.space_before = Pt(0)
 normal.paragraph_format.space_after = Pt(0)
 
@@ -99,7 +99,7 @@ for kind, instr, text in [("begin", None, None), (None, " PAGE ", None),
     _run.font.size = Pt(10.5)
 
 
-def body(text, indent=True, size=12, space_after=5, align=None):
+def body(text, indent=True, size=12, space_after=3.5, align=None):
     p = doc.add_paragraph()
     pf = p.paragraph_format
     pf.first_line_indent = Pt(size * 2) if indent else Pt(0)
@@ -133,9 +133,11 @@ def h2(text):
 def caption(text):
     p = doc.add_paragraph()
     pf = p.paragraph_format
+    pf.first_line_indent = Pt(0)
+    pf.line_spacing = 1.09
     pf.alignment = WD_ALIGN_PARAGRAPH.CENTER
     pf.space_before = Pt(2)
-    pf.space_after = Pt(8)
+    pf.space_after = Pt(6)
     pf.keep_with_next = True
     r = p.add_run(text)
     set_font(r, SONG, 10.5)
@@ -146,6 +148,8 @@ def table_caption(text):
     """表题在表上方、与表头同页（keep_with_next 保证不被拆开）。"""
     p = doc.add_paragraph()
     pf = p.paragraph_format
+    pf.first_line_indent = Pt(0)
+    pf.line_spacing = 1.09
     pf.alignment = WD_ALIGN_PARAGRAPH.CENTER
     pf.space_before = Pt(6)
     pf.space_after = Pt(2)
@@ -185,9 +189,11 @@ def table(headers, rows, widths=None, size=10.5, align_right_cols=()):
         cell = hdr.cells[i]
         cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
         p = cell.paragraphs[0]
+        p.paragraph_format.first_line_indent = Pt(0)
+        p.paragraph_format.line_spacing = 1.05
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(2)
-        p.paragraph_format.space_after = Pt(2)
+        p.paragraph_format.space_before = Pt(1.5)
+        p.paragraph_format.space_after = Pt(1.5)
         r = p.add_run(text)
         set_font(r, SONG, size, bold=True)
         shade(cell._tc.get_or_add_tcPr(), "F2F2F2")
@@ -205,8 +211,9 @@ def table(headers, rows, widths=None, size=10.5, align_right_cols=()):
             cell = cells[i]
             cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
             p = cell.paragraphs[0]
-            p.paragraph_format.space_before = Pt(2)
-            p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.line_spacing = 1.05
+            p.paragraph_format.space_before = Pt(1.5)
+            p.paragraph_format.space_after = Pt(1.5)
             p.paragraph_format.first_line_indent = Pt(0)
             if i == 0:
                 p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -225,6 +232,7 @@ def table(headers, rows, widths=None, size=10.5, align_right_cols=()):
 def figure(path, width_cm, cap):
     doc.paragraphs[-1].paragraph_format.space_after = Pt(0) if doc.paragraphs else None
     p = doc.add_paragraph()
+    p.paragraph_format.first_line_indent = Pt(0)
     p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(4)
     p.paragraph_format.space_after = Pt(2)
@@ -331,13 +339,13 @@ body("POI 云图是围绕赛题四做的银行网点与住宅小区空间情报�
      "尚未在服务器上执行的项目会明确标注。")
 
 h2("1.1　赛题定位与目标用户")
-body("赛题四要求「采集 + 查询」两类能力。站在主办方（深圳旭泰互联网，面向小微企业与代账团队的 "
-     "B 端企业服务商）视角，系统以 B 端选址与调研决策者为主要客户，兼顾便民查询："
-     "① 银行网点规划 / 商业选址 / 市场调研人员，要「某片区竞对是否饱和、哪里是服务空白、新点开在哪」；"
-     "② 外勤与财务人员，要「有电话、有营业时间的网点，别跑空」；"
-     "③ 普通居民与购房者，要「附近网点近、能到，房价可解释」；"
-     "④ 数据运营者，要「错的地方能改、改完有留痕」。"
-     "四类人共享同一套底层数据，系统用四种读法回答各自的真实任务，而不是各自为政的数据孤岛。")
+body("赛题四要求「采集 + 查询」两类能力。系统以商业选址与调研决策为主要场景，兼顾日常便民查询，"
+     "服务四类真实任务："
+     "① 银行网点规划、商业选址与市场调研人员，关注「片区竞对是否饱和、哪里是服务空白、新点开在哪」；"
+     "② 外勤与财务人员，关注「有电话、有营业时间的有效网点，避免跑空」；"
+     "③ 普通居民与购房者，关注「附近网点距离、营业状态与可解释房价」；"
+     "④ 数据运营人员，关注「错误字段能快速纠错、审核回写有版本留痕」。"
+     "四类用户共享同一套合规底层数据，按任务组织入口而非各自为政的数据孤岛。")
 body("数据来源严格限定为高德地图官方「搜索 POI」Web 服务与 JS API，返回 GCJ-02 坐标，"
      "全链路不混坐标系；房产三个字段（均价、建成年代、物业费）高德不提供，深圳采用公开板块基准的"
      "合规预估并标注来源，绝不爬取房产网站；其余 9 城没有可溯源的区县级基准，小区价一律留空，"
@@ -396,7 +404,7 @@ table(
     ],
     widths=[2.0, 5.4, 4.4, 4.4],
 )
-figure(IMG / "closed_loop.png", 12.6, "图 1　业务闭环流程图（实线为主闭环，虚线为查询行为反哺抓取优先级）")
+figure(IMG / "closed_loop.png", 12.6, "图 1　业务闭环流程图")
 
 h2("2.2　两条被刻意做实的回路")
 body("第一类回路是「查询 → 热点 → 抓取优先级」。每次列表、搜索、一句话查都写一条 query_logs，区县热点直接"
@@ -420,7 +428,7 @@ h2("3.1　分层结构")
 body("系统分五层：浏览器层、前端层、接入层、后端层、数据层，外部依赖只有高德（Web 服务与 JS API）"
      "和可选的大模型服务。层与层之间只有两种关系——同步 REST 调用和数据库读写，没有隐藏的旁路，"
      "所以任何一个模块都可以被单独替换或降级（图 2）。")
-figure(IMG / "architecture.png", 15.2, "图 2　系统架构与模块交互图（接口面以运行期 /api/docs 为准）")
+figure(IMG / "architecture.png", 15.2, "图 2　系统架构与模块交互图")
 
 h2("3.2　模块职责")
 table_caption('表 3　后端模块职责与关键设计')
@@ -454,7 +462,8 @@ body("抓取入库：定时或手动触发 → 抓取队列（同一时刻只允
      "运营面板能直接看到「为什么这批没抓成」。")
 body("查询与缓存：前端打开图层 → GET /api/poi/map 全量拉一次（gzip 后可压到原体积的 14.2%）→ "
      "浏览器内按图层建索引、按视野聚类；再次进入该图层走 If-None-Match 协商，服务端未变返回 304，"
-     "前端保留内存数据、不重建 Marker。拖动与缩放只在本机做聚类查询，不发请求。")
+     "前端保留内存数据、不重建 Marker。拖动与缩放只在本机做聚类查询，配合按缩放级别 LOD 网格抽稀与 "
+     "Medoid 质心吸附（按 cluster_id 缓存 + 每帧预算护栏），远景清爽且不发请求。")
 body("反馈回写：用户提交纠错 → AI 或规则给出建议 → 令牌审核 → 白名单校验后写主表 → 写版本 → "
      "失效缓存。一次纠错从提交到在地图上可见，最多一次刷新。")
 
@@ -472,7 +481,7 @@ table_caption('表 4　六个高频查询接口')
 table(
     ["接口", "关键参数", "响应模型与要点"],
     [
-        ["GET /api/poi/banks", "city、district、bank_type、keyword、page≥1、page_size≤100、sort_by、order",
+        ["GET /api/poi/banks", "city、district、bank_type、keyword、has_phone/has_hours、page≥1、page_size≤100、sort_by、order",
          "BankPageOut：total / page / page_size / items[]；排序只接受白名单字段"],
         ["GET /api/poi/communities", "同上 + price_min/max、year_min/max（交叉校验）",
          "CommunityPageOut：含 price_low/high、confidence、property_fee 等弹窗字段"],
@@ -491,10 +500,9 @@ body("本轮另增六个接口：GET /community/{id}/finance-score 给三项可�
      "POST /corrections/batch-review（≤50 条逐条容错）、"
      "GET /crawl/tasks/{id}/stream 以 SSE 实时推进度（终态推 done 并断开、反代禁缓冲）、"
      "GET /stats/anomalies 自动扫坐标 / 字段 / 均价异常与跨源重复；"
-     "以及 B 端选址的 GET /poi/site-assess（任意坐标 + 半径，返回范围内活跃银行 / 小区与精确距离，"
-     "外接矩形预过滤 + Haversine 精筛，兼容 PostGIS 与 SQLite）与 "
-     "GET /poi/stats/district-supply-demand（各区县银行数 / 品牌数 / 小区数 / 加权均价与供需比，"
-     "按与全市均值的相对比值给出「网点空白 / 潜在布点 / 供需均衡 / 竞争密集」五档可复算信号）。")
+     "以及面向选址调研的 GET /poi/site-assess（任意坐标 + 半径，PostGIS ST_DWithin+GiST 优先、异常降级 Haversine）、"
+     "GET /poi/stats/district-supply-demand（各区县银行数 / 品牌数 / 小区数 / 加权均价与五档供需信号）与 "
+     "GET /poi/stats/blank-micro-areas（O(N) 空间哈希网格 + 3×3 邻域 + 切比雪夫 NMS 抑制，自动挖掘 Top N 空白微片区）。")
 
 h2("4.2　接口层的三条硬规矩")
 body("第一，字段全部可空。数据库里存在大量历史 NULL（老抓取没有营业时间、估价只有区间没有单值），"
@@ -571,7 +579,7 @@ body("两张主表共用同一套骨架：id 主键、poi_id 唯一键、名称�
      "banks 记银行类型、营业时间、电话，communities 记均价区间、可信度、建成年代、物业费与配套标签。"
      "四张运营表分别承担版本留痕、任务可观测、纠错流转与查询流水，彼此只通过主键与 version_id 关联，"
      "不做跨表冗余（图 3）。")
-figure(IMG / "er_diagram.png", 15.0, "图 3　六张表的结构与关联（字段级）")
+figure(IMG / "er_diagram.png", 15.0, "图 3　核心数据表结构与关联")
 body("索引上有两处关键设计。第一处是 banks / communities 的 poi_id 唯一索引：增量抓取按它判重，"
      "重复抓取不产生重复行，也让「抓十次和抓一次结果一样」。第二处是 location 生成列——"
      "由经纬度算出 geography 类型并建 GiST 索引，「附近银行 / 周边小区」因此能下推成一条带索引的 SQL，"
@@ -700,10 +708,10 @@ table(
     ["检查", "覆盖什么", "实测结果"],
     [
         ["静态检查", "后端 ruff（E9+F）、前端 ESLint（no-undef / no-unreachable 等）", "双端 0 问题"],
-        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 空间查询 / 批量审核 / SSE / 异常巡检 / 限流 / 路由级 HTTP；--cov=app", "619 passed，总覆盖 85%"],
+        ["后端单测 + 覆盖率", "清洗 / 归一 / 估价 / 缓存 / 安全 / 契约 / 空间查询 / 批量审核 / SSE / 异常巡检 / 网格挖掘 / 路由级 HTTP；--cov=app", "633 passed，总覆盖 85%"],
         ["HTTP 冒烟", "临时 SQLite 真起应用，7 组 30 项断言（含 ETag 304、fail-closed 503）", "30 项全通过"],
-        ["前端单测", "请求门闩、周边卡片、地图浮层护栏、一句话查回显、鉴权与缓存、错误文案、模板绑定完整性", "176 passed"],
-        ["浏览器级 e2e", "Playwright 16 条：主流程 / 样式表 / 错误文案 3 / 地图 4 / 价格与性能 3 / 新功能 4", "16 passed"],
+        ["前端单测", "请求门闩、周边卡片、选址快评与 HHI 评分、LOD/Medoid、鉴权与缓存、模板绑定完整性", "192 passed"],
+        ["浏览器级 e2e", "Playwright 19 条：主流程 / 样式表 / 错误文案 3 / 地图 4 / 价格与性能 3 / 新功能 4 / 布局体检等", "19 passed"],
         ["依赖扫描", "pip-audit / npm audit", "两端零已知漏洞"],
         ["部署制品检查", "两份 compose 解析 + 高可用配置断言 + 演练脚本语法", "通过"],
     ],
@@ -739,8 +747,8 @@ table(
     widths=[3.0, 6.0, 7.8],
 )
 
-body("本轮增强围绕「查得准、看得见」：一句话查补 radius_m（100–50000 米）与球面距离排序，附 distance；"
-     "金融便利度评分拆成密度 40 / 多样性 35 / 可达性 25 三项可解释分。"
+body("本轮增强围绕「查得准、看得见、能决策」：一句话查补 radius_m（100–50000 米）与球面距离排序；"
+     "选址潜力分拆成供给稀缺度 45% / 客群消费力 35% / 竞对格局 20%（拥挤衰减 × HHI 非垄断系数，缺项权重重分配）；"
      "性能与治理同轮落地：统计 LRU 短缓存（TTL 120 秒）、拼音下推 SQL、CSV 流式导出保留 BOM、"
      "SSE 抓取进度、异常巡检自动扫坐标 / 字段 / 均价，均带专项回归用例。")
 
