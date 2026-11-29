@@ -21,8 +21,16 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# ============ 项目名安全处理（2026-11-29 事故后加固）============
+# 本脚本操作线上单副本（docker-compose.yml），项目名默认是目录名（如 message-hub）。
+# 之前硬编码 poi-yuntu 与实际不符；这里改为：默认从目录名推断，可用 COMPOSE_PROJECT 覆盖，
+# 但绝不接受 COMPOSE_PROJECT_NAME 环境变量的隐式覆盖（它曾导致 HA 演练误删线上）。
+# 注意：本脚本只做 pg_dump/pg_restore 读与临时库操作，不做任何 down/rm，天然安全。
+unset COMPOSE_PROJECT_NAME 2>/dev/null || true
+
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
-COMPOSE_PROJECT="${COMPOSE_PROJECT:-poi-yuntu}"
+# 线上项目名：优先环境变量 COMPOSE_PROJECT，其次目录名（与 docker compose 默认一致）
+COMPOSE_PROJECT="${COMPOSE_PROJECT:-$(basename "$REPO_ROOT")}"
 DB_SERVICE="${DB_SERVICE:-db}"
 # 从 .env 读库名/口令，读不到就用 compose 里的默认值
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
@@ -36,7 +44,7 @@ DUMP_DIR="$REPO_ROOT/.backup_db"
 TMP_DB="poi_restore_check_${STAMP//-/_}"
 mkdir -p "$LOG_DIR" "$DUMP_DIR"
 
-DC=(docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
+DC=(docker compose --project-name "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
 FAIL=0
 say() { echo "$*" | tee -a "$LOG"; }
 

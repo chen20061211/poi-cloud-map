@@ -27,16 +27,43 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# ============ 安全隔离硬闸门（2026-11-29 事故后加固）============
+# 事故根因：`docker compose -p poi-ha` 的 -p 参数被环境变量 COMPOSE_PROJECT_NAME
+# 覆盖，实际项目名变成目录名 message-hub，`down` 删掉了线上全部容器。
+# 三重防护：
+#   1. 强制清空可能覆盖项目名的环境变量，项目名只来自 docker-compose.ha.yml 里写死的 name: poi-ha。
+#   2. 项目名硬编码为 poi-ha，容器名必须匹配 poi-ha-* 前缀才允许继续。
+#   3. 本脚本绝不对 docker-compose.yml（线上单副本）执行任何 down/rm 操作。
+export COMPOSE_PROJECT_NAME=""
+export COMPOSE_PROJECT=""
+unset COMPOSE_PROJECT_NAME COMPOSE_PROJECT 2>/dev/null || true
+
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.ha.yml}"
-COMPOSE_PROJECT="${COMPOSE_PROJECT:-poi-yuntu}"
-BASE="${BASE:-http://127.0.0.1}"
+# 项目名写死（与 docker-compose.ha.yml 里的 name: poi-ha 一致），不接受环境变量覆盖
+COMPOSE_PROJECT="poi-ha"
+BASE="${BASE:-http://127.0.0.1:8080}"
 ROUNDS="${ROUNDS:-30}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 LOG_DIR="$REPO_ROOT/docs/决赛/证据"
 LOG="$LOG_DIR/ha-drill-$STAMP.log"
 mkdir -p "$LOG_DIR"
 
-DC=(docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
+# 用 --project-name（最高优先级，且显式）而非 -p，杜绝环境变量干扰
+DC=(docker compose --project-name "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
+
+# 硬闸门：任何一条会「删除/停止整个项目」的命令都只允许作用在 ha 编排文件上。
+# 若 COMPOSE_FILE 不是 docker-compose.ha.yml，直接拒绝，避免 down 误删线上。
+case "$COMPOSE_FILE" in
+  *ha.yml|*ha.yaml) : ;;
+  *) echo "✗ 拒绝执行：COMPOSE_FILE=$COMPOSE_FILE 不是 HA 编排文件（演练只允许操作 docker-compose.ha.yml）"; exit 1 ;;
+esac
+
+# 硬闸门：编排文件里必须写死 name: poi-ha（这是隔离的第一层，也是最强的一层）。
+# 缺了它，说明编排文件是旧版本，仍可能被环境变量覆盖项目名 —— 拒绝执行。
+if ! grep -Eq '^[[:space:]]*name:[[:space:]]*poi-ha[[:space:]]*$' "$COMPOSE_FILE"; then
+  echo "✗ 拒绝执行：$COMPOSE_FILE 缺少写死的 'name: poi-ha'（请先按隔离方案更新编排文件）"
+  exit 1
+fi
 
 FAIL=0
 say() { echo "$*" | tee -a "$LOG"; }

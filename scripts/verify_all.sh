@@ -30,7 +30,10 @@ LOG="$LOG_DIR/verify_${STAMP}.log"
 mkdir -p "$LOG_DIR"
 
 BASE="${BASE:-http://localhost/api}"
-COMPOSE_PROJECT="${COMPOSE_PROJECT:-poi-cloud}"
+# 项目名安全处理（2026-11-29 事故后加固）：清除可能覆盖的 COMPOSE_PROJECT_NAME，
+# 项目名默认目录名（与 docker compose 默认一致），可用 COMPOSE_PROJECT 显式覆盖。
+unset COMPOSE_PROJECT_NAME 2>/dev/null || true
+COMPOSE_PROJECT="${COMPOSE_PROJECT:-$(basename "$ROOT")}"
 
 # 从根目录 .env 读评审令牌（不回显）
 ADMIN_TOKEN="$(grep -E '^ADMIN_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
@@ -68,8 +71,8 @@ command -v node >/dev/null 2>&1 && HAVE_NODE=1
 # ---------- ① 容器 ----------
 step "① docker compose 容器状态"
 if [ "$HAVE_DOCKER" = "1" ]; then
-  run docker compose -p "$COMPOSE_PROJECT" ps
-  UP_COUNT="$(docker compose -p "$COMPOSE_PROJECT" ps -q --status running 2>/dev/null | wc -l | tr -d ' ')"
+  run docker compose --project-name "$COMPOSE_PROJECT" ps
+  UP_COUNT="$(docker compose --project-name "$COMPOSE_PROJECT" ps -q --status running 2>/dev/null | wc -l | tr -d ' ')"
   if [ "${UP_COUNT:-0}" -ge 3 ]; then
     ok "容器运行数 = $UP_COUNT（db/backend/frontend）"
   else
@@ -82,8 +85,8 @@ fi
 # ---------- ② 后端测试 ----------
 step "② 后端 pytest"
 if [ "$HAVE_DOCKER" = "1" ]; then
-  run docker compose -p "$COMPOSE_PROJECT" exec -T backend python -m pytest tests/ -q
-  RESULT="$(docker compose -p "$COMPOSE_PROJECT" exec -T backend python -m pytest tests/ -q 2>/dev/null | grep -oE '[0-9]+ passed' | head -1)"
+  run docker compose --project-name "$COMPOSE_PROJECT" exec -T backend python -m pytest tests/ -q
+  RESULT="$(docker compose --project-name "$COMPOSE_PROJECT" exec -T backend python -m pytest tests/ -q 2>/dev/null | grep -oE '[0-9]+ passed' | head -1)"
   if [ -n "$RESULT" ]; then ok "后端测试 $RESULT"; else bad "后端测试未通过（详见日志）"; fi
 else
   skip "无 docker，跳过容器内单测（可在 backend/ 直接 python -m pytest tests/ -q）"
@@ -218,7 +221,7 @@ if [ "$CRAWL_MODE" = "seed" ]; then
   echo "  连续 4 次触发 → $R1 / $R2 / $R3 / $R4" | tee -a "$LOG"
   [ "$R4" = "429" ] && ok "第 4 次触发被限流（429）" || bad "限流未生效（$R4）"
   echo "  提示：种子模式下这些任务写的是 fixture，演示后请清理：" | tee -a "$LOG"
-  echo "        docker compose -p $COMPOSE_PROJECT exec backend python scripts/purge_seed.py --yes" | tee -a "$LOG"
+  echo "        docker compose --project-name $COMPOSE_PROJECT exec backend python scripts/purge_seed.py --yes" | tee -a "$LOG"
 else
   skip "当前 crawl.mode=$CRAWL_MODE（真实高德模式，跳过连点以免烧配额）"
 fi

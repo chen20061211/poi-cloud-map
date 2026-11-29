@@ -94,9 +94,10 @@ Step 'deploy: compose config + HA 静态断言 + shell syntax' {
   $code = 0
   # Parse YAML only, do not start containers: this proves the YAML anchors (<<: *x)
   # in docker-compose.ha.yml really expand into two backend replicas.
-  docker compose -p poi-yuntu -f docker-compose.yml config --quiet
+  # 用 --project-name 而非 -p，避免被 COMPOSE_PROJECT_NAME 环境变量覆盖项目名。
+  docker compose --project-name poi-yuntu -f docker-compose.yml config --quiet
   if ($LASTEXITCODE -ne 0) { $code = 1 }
-  docker compose -p poi-yuntu -f docker-compose.ha.yml config --quiet
+  docker compose --project-name poi-ha -f docker-compose.ha.yml config --quiet
   if ($LASTEXITCODE -ne 0) { $code = 1 }
   # The server is Linux, so these two shell scripts cannot be executed here.
   # Syntax-only check now; the real run happens on the server (docs/决赛/部署/).
