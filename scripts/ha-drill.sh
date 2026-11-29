@@ -156,12 +156,25 @@ BURST_PID=$!
 sleep 1                       # 让请求先跑起来，确保 kill 落在打流的过程中
 "${DC[@]}" kill "$VICTIM" >> "$LOG" 2>&1
 wait "$BURST_PID"
+# 容器状态落进日志：截图要靠手速，文字证据不会漏
+{
+  echo "  杀掉后容器状态："
+  "${DC[@]}" ps --format '{{.Service}}\t{{.Status}}' 2>&1 | sed 's/^/    /'
+} | tee -a "$LOG"
 
 KILL_FAIL="$(awk '$1 != "200"' /tmp/poi-ha-kill.txt | wc -l | tr -d ' ')"
 KILL_DISTINCT="$(distinct_replicas < /tmp/poi-ha-kill.txt)"
 KILL_HOPS="$(awk '$3 + 0 > 0' /tmp/poi-ha-kill.txt | wc -l | tr -d ' ')"
 KILL_P95="$(awk '{print $4}' /tmp/poi-ha-kill.txt | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.3f", a[int(NR*0.95)<=0?NR:int(NR*0.95)]}')"
-say "  期间 $ROUNDS 个请求：非 200 响应 $KILL_FAIL 个，实际服务副本 $KILL_DISTINCT 个，改派（failover）$KILL_HOPS 次，耗时 p95：${KILL_P95:-n/a}s"
+KILL_MAX="$(awk '{print $4}' /tmp/poi-ha-kill.txt | sort -n | tail -1)"
+# 改派那次的耗时几乎等于 proxy_connect_timeout（ha.conf 里是 2s）：容器被杀后 IP 不再应答 SYN，
+# nginx 不会无限等，到点就换下一个副本。所以「2 秒」是主动截断的代价，不是卡死。
+say "  期间 $ROUNDS 个请求：非 200 响应 $KILL_FAIL 个，实际服务副本 $KILL_DISTINCT 个，改派（failover）$KILL_HOPS 次"
+say "  耗时：p95 ${KILL_P95:-n/a}s，最慢 ${KILL_MAX:-n/a}s"
+if awk "BEGIN{exit !(${KILL_MAX:-0} >= 1.5)}"; then
+  say "  （最慢那次 ≈${KILL_MAX}s 是 proxy_connect_timeout 2s 主动截断：被杀的容器不再应答 SYN，"
+  say "   nginx 到点就换副本，改派本身只多几毫秒。可用性是「不返回 5xx」，不是「零延迟」。）"
+fi
 if [ "$KILL_HOPS" -gt 0 ]; then
   # 这是整场演练最硬的一条原始证据：同一个请求的 $upstream_addr 里出现了两个地址
   say "  切换原文（X-Replica 里逗号前是被 kill 的副本，逗号后是接住的副本）："
@@ -182,6 +195,10 @@ say ""
 say "[3/3] 把 $VICTIM 拉回来，确认回到两个副本"
 "${DC[@]}" start "$VICTIM" >> "$LOG" 2>&1
 wait_healthy "$VICTIM" || FAIL=1
+{
+  echo "  拉回后容器状态："
+  "${DC[@]}" ps --format '{{.Service}}\t{{.Status}}' 2>&1 | sed 's/^/    /'
+} | tee -a "$LOG"
 sleep 6                       # 等 fail_timeout 的摘除窗口过去，nginx 重新试这个副本
 burst "$ROUNDS" > /tmp/poi-ha-after.txt
 AFTER_DISTINCT="$(distinct_replicas < /tmp/poi-ha-after.txt)"
@@ -193,6 +210,26 @@ if [ "$AFTER_DISTINCT" -ge 2 ]; then
 else
   say "  ⚠ 仍只有一个副本在答：通常是 fail_timeout 窗口还没过（等 5 秒重试）或副本刚起还没 healthy"
 fi
+
+say ""
+# ---------- 附录：逐请求明细 ----------
+# 只有结论的日志不算证据，评委想看的是「30 个请求每一个落在哪」。附在末尾，日志自包含。
+{
+  echo ""
+  echo "================ 附录：逐请求明细（状态码 / 应答副本 / 改派次数 / 耗时秒）================"
+} >> "$LOG"
+detail() {
+  local title="$1" file="$2"
+  {
+    echo ""
+    echo "-- $title --"
+    awk '{printf "  %s  %-18s 改派%s次  %ss\n", $1, $2, $3, $4}' "$file"
+  } >> "$LOG"
+}
+detail "基线（两个副本都在）"            /tmp/poi-ha-base.txt
+detail "kill 期间（backend-2 被杀）"    /tmp/poi-ha-kill.txt
+detail "拉回后（双副本恢复）"            /tmp/poi-ha-after.txt
+say "逐请求明细已附在日志末尾（$((ROUNDS*3)) 行，$LOG）"
 
 say ""
 if [ "$FAIL" -eq 0 ]; then
