@@ -1,6 +1,6 @@
 {
   "as_of": "2026-11-29",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（11-29）实测：后端 619 / 前端 176 / e2e 16 / 构建 157 模块；619 = 616 + B端选址新增3条（site-assess 2 + district-supply-demand 1）；176 = 169 + siteAssessment.js 7 条单测。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 60 路径 / 66 操作 = 线上旧版实测 58/64 + 新增 /api/poi/site-assess 与 /api/poi/stats/district-supply-demand 两个端点（本地静态统计 4 router=59/65 + main 直定义 1=60/66；部署后以 /api/openapi.json 实测确认）。",
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（11-29）实测：后端 619 / 前端 176 / e2e 16 / 构建 157 模块；619 = 616 + B端选址新增3条（site-assess 2 + district-supply-demand 1）；176 = 169 + siteAssessment.js 7 条单测。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 60 路径 / 66 操作 = 线上旧版实测 58/64 + 新增 /api/poi/site-assess 与 /api/poi/stats/district-supply-demand 两个端点（本地静态统计 4 router=59/65 + main 直定义 1=60/66；11-29 部署后 /api/openapi.json 实测 60/66 确认，两个新端点均在线）。",
   "backend_tests": 619,
   "coverage_pct": 85,
   "http_smoke": 30,

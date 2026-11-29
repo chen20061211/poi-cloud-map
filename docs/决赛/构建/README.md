@@ -42,7 +42,7 @@ $d.Close($false); $word.Quit()
 
 ## 事实来源
 
-文内所有数字（616 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 169 前端 / 16 条 Playwright / 58 路径 64 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
+文内所有数字（619 单测 / 85% 覆盖率 / 30 项 HTTP 冒烟 / 176 前端 / 16 条 Playwright / 60 路径 66 操作 / 96.9%·98.4%·0.07ms）均可在仓库内复核：`scripts/ci-local.ps1`、`backend/scripts/smoke_http.py`、`docs/决赛/AI效果量化/评测结果_rules.json`。改数字前先重跑对应脚本，不要凭印象改。
 
 ## 数字的单一来源
 
