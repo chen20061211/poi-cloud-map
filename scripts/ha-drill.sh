@@ -68,16 +68,31 @@ fi
 FAIL=0
 say() { echo "$*" | tee -a "$LOG"; }
 
-# 打一轮探活，输出「状态码 副本」，一行一个。
-# 用 --max-time 5 是因为演练期间要能区分「慢」和「挂」，不能无限等。
+# 打一轮探活，输出「状态码 副本 切换次数 耗时」，一行一个。
+#
+# 关键点：X-Replica 取的是 nginx 的 $upstream_addr，它在**发生 failover 时是逗号分隔的**
+# 多个地址，形如「172.20.0.4:8000, 172.20.0.3:8000」——先试的那个挂了、改派给后一个。
+# 所以不能把整行当一个副本名去 sort -u（那会把「切换过的请求」误记成第 3 个副本）：
+#   副本     = 最后一个地址（真正返回响应的那个）
+#   切换次数 = 地址个数 - 1（>0 就是「同一个请求被改派过」的铁证）
 burst() {
-  # $1 = 轮数；输出「状态码 副本」，一行一个
-  local n="$1" i code t repl
+  # $1 = 轮数
+  local n="$1" i code t raw addrs hops repl
   for ((i = 0; i < n; i++)); do
     read -r code t < <(curl -sS -o /dev/null --max-time 5 -w '%{http_code} %{time_total}' \
       -D /tmp/poi-ha-hdr.txt "$BASE/api/health" 2>/dev/null || echo "000 0")
-    repl="$(awk 'BEGIN{IGNORECASE=1} /^x-replica:/{gsub(/\r/,"");print $2; exit}' /tmp/poi-ha-hdr.txt)"
-    echo "${code:-000} ${repl:-none}"
+    raw="$(awk 'BEGIN{IGNORECASE=1} /^x-replica:/{gsub(/\r/,"");print;exit}' /tmp/poi-ha-hdr.txt \
+      | sed 's/^[^:]*:[[:space:]]*//')"
+    if [ -z "$raw" ]; then
+      echo "${code:-000} none 0 ${t:-0}"
+      sleep 0.15
+      continue
+    fi
+    addrs="$(printf '%s' "$raw" | tr ',' '\n' | grep -c .)"
+    hops=$(( addrs > 0 ? addrs - 1 : 0 ))
+    repl="$(printf '%s' "$raw" | awk -F',[[:space:]]*' '{print $NF}')"
+    [ "$hops" -gt 0 ] && printf '%s\n' "$raw" >> /tmp/poi-ha-hops.txt
+    echo "${code:-000} ${repl} ${hops} ${t:-0}"
     sleep 0.15
   done
 }
@@ -117,8 +132,10 @@ say "[1/3] 基线：$ROUNDS 个请求应当落在两个副本上"
 burst "$ROUNDS" > /tmp/poi-ha-base.txt
 BASE_DISTINCT="$(distinct_replicas < /tmp/poi-ha-base.txt)"
 BASE_FAIL="$(awk '$1 != "200"' /tmp/poi-ha-base.txt | wc -l | tr -d ' ')"
+BASE_HOPS="$(awk '$3 + 0 > 0' /tmp/poi-ha-base.txt | wc -l | tr -d ' ')"
+BASE_P95="$(awk '{print $4}' /tmp/poi-ha-base.txt | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.3f", a[int(NR*0.95)<=0?NR:int(NR*0.95)]}')"
 say "  分布：$(awk '{print $2}' /tmp/poi-ha-base.txt | sort | uniq -c | awk '{printf "%s×%s  ", $2, $1}')"
-say "  不同副本数：$BASE_DISTINCT　非 200 响应：$BASE_FAIL"
+say "  不同副本数：$BASE_DISTINCT　非 200 响应：$BASE_FAIL　改派次数：$BASE_HOPS　耗时 p95：${BASE_P95:-n/a}s"
 if [ "$BASE_DISTINCT" -lt 2 ]; then
   say "  ✗ 只有一个副本在答，说明 upstream 只生效了一半（或另一个副本没起）"; FAIL=1
 else
@@ -133,6 +150,7 @@ say "[2/3] 杀掉 $VICTIM，同时在后台持续发请求（这一步是为了�
 say "  先确认这两个后端容器不映射宿主机端口，杀的是容器不是服务名"
 docker port "${COMPOSE_PROJECT}-${VICTIM}-1" 2>/dev/null | sed 's/^/  端口映射：/'
 
+: > /tmp/poi-ha-hops.txt          # 清空切换样例，只为这一段留证
 burst "$ROUNDS" > /tmp/poi-ha-kill.txt &
 BURST_PID=$!
 sleep 1                       # 让请求先跑起来，确保 kill 落在打流的过程中
@@ -141,7 +159,16 @@ wait "$BURST_PID"
 
 KILL_FAIL="$(awk '$1 != "200"' /tmp/poi-ha-kill.txt | wc -l | tr -d ' ')"
 KILL_DISTINCT="$(distinct_replicas < /tmp/poi-ha-kill.txt)"
-say "  期间 $ROUNDS 个请求：非 200 响应 $KILL_FAIL 个，落在 $KILL_DISTINCT 个副本"
+KILL_HOPS="$(awk '$3 + 0 > 0' /tmp/poi-ha-kill.txt | wc -l | tr -d ' ')"
+KILL_P95="$(awk '{print $4}' /tmp/poi-ha-kill.txt | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.3f", a[int(NR*0.95)<=0?NR:int(NR*0.95)]}')"
+say "  期间 $ROUNDS 个请求：非 200 响应 $KILL_FAIL 个，实际服务副本 $KILL_DISTINCT 个，改派（failover）$KILL_HOPS 次，耗时 p95：${KILL_P95:-n/a}s"
+if [ "$KILL_HOPS" -gt 0 ]; then
+  # 这是整场演练最硬的一条原始证据：同一个请求的 $upstream_addr 里出现了两个地址
+  say "  切换原文（X-Replica 里逗号前是被 kill 的副本，逗号后是接住的副本）："
+  head -2 /tmp/poi-ha-hops.txt | sed 's/^/    X-Replica: /' | tee -a "$LOG"
+else
+  say "  ⚠ 没有捕捉到改派：可能 kill 恰好落在两次请求之间。重跑一次通常就有（不影响 0 失败这个结论）。"
+fi
 say "  说明：kill 之后所有请求都落到幸存副本；出现 502/504 才叫「中断」。"
 if [ "$KILL_FAIL" -eq 0 ]; then
   say "  ✓ 副本消失期间没有请求失败"
@@ -159,7 +186,8 @@ sleep 6                       # 等 fail_timeout 的摘除窗口过去，nginx �
 burst "$ROUNDS" > /tmp/poi-ha-after.txt
 AFTER_DISTINCT="$(distinct_replicas < /tmp/poi-ha-after.txt)"
 AFTER_FAIL="$(awk '$1 != "200"' /tmp/poi-ha-after.txt | wc -l | tr -d ' ')"
-say "  不同副本数：$AFTER_DISTINCT　非 200 响应：$AFTER_FAIL"
+AFTER_HOPS="$(awk '$3 + 0 > 0' /tmp/poi-ha-after.txt | wc -l | tr -d ' ')"
+say "  不同副本数：$AFTER_DISTINCT　非 200 响应：$AFTER_FAIL　改派次数：$AFTER_HOPS"
 if [ "$AFTER_DISTINCT" -ge 2 ]; then
   say "  ✓ 双副本已恢复"
 else
@@ -169,6 +197,10 @@ fi
 say ""
 if [ "$FAIL" -eq 0 ]; then
   say "结论：三项全过 —— 副本被 kill 期间服务不中断，副本回来自动重新入池。"
+  if [ "${KILL_HOPS:-0}" -gt 0 ]; then
+    say "　　　其中 $KILL_HOPS 次请求被 nginx 从被 kill 的副本改派给幸存副本（X-Replica 出现两个地址），"
+    say "　　　说明「不中断」不是靠等它重启，而是同一个请求当场被另一个副本接住。"
+  fi
 else
   say "结论：有未达标项，见上面的 ✗ / ⚠ 标记。"
 fi
