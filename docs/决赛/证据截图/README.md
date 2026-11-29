@@ -18,7 +18,7 @@
 
 | 文件 | 内容 | 对应扣分点 |
 |---|---|---|
-| `接口实测_01_Swagger接口列表.png` | 线上 `/api/docs` Swagger 接口全列表（**58 接口**真实渲染） | 接口实证 |
+| `接口实测_01_Swagger接口列表.png` | 线上 `/api/docs` Swagger 接口全列表（**60 接口 / 66 操作**真实渲染） | 接口实证 |
 | `接口实测_02_Swagger执行返回200.png` | 线上真实展开 `GET /api/poi/cities` → Try it out → Execute，**Server response 200** + 城市列表 JSON（含 9 城 `price_ref`） | **接口调用实测（核心证据）** |
 | `接口实测_03_健康检查JSON.png` | 线上 `/api/health` 原始 JSON（`ai=llm`、`schema_ok=true`） | 接口实证 |
 | `数据库实测.txt` | 线上 psql 真查询：6 表行数、10 城分布、`source` 口径、`price_origin` 口径、纠错状态、`PostGIS_Version()` | **数据库实测（核心证据）** |
@@ -33,17 +33,22 @@ cd frontend
 node ../docs/决赛/证据截图/capture_swagger.mjs
 #   可选：POI_BASE=http://47.120.71.87 POI_TOKEN=<评审令牌> node ...
 
-# 2) 数据库实测（走线上 SSH）
-cd ..
+# 2) 数据库实测
+#   方式 A（推荐，本次 11-29 采用）：直接在服务器上跑，用 --label 明确标注线上环境。
+#     本地无 SSH 免密时走这条；脚本自动探测 db 容器名（message-hub-db-1）。
+#     在服务器 ~/message-hub 下执行：
+python3 docs/决赛/证据截图/capture_db.py --label "线上服务器 root@47.120.71.87（ECS·阿里云）"
+cat docs/决赛/证据截图/数据库实测.txt   # 贴回本地仓库同名文件并提交
+#   方式 B（本地有 SSH 密钥时）：从本地 SSH 到线上执行
 python docs/决赛/证据截图/capture_db.py --host 47.120.71.87
-#   本地回退：python docs/决赛/证据截图/capture_db.py（容器 poi-yuntu-db-1）
 ```
 
 拍摄完后核对：
-- `接口实测_01` 顶部应显示 **58 个接口**（初赛旧图是 57，已过时）；
-- `接口实测_02` 的 `GET /api/poi/cities` 返回体里，9 城每城带 `price_ref`（城市级参考均价来源）；
-- `数据库实测.txt` 环境行显示「线上服务器 root@47.120.71.87」，且【4】`price_origin` 有分布
-  （证明 `source`/`price_origin` 字段串位已修复）。
+- `接口实测_01` 应能看到 **`/api/poi/site-assess`** 与 **`/api/poi/stats/district-supply-demand`**
+  两个新接口（这就是 60/66 的直接证据；初赛旧图 57、11-28 线上版 58 均无这两个接口）；
+- `接口实测_02` 的 `GET /api/poi/cities` 返回体里带 `price_ref` 字段（城市级参考均价来源）；
+- `数据库实测.txt` 环境行显示「线上服务器 root@47.120.71.87」，【3】`source` 覆盖 banks+communities
+  两表，且【4】`price_origin` 有分布（证明 `source`/`price_origin` 字段串位已修复）。
 
 ## 口径说明（诚实标注，不可编造）
 

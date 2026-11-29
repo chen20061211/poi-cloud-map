@@ -1,7 +1,7 @@
 // 补拍评委指出的「缺明确接口调用实测证据」（初赛评语 T6/W6）——决赛·线上版。
 // 在线上 Swagger UI 里真实展开 GET /api/poi/cities 并点 Execute，滚动到 Responses 区，
 // 拍到 HTTP 200 + 真实 JSON 返回；另拍健康检查原始 JSON。
-// 目标：线上服务器 http://47.120.71.87（不再用本地 Docker），接口数应为 58。
+// 目标：线上服务器 http://47.120.71.87（不再用本地 Docker），接口数应为 60（11-29 B端选址轮后实测 60/66）。
 //
 // 依赖：playwright 装在 frontend/node_modules，从脚本所在 docs 目录解析不到，显式从 frontend 加载。
 // 用法（在仓库根）：
