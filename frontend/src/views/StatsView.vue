@@ -158,7 +158,7 @@
           </button>
         </div>
         <p v-else-if="!loading" class="empty">当前城市暂无满足「社区密集 + 网点极少」的空白网格</p>
-        <p class="hint">口径说明：中心点为规则网格几何中心（非虚构 POI）；均价来自邻域内有价小区的真实聚合，无均价网格如实标注、不参与均价加分。</p>
+        <p class="hint">口径说明：按 1km 网格对 3×3 邻域（约 3km 方形）做空间去重粗筛，中心点为网格几何中心（非虚构 POI）；点击卡片飞图后默认以 1km 精确圆复核测算，数字随范围收窄属正常口径差异。</p>
       </div>
 
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">

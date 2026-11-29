@@ -53,7 +53,7 @@ describe('B 端片区选址快评（siteAssessment）', () => {
 
   it('潜力评分：三因子齐全时按 45/35/20 加权且拆解可复算', () => {
     assert.deepEqual({ ...POTENTIAL_WEIGHTS }, { supply: 0.45, price: 0.35, competition: 0.20 })
-    // 1 家银行、3 个小区、均价等于全市均价 → 供给满分、消费力 66.7、竞对单品牌 0 分
+    // 1 家银行、3 个小区、均价等于全市均价 → 供给满分、消费力 66.7、竞对 1 家=100/(1+1/8)≈88.9
     const banks = [{ id: 1, name: '招商银行科技园支行', bank_type: '招商银行' }]
     const comms = [
       { id: 1, avg_price: 60000 }, { id: 2, avg_price: 60000 }, { id: 3, avg_price: 60000 },
@@ -63,9 +63,9 @@ describe('B 端片区选址快评（siteAssessment）', () => {
     assert.equal(p.redistributed, false)
     assert.equal(p.factors.supply.score, 100)        // 3/1.5*50=100
     assert.equal(p.factors.price.score, 67)          // (60000/60000)/1.5*100=66.7→67
-    assert.equal(p.factors.competition.score, 0)     // HHI=1 → 0
+    assert.equal(p.factors.competition.score, 89)    // 100 / (1 + 1/8) ≈ 88.9 → 89
     assert.equal(p.factors.competition.hhi, 1)
-    const expected = Math.round(100 * 0.45 + 66.6667 * 0.35 + 0 * 0.20)
+    const expected = Math.round(100 * 0.45 + (100 / 1.5) * 0.35 + (100 / 1.125) * 0.20)
     assert.equal(p.total, expected)
   })
 
@@ -77,8 +77,8 @@ describe('B 端片区选址快评（siteAssessment）', () => {
     const p = scoreSitePotential(s, { cityCommunityPerBank: 1, cityAvgPrice: 60000 })
     assert.equal(p.factors.price.score, null)
     assert.equal(p.redistributed, true)
-    // 供给=min(2/1*50,100)=100，竞对=0；权重 45:20 归一 → 100*0.45/0.65 ≈ 69
-    const expected = Math.round(100 * (0.45 / 0.65))
+    // 供给=100，竞对=100/1.125≈88.89；权重 45:20 归一
+    const expected = Math.round(100 * (0.45 / 0.65) + (100 / 1.125) * (0.20 / 0.65))
     assert.equal(p.total, expected)
     assert.ok(p.total > 0) // 供给项撑起总分，而非被缺失的 0 分拖成 0
   })
@@ -93,15 +93,29 @@ describe('B 端片区选址快评（siteAssessment）', () => {
     assert.ok(p.total >= 90)
   })
 
-  it('潜力评分：HHI 基于完整品牌分布（超过展示的 top4）', () => {
-    // 6 家银行分属 6 个品牌 → HHI=1/6≈0.167，分散度高；topBrands 只展示前 4 不能算。
-    const banks = ['A', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({
+  it('潜力评分：HHI 基于完整品牌分布，且红海密集区不会拿满分', () => {
+    // 6 家银行分属 6 个品牌 → HHI=1/6≈0.167；同数量下比 6 家单一垄断得分高
+    const dispersed = ['A', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({
       id: i, name: `${n}银行支行`, bank_type: `${n}银行`,
     }))
-    const s = summarizeBoxSelection(banks, [{ id: 1, avg_price: 60000 }])
-    assert.ok(Math.abs(s.hhi - 1 / 6) < 0.002)
-    const p = scoreSitePotential(s, { cityCommunityPerBank: 0.2, cityAvgPrice: 60000 })
-    assert.ok(p.factors.competition.score > 95)
+    const monopoly = Array.from({ length: 6 }, (_, i) => ({
+      id: i, name: `A银行支行${i}`, bank_type: 'A银行',
+    }))
+    const sDisp = summarizeBoxSelection(dispersed, [{ id: 1, avg_price: 60000 }])
+    const sMono = summarizeBoxSelection(monopoly, [{ id: 1, avg_price: 60000 }])
+    assert.ok(Math.abs(sDisp.hhi - 1 / 6) < 0.002)
+    assert.equal(sMono.hhi, 1)
+    const pDisp = scoreSitePotential(sDisp, { cityCommunityPerBank: 0.2, cityAvgPrice: 60000 })
+    const pMono = scoreSitePotential(sMono, { cityCommunityPerBank: 0.2, cityAvgPrice: 60000 })
+    assert.ok(pDisp.factors.competition.score > pMono.factors.competition.score)
+
+    // 50 家银行红海区（即便品牌极分散）竞对分必须显著低于 30，绝不能和无银行同拿 100
+    const redOcean = Array.from({ length: 50 }, (_, i) => ({
+      id: i, name: `银行${i}支行`, bank_type: `品牌${i}银行`,
+    }))
+    const sRed = summarizeBoxSelection(redOcean, [{ id: 1, avg_price: 60000 }])
+    const pRed = scoreSitePotential(sRed, { cityCommunityPerBank: 1.2, cityAvgPrice: 60000 })
+    assert.ok(pRed.factors.competition.score < 20, `红海区竞对分应低，实际=${pRed.factors.competition.score}`)
   })
 
   it('潜力评分：空样本返回 null', () => {

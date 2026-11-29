@@ -795,25 +795,28 @@ function renderFromIndex() {
       if (isCluster) {
         const raw = { id: props.cluster_id, name: '', _cluster: true }
         // 质心吸附：把几何平均质心挪到簇内权重最高的真实点位（不落水面/立交桥）。
-        // getLeaves 惰性调用且按 cluster_id 缓存，跨拖动零额外开销；超预算退回原质心。
+        // getLeaves 惰性调用且按 cluster_id 缓存，跨拖动零额外开销；单簇最多抽样 80 个叶节点锁死常数耗时。
         const cid = props.cluster_id
         const resolved = medoidResolver.resolve(
           kind, cid, [lng, lat],
-          () => idx.getLeaves(cid, props.point_count || 1, 0) || [],
+          () => idx.getLeaves(cid, Math.min(props.point_count || 1, 80), 0) || [],
           medoidBudget,
         )
         medoidBudget = resolved.budgetLeft
         const [mLng, mLat] = resolved.point
+        const clusterTotal = props.point_count ?? 1
         points.push({
           lng: mLng, lat: mLat, _type: kind, _raw: raw,
           isCluster: true,
           clusterId: cid,
           // 数字用于「还有几个」计算；缩写串（如 1.2k）只用于 tooltip 展示
-          clusterCount: props.point_count ?? 0,
-          clusterCountText: props.point_count_abbreviated ?? props.point_count ?? 0,
+          clusterCount: clusterTotal,
+          clusterCountText: props.point_count_abbreviated ?? clusterTotal,
           clusterLngLat: [mLng, mLat],
           medoidSnapped: resolved.computed,
         })
+        if (kind === 'bank') bankShown += clusterTotal
+        else communityShown += clusterTotal
       } else {
         const p = props
         points.push({ lng, lat, _type: kind, _raw: p.raw, isCluster: false })

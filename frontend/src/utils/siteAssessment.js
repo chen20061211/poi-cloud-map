@@ -95,19 +95,20 @@ export function scoreSitePotential(s, baseline = {}) {
       : '框内无可核验均价（如实留空，权重重分配）'
   }
 
-  // ③ 竞对分散度：HHI 越低（品牌越分散）得分越高。
+  // ③ 竞对格局分：同时衡量「竞对拥挤度（随网点数衰减）」与「非垄断度（基于 HHI）」。
+  // 避免「339 家银行分属 50 品牌」的红海区仅因 HHI 低而拿到满分 100（与 0 银行同分）。
   let competitionScore
   let hhi = null
   let competitionDetail
   if (s.bankCount > 0 && Number.isFinite(s.hhi)) {
     hhi = s.hhi
-    // HHI 理论域 [1/n, 1]：单品牌垄断=1→0 分，完全分散→满分。
-    // 用 (1 - HHI) 线性放大到 0–100，并给一个温和起点避免全集中时过于绝对。
-    competitionScore = clampScore((1 - hhi) * 125)
-    competitionDetail = `HHI=${hhi.toFixed(3)}（${s.brandCount} 品牌），越分散分越高`
+    const crowdingBase = 100 / (1 + s.bankCount / 8)
+    const monopolyFactor = s.bankCount >= 2 ? (0.65 + 0.35 * (1 - hhi)) : 1
+    competitionScore = clampScore(crowdingBase * monopolyFactor)
+    competitionDetail = `竞对 ${s.bankCount} 家 / ${s.brandCount} 品牌（HHI=${hhi.toFixed(3)}），网点越少且非单一垄断分越高`
   } else if (s.bankCount === 0) {
     competitionScore = 100
-    competitionDetail = '框内无竞对网点，无集中度风险'
+    competitionDetail = '框内无竞对网点，无竞争与垄断压力'
   } else {
     competitionScore = 0
     competitionDetail = '竞对数据不足'

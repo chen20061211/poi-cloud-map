@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.api.poi_routes import router as poi_router  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, get_db  # noqa: E402
-from app.models.poi import Bank, Community  # noqa: E402
+from app.models.poi import Community  # noqa: E402
 
 
 @pytest.fixture()

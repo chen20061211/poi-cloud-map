@@ -127,6 +127,8 @@ def mine_blank_micro_areas(
         density_score = min(100, n_comm / 10 * 100)
         total = round(supply_score * 0.55 + price_score * 0.25 + density_score * 0.20)
         candidates.append({
+            "_gx": cell.gx,
+            "_gy": cell.gy,
             "center": {"lng": center_lng, "lat": center_lat},
             "district": district,
             "neighborhood": {
@@ -147,9 +149,19 @@ def mine_blank_micro_areas(
 
     # 排序：先按评分降序，均价缺失（种子区）的同分靠后，保证推荐质量。
     candidates.sort(key=lambda x: (x["score"], x["price_confidence"] == "sampled"), reverse=True)
+    # 空间非极大值抑制（NMS）：3×3 邻域相邻格子共享重叠点位，
+    # 抑制切比雪夫距离 <= 2（约 2km 内）的相邻候选，避免同一空白片区重复占榜。
+    picked_coords: list[tuple[int, int]] = []
     items = []
-    for idx, item in enumerate(candidates[:top_n], 1):
-        items.append({"rank": idx, **item})
+    for item in candidates:
+        if len(items) >= top_n:
+            break
+        gx, gy = item["_gx"], item["_gy"]
+        if any(max(abs(gx - px), abs(gy - py)) <= 2 for px, py in picked_coords):
+            continue
+        picked_coords.append((gx, gy))
+        clean = {k: v for k, v in item.items() if not k.startswith("_")}
+        items.append({"rank": len(items) + 1, **clean})
     return {
         "grid_edge_m": edge_m,
         "candidate_cells": len(candidates),
