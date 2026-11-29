@@ -498,6 +498,14 @@
                 </span>
               </div>
               <p class="sa-detail">{{ boxSummary.diagnosis.detail }}</p>
+              <div v-if="boxPotential" class="sa-potential" role="status" :title="boxPotential.formula">
+                <span class="sa-pot-label">选址潜力分</span>
+                <strong class="sa-pot-value">{{ boxPotential.total }}</strong>
+                <span class="sa-pot-unit">/100</span>
+                <span class="sa-pot-factors">
+                  供给 {{ boxPotential.factors.supply.score }} · 消费力 {{ boxPotential.factors.price.score ?? '重分配' }} · 竞对 {{ boxPotential.factors.competition.score }}
+                </span>
+              </div>
               <div class="sa-kpis">
                 <div class="sa-kpi">
                   <span>竞对银行</span>
@@ -603,6 +611,14 @@
                 </span>
               </div>
               <p class="sa-detail">{{ pointSummary.diagnosis.detail }}</p>
+              <div v-if="pointPotential" class="sa-potential" role="status" :title="pointPotential.formula">
+                <span class="sa-pot-label">选址潜力分</span>
+                <strong class="sa-pot-value">{{ pointPotential.total }}</strong>
+                <span class="sa-pot-unit">/100</span>
+                <span class="sa-pot-factors">
+                  供给 {{ pointPotential.factors.supply.score }} · 消费力 {{ pointPotential.factors.price.score ?? '重分配' }} · 竞对 {{ pointPotential.factors.competition.score }}
+                </span>
+              </div>
               <div class="sa-kpis">
                 <div class="sa-kpi">
                   <span>周边银行</span>
@@ -659,6 +675,7 @@
       <span>{{ view.lat.toFixed(4) }}°N</span>
       <span class="z">Z{{ view.zoom }}</span>
       <span class="cnt"><i class="d bank"></i>{{ counts.bank }} <i class="d comm"></i>{{ counts.community }}</span>
+      <span v-if="lodThinned" class="lod-chip">代表点 · 放大看全量</span>
     </div>
 
     <!-- 右侧可拖动缩放滑块：拖动滑块实时缩放，滚轮/双击缩放时滑块反向跟随 -->
@@ -695,13 +712,13 @@
 <script setup>
 // 视图只负责「装配」：模板 + 样式 + 把逻辑模块导出的绑定解构出来。
 // 具体实现（地图生命周期 / 图层渲染 / 搜索 / 定位 / 信息卡 / 框选 / 热力图）见 ./map/useMapView.js
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import PriceExplain from '../components/PriceExplain.vue'
 import FinanceScoreBadge from '../components/FinanceScoreBadge.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
 import PriceOriginBadge from '../components/PriceOriginBadge.vue'
 import PoiEditDrawer from '../components/PoiEditDrawer.vue'
-import { getAdminToken } from '../api/poi.js'
+import { getAdminToken, fetchDistrictSupplyDemand } from '../api/poi.js'
 import { useCity } from '../composables/useCity.js'
 import { useFavorites } from '../composables/useFavorites.js'
 import { useSearchHistory } from '../composables/useSearchHistory.js'
@@ -711,6 +728,7 @@ import { formatWan } from '../utils/formatUnits.js'
 import {
   summarizeBoxSelection,
   summarizeNearbyCommunities,
+  scoreSitePotential,
   buildBoxAssessmentCsv,
   formatAssessmentBrief,
   openPrintableReport,
@@ -735,6 +753,7 @@ const {
   closeNearby,
   closePopup,
   closeSiteAssess,
+  assessPoint,
   pickingSite,
   setSiteRadius,
   siteAssess,
@@ -750,6 +769,7 @@ const {
   loadPoints,
   reloadForCity,
   loading,
+  lodThinned,
   locate,
   locating,
   mapEl,
@@ -795,8 +815,25 @@ const quickOpen = ref(false)
 const searchInpEl = ref(null)
 const { currentCity, currentDistricts, currentCityMeta } = useCity()
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
+// 评分基准来自统计接口的真实全市聚合值；取不到时评分区自动按可用因子重分配权重，不编数据。
+const scoreBaseline = ref({ cityCommunityPerBank: null, cityAvgPrice: null })
+async function refreshScoreBaseline() {
+  try {
+    const data = await fetchDistrictSupplyDemand(currentCity.value || undefined)
+    const summary = data?.summary || {}
+    scoreBaseline.value = {
+      cityCommunityPerBank: summary.city_community_per_bank ?? null,
+      // 城市参考均价兜底：统计接口无价时退回城市级公开参考价，仍非编造。
+      cityAvgPrice: summary.city_avg_price ?? cityPriceRef.value?.avg_price ?? null,
+    }
+  } catch {
+    scoreBaseline.value = { cityCommunityPerBank: null, cityAvgPrice: cityPriceRef.value?.avg_price ?? null }
+  }
+}
 const boxSummary = computed(() => summarizeBoxSelection(box.banks, box.communities))
 const pointSummary = computed(() => summarizeBoxSelection(siteAssess.banks, siteAssess.communities))
+const boxPotential = computed(() => scoreSitePotential(boxSummary.value, scoreBaseline.value))
+const pointPotential = computed(() => scoreSitePotential(pointSummary.value, scoreBaseline.value))
 const nearbyCommSummary = computed(() =>
   nearby.type === 'bank' ? summarizeNearbyCommunities(nearby.items) : { count: 0 },
 )
@@ -812,7 +849,7 @@ function downloadCsv(csv, filename) {
 }
 
 function exportBoxReport() {
-  const csv = buildBoxAssessmentCsv(boxSummary.value, box.banks, box.communities, currentCity.value)
+  const csv = buildBoxAssessmentCsv(boxSummary.value, box.banks, box.communities, currentCity.value, { baseline: scoreBaseline.value })
   downloadCsv(csv, `片区选址快评_${currentCity.value || '当前城市'}_${new Date().toISOString().slice(0, 10)}.csv`)
   toastSuccess('已导出片区选址快评 CSV 报告')
 }
@@ -821,6 +858,7 @@ async function copyBoxBrief() {
   const text = formatAssessmentBrief(boxSummary.value, {
     title: '片区选址快评简报',
     city: currentCity.value,
+    baseline: scoreBaseline.value,
   })
   const ok = await copyText(text)
   if (ok) toastSuccess('已复制片区调研简报，可直接粘贴发进工作群')
@@ -831,12 +869,13 @@ function printBoxReport() {
   const ok = openPrintableReport(boxSummary.value, box.banks, box.communities, {
     title: '片区选址评估单',
     city: currentCity.value,
+    baseline: scoreBaseline.value,
   })
   if (!ok) toastWarning('浏览器拦截了打印窗口，请允许弹窗后重试')
 }
 
 function exportPointReport() {
-  const csv = buildBoxAssessmentCsv(pointSummary.value, siteAssess.banks, siteAssess.communities, currentCity.value)
+  const csv = buildBoxAssessmentCsv(pointSummary.value, siteAssess.banks, siteAssess.communities, currentCity.value, { baseline: scoreBaseline.value })
   downloadCsv(csv, `选点商圈测算_${currentCity.value || '当前城市'}_${siteAssess.radius}m_${new Date().toISOString().slice(0, 10)}.csv`)
   toastSuccess('已导出选点商圈测算 CSV 报告')
 }
@@ -848,6 +887,7 @@ async function copyPointBrief() {
     lng: siteAssess.lng,
     lat: siteAssess.lat,
     radiusM: siteAssess.radius,
+    baseline: scoreBaseline.value,
   })
   const ok = await copyText(text)
   if (ok) toastSuccess('已复制选点商圈简报，可直接粘贴发进工作群')
@@ -861,6 +901,7 @@ function printPointReport() {
     lng: siteAssess.lng,
     lat: siteAssess.lat,
     radiusM: siteAssess.radius,
+    baseline: scoreBaseline.value,
   })
   if (!ok) toastWarning('浏览器拦截了打印窗口，请允许弹窗后重试')
 }
@@ -969,9 +1010,26 @@ function onFocusPoi(e) {
 // 原实现只 flyToCity，地图仍显示上一座城市的点位——切城市=空数据观感的根因之一。
 function onCityChanged(e) {
   reloadForCity(e && e.detail)
+  refreshScoreBaseline()
+}
+
+// 从「空白微片区推荐」等洞察卡片一键飞图：移动到网格中心并自动画圈测算。
+// 先 flyToCity 再 assessPoint：圆圈画在正确的中心，地图随即停稳在该片区。
+function onAssessPoint(e) {
+  const d = (e && e.detail) || {}
+  const lng = Number(d.lng)
+  const lat = Number(d.lat)
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+  // 飞图是锦上添花：地图未就绪 / 测试桩不完整时不能阻断测算本身。
+  try { flyToCity([lng, lat], 14) } catch { /* 地图暂不可用，仍发起测算 */ }
+  const radius = Number.isFinite(Number(d.radius)) && Number(d.radius) > 0 ? Number(d.radius) : 1000
+  // 等抽屉收起的 DOM 更新完成后再测算：测算面板与地图同屏，避免被切 tab 的更新覆盖。
+  nextTick(() => assessPoint(lng, lat, radius))
 }
 
 onMounted(() => {
+  refreshScoreBaseline()
+  window.addEventListener('poi:assess-point', onAssessPoint)
   window.addEventListener('poi:focus-poi', onFocusPoi)
   window.addEventListener('poi:city-changed', onCityChanged)
   window.addEventListener('poi:token-changed', syncAdminToken)
@@ -981,6 +1039,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('poi:assess-point', onAssessPoint)
   window.removeEventListener('poi:focus-poi', onFocusPoi)
   window.removeEventListener('poi:city-changed', onCityChanged)
   window.removeEventListener('poi:token-changed', syncAdminToken)
@@ -1122,6 +1181,21 @@ onBeforeUnmount(() => {
 .sa-badge.neutral { background: var(--surface-muted); color: var(--t2); }
 .sa-ratio { font-size: 11.5px; color: var(--t2); font-weight: 600; }
 .sa-detail { margin: 0; font-size: 12px; line-height: 1.45; color: var(--t2); }
+.sa-potential {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 8px 0 2px;
+  padding: 7px 10px;
+  background: var(--brand-soft, rgba(37, 99, 235, 0.08));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.sa-pot-label { font-size: 11.5px; color: var(--t2); font-weight: 600; }
+.sa-pot-value { font-size: 20px; line-height: 1; color: var(--brand, #1d4ed8); font-weight: 800; }
+.sa-pot-unit { font-size: 11px; color: var(--t2); }
+.sa-pot-factors { flex: 1 1 100%; font-size: 11px; color: var(--t2); }
 .sa-kpis {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1192,6 +1266,15 @@ onBeforeUnmount(() => {
   background: var(--brand);
   border-color: var(--brand);
   color: #fff;
+  font-weight: 600;
+}
+.lod-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--brand);
+  font-family: var(--font-sans, sans-serif);
+  font-size: 11px;
   font-weight: 600;
 }
 

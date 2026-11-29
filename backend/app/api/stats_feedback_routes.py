@@ -54,6 +54,21 @@ def district_supply_demand(city: str | None = Query(None, max_length=64),
     )
 
 
+@router.get("/stats/blank-micro-areas", summary="全市空间网格空白微片区挖掘（B端选址推荐）")
+def blank_micro_areas(city: str | None = Query(None, max_length=64),
+                      top_n: int = Query(5, ge=1, le=20),
+                      db: Session = Depends(get_db)):
+    """O(N) 空间哈希网格 + 3×3 邻域统计，推荐社区密集/均价较高/银行极少的 Top N 真实空白点。
+
+    每个结果含网格中心坐标与可复算指标，前端点击即可飞到该位置并自动画圈测算。
+    均价缺失的种子网格标注 price_confidence='none'，不虚构价格。
+    """
+    return _stats_cached(
+        db, "blank_micro_areas", f"{city or ''}|{top_n}",
+        lambda: poi_service.blank_micro_areas(db, city, top_n),
+    )
+
+
 @router.get("/stats/price-distribution", summary="小区均价分布")
 def price_distribution(city: str | None = Query(None, max_length=64),
                        db: Session = Depends(get_db)):

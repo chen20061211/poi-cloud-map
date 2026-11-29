@@ -156,6 +156,23 @@ function mockMainApi(route) {
   if (path === '/api/poi/communities') return json(LIST_COMMUNITIES)
   if (path === '/api/poi/banks') return json({ total: 0, page: 1, page_size: 20, items: [] })
   if (/^\/api\/poi\/community\/\d+\/finance-score$/.test(path)) return json(SCORE)
+  if (path === '/api/poi/stats/district-supply-demand') return json({
+    summary: { total_banks: 10, total_communities: 20, city_community_per_bank: 2, city_avg_price: 60000 },
+    items: [],
+  })
+  if (path === '/api/poi/stats/blank-micro-areas') return json({
+    grid_edge_m: 1000, candidate_cells: 2,
+    items: [
+      { rank: 1, center: { lng: 114.05, lat: 22.54 }, district: '福田区',
+        neighborhood: { communities: 8, banks: 0, avg_price: 85000, community_per_bank: null },
+        price_confidence: 'sampled', score: 92, score_breakdown: { supply: 100, price: 94, density: 80 },
+        sample_communities: ['示范小区'] },
+      { rank: 2, center: { lng: 114.09, lat: 22.54 }, district: '南山区',
+        neighborhood: { communities: 5, banks: 1, avg_price: null, community_per_bank: 5 },
+        price_confidence: 'none', score: 61, score_breakdown: { supply: 83, price: 0, density: 50 },
+        sample_communities: ['种子小区'] },
+    ],
+  })
   if (path === '/api/poi/stats/closed-loop') return json({
     corrections: { total: 2, approved: 1, rejected: 0, adoption_rate: 0.5, avg_review_minutes: 12 },
     data: { verified_price_ratio: 0.4 },
@@ -193,6 +210,15 @@ test('列表 / 反馈弹窗 / 对比抽屉 / 统计两个视角都没有竖排�
   // ④ 统计页两个视角
   await page.locator('.seg-item[data-view="stats"]').click()
   await expect(page.locator('.stats-view')).toBeVisible()
+  // 算法推荐的空白微片区卡片出现且不竖排（新增 UI 纳入体检）
+  await expect(page.locator('.blank-area-item').first()).toBeVisible()
+  await expect(page.locator('.blank-area-item').first()).toContainText('空白微片区')
+  await expectLayoutOk(page, '片区供需洞察 · 空白微片区推荐')
+  // 点击推荐卡：切回地图并自动发起选点测算（面板标题为「选点商圈测算」）
+  await page.locator('.blank-area-item').first().click()
+  await expect(page.locator('.nearby-panel[aria-label="意向选点商圈测算"]')).toBeVisible()
+  await expectLayoutOk(page, '推荐卡片飞图后的选点测算面板')
+  await page.locator('.seg-item[data-view="stats"]').click()
   await expectLayoutOk(page, '片区供需洞察')
   await page.locator('.mode-tab', { hasText: '数据治理与合规' }).click()
   await expect(page.locator('.mode-tab.on')).toContainText('数据治理与合规')

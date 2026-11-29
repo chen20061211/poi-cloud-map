@@ -350,6 +350,12 @@ export function fetchDistrictSupplyDemand(city) {
   return http.get('/poi/stats/district-supply-demand', { params: { city } }).then((r) => r.data)
 }
 
+// 空白微片区挖掘：O(N) 空间网格 + 3×3 邻域统计的 Top5 真实空白点推荐。
+export function fetchBlankMicroAreas(city, topN = 5) {
+  return http.get('/poi/stats/blank-micro-areas', { params: { city, top_n: topN } })
+    .then((r) => r.data)
+}
+
 export function fetchPriceDistribution(city) {
   return http.get('/poi/stats/price-distribution', { params: { city } }).then((r) => r.data)
 }

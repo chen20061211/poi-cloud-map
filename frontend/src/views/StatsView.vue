@@ -129,6 +129,38 @@
         <p v-else-if="!loading" class="empty">当前城市暂无供需交叉数据，触发采集后即可自动生成</p>
         <p class="hint">口径说明：供需比 = 活跃小区数 ÷ 活跃银行数（越高代表网点相对稀缺）；≥ 全市均比 1.25 倍判为「潜在布点机会」，≤ 0.75 倍判为「竞争密集区」，点击行可直达该区台账。</p>
       </div>
+
+      <!-- 算法主动推荐：O(N) 空间哈希网格 + 3×3 邻域，找出社区密集/均价较高/网点极少的真实空白微片区 -->
+      <div v-show="viewMode === 'public'" class="stat-card quality-card" role="region" aria-label="空白微片区算法推荐">
+        <h4>优先关注片区 · 空网格算法推荐 <span class="algo-badge">O(N) 网格</span></h4>
+        <p class="hint" style="margin: 2px 0 10px;">按 1km 网格线性扫描全库真实点位，统计每格 3×3 邻域（约 1.5km）的小区数、均价与银行数，自动筛出高潜空白点。点击卡片飞到地图并自动画圈测算。</p>
+        <div v-if="blankAreas?.items?.length" class="blank-area-list" role="list">
+          <button
+            v-for="a in blankAreas.items"
+            :key="a.rank"
+            type="button"
+            class="blank-area-item"
+            role="listitem"
+            :title="`飞到 ${a.center.lng}, ${a.center.lat} 并自动测算 1km 商圈`"
+            @click="jumpToAssess(a)"
+          >
+            <span class="ba-rank">{{ a.rank }}</span>
+            <span class="ba-main">
+              <strong>{{ a.district || '未分区县' }} · 空白微片区</strong>
+              <span class="ba-metrics">
+                {{ a.neighborhood.communities }} 小区 /
+                {{ a.neighborhood.banks }} 银行 ·
+                {{ a.neighborhood.avg_price ? `${(a.neighborhood.avg_price / 10000).toFixed(1)}万/㎡` : '均价未采集' }}
+                <em v-if="a.price_confidence === 'none'" class="ba-noprice">（种子区·无均价）</em>
+              </span>
+            </span>
+            <span class="ba-score">{{ a.score }}<small>分</small></span>
+          </button>
+        </div>
+        <p v-else-if="!loading" class="empty">当前城市暂无满足「社区密集 + 网点极少」的空白网格</p>
+        <p class="hint">口径说明：中心点为规则网格几何中心（非虚构 POI）；均价来自邻域内有价小区的真实聚合，无均价网格如实标注、不参与均价加分。</p>
+      </div>
+
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">
         <h4>银行网点密度（按区县）</h4>
         <div class="chart-sum" v-if="!loading && bankDensity.length">
@@ -460,7 +492,7 @@
 import { computed, ref, watch, onMounted } from 'vue'
 import { useCity } from '../composables/useCity.js'
 import {
-  fetchBankDensity, fetchDistrictSupplyDemand, fetchPriceDistribution, fetchHotRegions,
+  fetchBankDensity, fetchDistrictSupplyDemand, fetchBlankMicroAreas, fetchPriceDistribution, fetchHotRegions,
   fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend, fetchAnomalies,
 } from '../api/poi.js'
 import {
@@ -475,6 +507,7 @@ const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 const viewMode = ref('public') // 'public' = 片区供需洞察 | 'pro' = 数据治理与合规
 const bankDensity = ref([])
 const supplyDemand = ref(null)
+const blankAreas = ref(null) // 空白微片区算法推荐（失败时保持 null，不阻塞其他统计）
 const priceDist = ref([])
 const hotRegions = ref([])
 const loading = ref(false)
@@ -490,6 +523,17 @@ function jumpDistrict(district, type = 'bank') {
   if (!district) return
   window.dispatchEvent(new CustomEvent('poi:goto-list', { detail: { district, type } }))
 }
+
+// 算法推荐的空白微片区：飞到网格中心并自动画 1km 圈测算（App 收起抽屉、MapView 执行）。
+function jumpToAssess(item) {
+  const lng = Number(item?.center?.lng)
+  const lat = Number(item?.center?.lat)
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+  window.dispatchEvent(new CustomEvent('poi:assess-point', {
+    detail: { lng, lat, radius: 1000, source: 'blank-micro-area' },
+  }))
+}
+
 
 function jumpPriceRange(label) {
   const { priceMin, priceMax } = parsePriceRange(label)
@@ -617,22 +661,25 @@ async function loadAll() {
   error.value = ''
   try {
     const city = currentCity.value || '深圳'
-    const [d1, d2, d3, sd] = await Promise.all([
+    const [d1, d2, d3, sd, ba] = await Promise.all([
       fetchBankDensity(city),
       fetchPriceDistribution(city),
       fetchHotRegions(),
       fetchDistrictSupplyDemand(city).catch(() => null),
+      fetchBlankMicroAreas(city).catch(() => null),
     ])
     bankDensity.value = d1.items || []
     priceDist.value = d2.items || []
     hotRegions.value = d3.items || []
     supplyDemand.value = sd
+    blankAreas.value = ba
   } catch (e) {
     error.value = '统计数据加载失败：' + describeError(e)
     bankDensity.value = []
     priceDist.value = []
     hotRegions.value = []
     supplyDemand.value = null
+    blankAreas.value = null
   } finally {
     loading.value = false
   }
@@ -1242,6 +1289,52 @@ const donutSegs = computed(() => {
   background: var(--surface-muted);
   color: var(--t3);
 }
+
+/* 空白微片区算法推荐卡片 */
+.algo-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--brand);
+  background: rgba(37, 99, 235, 0.1);
+  border-radius: 10px;
+  vertical-align: middle;
+}
+.blank-area-list { display: flex; flex-direction: column; gap: 6px; }
+.blank-area-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.blank-area-item:hover { border-color: var(--brand); background: var(--surface-hover, #f8fafc); }
+.blank-area-item:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.ba-rank {
+  flex: 0 0 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--brand);
+  border-radius: 50%;
+}
+.ba-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.ba-main strong { font-size: 12.5px; color: var(--t1); }
+.ba-metrics { font-size: 11px; color: var(--t2); }
+.ba-noprice { font-style: normal; color: var(--t3); }
+.ba-score { flex: 0 0 auto; font-size: 17px; font-weight: 800; color: var(--brand); }
+.ba-score small { font-size: 10px; font-weight: 500; color: var(--t2); margin-left: 2px; }
 
 @media (max-width: 768px) {
   .insight-kpis { grid-template-columns: minmax(0, 1fr); }

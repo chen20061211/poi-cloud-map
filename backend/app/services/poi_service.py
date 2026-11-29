@@ -697,56 +697,100 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
     return result
 
 
+def _site_assess_postgis(db: Session, lng: float, lat: float, radius: int, cap: int):
+    """PostGIS 分支：ST_DWithin + geography GiST 索引筛选，数据库内 ST_Distance 排序。
+
+    与 banks_near_community 保持同一架构：SQL 只取 id + 距离，随后用 _enrich_nearby
+    按 id 批量补齐弹窗字段，避免把 JSONB 配套整包拉出来。返回 None 表示本环境不支持。
+    """
+    if not POSTGIS_READY:
+        return None
+    seed_cond = "" if settings.SEED_CRAWL_MODE else "(source IS NULL OR source <> 'seed') AND "
+    point = "ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography"
+    params = {"lng": lng, "lat": lat, "radius": radius, "cap": cap + 1}
+
+    try:
+        bank_rows = db.execute(text(
+            "SELECT id, ST_Distance(location, " + point + ") AS dist "
+            "FROM banks WHERE is_active IS TRUE AND " + seed_cond +
+            "ST_DWithin(location, " + point + ", :radius) "
+            "ORDER BY dist LIMIT :cap"
+        ), params).fetchall()
+        comm_rows = db.execute(text(
+            "SELECT id, ST_Distance(location, " + point + ") AS dist "
+            "FROM communities WHERE is_active IS TRUE AND " + seed_cond +
+            "ST_DWithin(location, " + point + ", :radius) "
+            "ORDER BY dist LIMIT :cap"
+        ), params).fetchall()
+    except Exception as exc:  # PostGIS 运行期异常：降级到 Haversine，不让测算接口 500
+        logger.warning("site-assess PostGIS 查询失败，降级 Haversine: %s", exc)
+        return None
+
+    banks_scored = [{"id": r.id, "distance": round(r.dist, 1)} for r in bank_rows]
+    comms_scored = [{"id": r.id, "distance": round(r.dist, 1)} for r in comm_rows]
+    truncated = len(banks_scored) > cap or len(comms_scored) > cap
+    banks_out = _enrich_nearby(db, Bank, _map_bank, banks_scored[:cap])
+    comms_out = _enrich_nearby(db, Community, _map_community, comms_scored[:cap])
+    return banks_out, comms_out, truncated
+
+
 def assess_site_point(db: Session, lng: float, lat: float, radius: int = 1000) -> dict:
     """B 端任意选点测算：以地图上任意意向坐标为中心，检索半径内活跃银行与小区。
 
-    使用外接矩形预过滤 + 精确 Haversine 距离筛选，兼容 PostgreSQL 与 SQLite 单测；
+    PostGIS 就绪时走 ST_DWithin + geography GiST 索引（球面距离精确、十万级毫秒响应）；
+    否则回退外接矩形预过滤 + Python Haversine 全表扫描（SQLite 单测 / 精简镜像功能等价）。
     返回与框选同构的字段结构并附带 distance（米），供前端直接复用选址快评与简报导出。
     """
-    lat_delta = radius / 111000.0
-    cos_lat = max(math.cos(math.radians(lat)), 0.05)
-    lng_delta = radius / (111000.0 * cos_lat)
-    min_lng, max_lng = lng - lng_delta, lng + lng_delta
-    min_lat, max_lat = lat - lat_delta, lat + lat_delta
     cap = BOUNDS_PER_LAYER_LIMIT
 
-    bank_rows = _visible(
-        db.query(Bank).filter(
-            Bank.is_active.is_(True),
-            Bank.lng >= min_lng, Bank.lng <= max_lng,
-            Bank.lat >= min_lat, Bank.lat <= max_lat,
-        ),
-        Bank,
-    ).all()
-    banks_scored = []
-    for b in bank_rows:
-        dist = _haversine(lat, lng, b.lat, b.lng)
-        if dist <= radius:
-            item = _map_bank(b)
-            item["distance"] = round(dist, 1)
-            banks_scored.append(item)
-    banks_scored.sort(key=lambda x: x["distance"])
+    pg = _site_assess_postgis(db, lng, lat, radius, cap)
+    if pg is not None:
+        banks_out, comms_out, truncated = pg
+    else:
+        lat_delta = radius / 111000.0
+        cos_lat = max(math.cos(math.radians(lat)), 0.05)
+        lng_delta = radius / (111000.0 * cos_lat)
+        min_lng, max_lng = lng - lng_delta, lng + lng_delta
+        min_lat, max_lat = lat - lat_delta, lat + lat_delta
 
-    comm_rows = _visible(
-        db.query(Community).filter(
-            Community.is_active.is_(True),
-            Community.lng >= min_lng, Community.lng <= max_lng,
-            Community.lat >= min_lat, Community.lat <= max_lat,
-        ),
-        Community,
-    ).all()
-    comms_scored = []
-    for c in comm_rows:
-        dist = _haversine(lat, lng, c.lat, c.lng)
-        if dist <= radius:
-            item = _map_community(c)
-            item["distance"] = round(dist, 1)
-            comms_scored.append(item)
-    comms_scored.sort(key=lambda x: x["distance"])
+        bank_rows = _visible(
+            db.query(Bank).filter(
+                Bank.is_active.is_(True),
+                Bank.lng >= min_lng, Bank.lng <= max_lng,
+                Bank.lat >= min_lat, Bank.lat <= max_lat,
+            ),
+            Bank,
+        ).all()
+        banks_scored = []
+        for b in bank_rows:
+            dist = _haversine(lat, lng, b.lat, b.lng)
+            if dist <= radius:
+                item = _map_bank(b)
+                item["distance"] = round(dist, 1)
+                banks_scored.append(item)
+        banks_scored.sort(key=lambda x: x["distance"])
 
-    truncated = len(banks_scored) > cap or len(comms_scored) > cap
-    banks_out = banks_scored[:cap]
-    comms_out = comms_scored[:cap]
+        comm_rows = _visible(
+            db.query(Community).filter(
+                Community.is_active.is_(True),
+                Community.lng >= min_lng, Community.lng <= max_lng,
+                Community.lat >= min_lat, Community.lat <= max_lat,
+            ),
+            Community,
+        ).all()
+        comms_scored = []
+        for c in comm_rows:
+            dist = _haversine(lat, lng, c.lat, c.lng)
+            if dist <= radius:
+                item = _map_community(c)
+                item["distance"] = round(dist, 1)
+                comms_scored.append(item)
+        comms_scored.sort(key=lambda x: x["distance"])
+
+        truncated = len(banks_scored) > cap or len(comms_scored) > cap
+        banks_out = banks_scored[:cap]
+        comms_out = comms_scored[:cap]
+
     total = len(banks_out) + len(comms_out)
     _log_query(
         db, "site_assess", "", "", "",
@@ -988,6 +1032,42 @@ PRICE_BUCKETS = (
     ("<2万", 0, 20000), ("2-3万", 20000, 30000), ("3-5万", 30000, 50000),
     ("5-8万", 50000, 80000), (">8万", 80000, None),
 )
+
+
+def blank_micro_areas(db: Session, city: str | None = None, top_n: int = 5) -> dict:
+    """全市空间网格空白微片区挖掘（B 端选址推荐）。
+
+    从活跃库表取真实坐标与均价，调用 grid_mining 的 O(N) 哈希网格算法；
+    与公共查询一致地排除离线种子数据（SEED_CRAWL_MODE 下按演示口径保留）。
+    """
+    from app.core.grid_mining import mine_blank_micro_areas
+
+    comm_q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
+    bank_q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
+    if city:
+        names = _city_names(city)
+        comm_q = comm_q.filter(Community.city.in_(names))
+        bank_q = bank_q.filter(Bank.city.in_(names))
+
+    communities = [
+        {"lng": c.lng, "lat": c.lat, "avg_price": c.avg_price,
+         "name": c.name, "district": c.district}
+        for c in comm_q.all()
+    ]
+    banks = [
+        {"lng": b.lng, "lat": b.lat, "name": b.name, "district": b.district}
+        for b in bank_q.all()
+    ]
+    # 全市均价基准直接复用统计口径（按有价小区加权），缺价时算法自动跳过均价加分。
+    summary = district_supply_demand_stats(db, city)
+    city_avg_price = (summary.get("summary") or {}).get("city_avg_price")
+    result = mine_blank_micro_areas(
+        communities, banks, top_n=max(1, min(20, top_n)), city_avg_price=city_avg_price,
+    )
+    _log_query(db, "blank_micro_areas", "", city or "", "",
+               {"top_n": top_n, "communities": len(communities), "banks": len(banks)},
+               len(result["items"]))
+    return {"city": city or "", **result}
 
 
 def price_distribution(db: Session, city: str | None = None) -> list[dict]:

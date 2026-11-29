@@ -299,6 +299,11 @@ function onGotoList(e) {
   active.value = 'list'
 }
 
+// 空白微片区推荐：收起抽屉露出地图，MapView 已监听同一事件完成飞图与画圈测算。
+function onAssessPoint() {
+  active.value = 'map'
+}
+
 function enterAdminFromStatus() {
   statusOpen.value = false
   active.value = 'admin'
@@ -329,6 +334,7 @@ onMounted(() => {
   document.addEventListener('keydown', onKeyDown)
   window.addEventListener('poi:goto-admin', onGotoAdmin)
   window.addEventListener('poi:goto-list', onGotoList)
+  window.addEventListener('poi:assess-point', onAssessPoint)
   window.addEventListener('poi:focus-poi', onFocusPoi)
   window.addEventListener('poi:open-feedback', onOpenFeedback)
   window.addEventListener('poi:admin-token-saved', refreshTokenState)
@@ -341,6 +347,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('poi:goto-admin', onGotoAdmin)
   window.removeEventListener('poi:goto-list', onGotoList)
+  window.removeEventListener('poi:assess-point', onAssessPoint)
   window.removeEventListener('poi:focus-poi', onFocusPoi)
   window.removeEventListener('poi:open-feedback', onOpenFeedback)
   window.removeEventListener('poi:admin-token-saved', refreshTokenState)

@@ -17,10 +17,12 @@ import { useMapHeatmap } from './useMapHeatmap.js'
 import { useMapLocator } from './useMapLocator.js'
 import { useMapZoomSlider } from './useMapZoomSlider.js'
 import { describeError } from '../../utils/apiError.js'
+import { createMedoidResolver, DEFAULT_MAX_PER_FRAME } from '../../utils/medoid.js'
 import { useCity } from '../../composables/useCity.js'
 import { loadAMap } from '../../utils/amap.js'
 import { createRequestGate } from '../../utils/requestGate.js'
 import { boundsToBbox } from '../../utils/mapBounds.js'
+import { selectRepresentativeClusters } from '../../utils/mapLod.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../../utils/nearbyCard.js'
 import { visibleSearchItems, searchDropHint } from '../../utils/searchDrop.js'
 import { askChips, askNotes, askStatusText, askResultHint, askLatencyText } from '../../utils/askView.js'
@@ -35,6 +37,7 @@ const searchEl = ref(null)
 const nearbyEl = ref(null) // 周边面板：从列表点开的卡片贴着它摆位
 const nearbyListEl = ref(null) // 周边列表滚动容器：点击图钉后把对应行滚进可见区
 const loading = ref(false)
+const lodThinned = ref(false) // 远景是否触发分级代表点抽稀（供视野读数条轻提示）
 const pageError = ref('') // 地图 / 点位加载失败文案（Vue 状态渲染，替代 innerHTML）
 const mapHint = ref('') // 空地图提示文案
 let map = null
@@ -58,6 +61,8 @@ const pointsGate = createRequestGate() // loadPoints：图层切换 / 刷新竞�
 const searchGate = createRequestGate() // 关键词搜索
 const nearbyGate = createRequestGate() // 周边关联查询
 let clusterIndexes = { bank: null, community: null } // 分图层索引，各自独立聚类
+// 聚合簇质心吸附器：同一 cluster_id 只算一次 medoid，跨拖动复用缓存。
+const medoidResolver = createMedoidResolver()
 // 图层内存缓存：原始点位 + 响应 ETag。图层一旦载入，开关切换零网络请求；
 // 切回标签页用 If-None-Match 协商校验，304 保留缓存，200 才重建该层索引。
 // 这是「切图层 / 切回页面卡顿」的根治点：数据与聚类索引本就常驻内存，
@@ -675,6 +680,8 @@ async function warmUpLayers() {
 
 // 用指定图层的缓存数据构建该层独立的 supercluster 索引（增量重建）
 function buildIndex(kind) {
+  // 索引重建后旧 cluster_id 不再对应同一批点，清空质心缓存避免吸附到过期坐标。
+  medoidResolver.clear()
   const opts = {
     radius: 60,        // 屏幕像素聚类半径：60px 内的点合并
     maxZoom: 19,       // 索引最高聚类到 19 级；更高层级在 renderFromIndex 里展开簇
@@ -732,7 +739,10 @@ function renderFromIndex() {
   const points = [] // 渲染点：{lng, lat, _type, _raw, isCluster, clusterCount}
   let bankShown = 0
   let communityShown = 0
+  let anyThinned = false
   const failedKinds = [] // 索引查询失败的图层：保留旧 marker，不把该层算成「空」
+  // 质心吸附每帧预算：新簇才计算且带缓存，跨拖动复用；超出预算退回几何质心，防止卡顿。
+  let medoidBudget = DEFAULT_MAX_PER_FRAME
 
   for (const kind of ['bank', 'community']) {
     if (!layers[kind]) continue
@@ -752,7 +762,15 @@ function renderFromIndex() {
       scheduleRenderRetry()
       continue
     }
-    for (const c of clusters) {
+    // 按缩放级别执行分级抽稀（远景保留高权重代表点 + 空间网格均衡，近景 Z>=15 全量显示）
+    const { items: visibleClusters, thinned } = selectRepresentativeClusters(clusters, {
+      zoom,
+      bbox,
+      highlightIds,
+      kind,
+    })
+    if (thinned) anyThinned = true
+    for (const c of visibleClusters) {
       const [lng, lat] = c.geometry.coordinates
       const isCluster = c.properties.cluster === true
       const props = c.properties
@@ -776,14 +794,25 @@ function renderFromIndex() {
       }
       if (isCluster) {
         const raw = { id: props.cluster_id, name: '', _cluster: true }
+        // 质心吸附：把几何平均质心挪到簇内权重最高的真实点位（不落水面/立交桥）。
+        // getLeaves 惰性调用且按 cluster_id 缓存，跨拖动零额外开销；超预算退回原质心。
+        const cid = props.cluster_id
+        const resolved = medoidResolver.resolve(
+          kind, cid, [lng, lat],
+          () => idx.getLeaves(cid, props.point_count || 1, 0) || [],
+          medoidBudget,
+        )
+        medoidBudget = resolved.budgetLeft
+        const [mLng, mLat] = resolved.point
         points.push({
-          lng, lat, _type: kind, _raw: raw,
+          lng: mLng, lat: mLat, _type: kind, _raw: raw,
           isCluster: true,
-          clusterId: props.cluster_id,
+          clusterId: cid,
           // 数字用于「还有几个」计算；缩写串（如 1.2k）只用于 tooltip 展示
           clusterCount: props.point_count ?? 0,
           clusterCountText: props.point_count_abbreviated ?? props.point_count ?? 0,
-          clusterLngLat: [lng, lat],
+          clusterLngLat: [mLng, mLat],
+          medoidSnapped: resolved.computed,
         })
       } else {
         const p = props
@@ -877,6 +906,7 @@ function renderFromIndex() {
   markers = nextMarkers
 
   if (!failedKinds.length) renderRetryCount = 0
+  lodThinned.value = anyThinned
   applyHighlight()
 }
 
@@ -888,6 +918,7 @@ function clearMarkers() {
   markers = []
   counts.bank = 0
   counts.community = 0
+  lodThinned.value = false
 }
 
 // 强调 / 取消强调单个图钉。聚合簇没有具体点位语义，直接跳过；
@@ -1295,6 +1326,7 @@ function retry() {
     closePopup,
     closeSiteAssess,
     pickingSite,
+    assessPoint,
     setSiteRadius,
     siteAssess,
     toggleSitePick,
@@ -1317,6 +1349,7 @@ function retry() {
     loadPoints,
     loadTimer,
     loading,
+    lodThinned,
     reloadForCity,
     locate,
     locateByIp,
