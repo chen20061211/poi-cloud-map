@@ -66,3 +66,6 @@ blob-report/
 # 备份恢复演练产出的 dump（可能几十 MB，不入库；证据日志在 docs/决赛/证据/）
 .backup_db/
 
+
+# 打包产物（含 20MB 截图与 zip，不入仓库）
+output/
