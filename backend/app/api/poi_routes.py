@@ -63,6 +63,8 @@ def get_banks(
     district: str | None = Query(None, max_length=64),
     bank_type: str | None = Query(None, max_length=64, description="如「招商银行」，模糊匹配"),
     keyword: str | None = Query(None, max_length=100, description="按名称模糊搜索"),
+    has_phone: bool = Query(False, description="仅看已登记联系电话的网点（外勤防跑空）"),
+    has_hours: bool = Query(False, description="仅看已登记营业时间的网点（外勤防跑空）"),
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/bank_type/created_at/updated_at"),
@@ -74,7 +76,8 @@ def get_banks(
     排序字段经过白名单校验，非法值自动回退为主键排序，不会产生 500。
     """
     return poi_service.list_banks(
-        db, city, district, bank_type, keyword, page, page_size, sort_by, order
+        db, city, district, bank_type, keyword, page, page_size, sort_by, order,
+        has_phone=has_phone, has_hours=has_hours,
     )
 
 
@@ -229,6 +232,17 @@ def points_in_bounds(
     return poi_service.points_in_bounds(
         db, min_lng, min_lat, max_lng, max_lat, layer_list
     )
+
+
+@router.get("/site-assess", summary="任意坐标选点测算商圈")
+def assess_site(
+    lng: float = Query(..., ge=73, le=135, description="意向点经度（GCJ-02）"),
+    lat: float = Query(..., ge=3, le=54, description="意向点纬度（GCJ-02）"),
+    radius: int = Query(1000, ge=200, le=5000, description="测算半径（米），默认 1000m"),
+    db: Session = Depends(get_db),
+):
+    """以地图任意意向位置为中心，返回半径内活跃银行与小区及精确距离，用于开店/设点选址评估。"""
+    return poi_service.assess_site_point(db, lng, lat, radius)
 
 
 # ============ 组合关联查询（PostGIS / Haversine）============

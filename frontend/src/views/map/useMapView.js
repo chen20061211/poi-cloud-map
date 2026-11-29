@@ -12,6 +12,7 @@ import Supercluster from 'supercluster'
 import { computeRowScroll, resolveListLink } from './mapLink.js'
 import { bankRank, createPinIconCache, markerKey, pinIcon } from './mapPins.js'
 import { useMapBoxSelect } from './useMapBoxSelect.js'
+import { useMapPointAssess } from './useMapPointAssess.js'
 import { useMapHeatmap } from './useMapHeatmap.js'
 import { useMapLocator } from './useMapLocator.js'
 import { useMapZoomSlider } from './useMapZoomSlider.js'
@@ -155,6 +156,21 @@ const {
   },
 })
 
+const {
+  pickingSite, siteAssess,
+  toggleSitePick, assessPoint, setSiteRadius,
+  closeSiteAssess, cleanupSiteAssess,
+} = useMapPointAssess({
+  getMap: () => map,
+  closeBox: () => closeBox(),
+  closeNearby: () => closeNearby(),
+  closePopup: () => closePopup(),
+  onHighlightChange: (ids) => {
+    highlightIds = ids
+    applyHighlight()
+  },
+})
+
 onMounted(() => {
   initMap()
   document.addEventListener('visibilitychange', refreshOnFocus)
@@ -212,6 +228,7 @@ onBeforeUnmount(() => {
     pickFinish = null
   }
   cleanupBoxSelect()
+  cleanupSiteAssess()
   clearMarkers()
   cleanupLocator()
   clearHeatmap()
@@ -469,9 +486,12 @@ async function initMap() {
       }
       map.on('moveend', syncView)
       map.on('zoomend', syncView)
-      // 点地图空白处收起信息卡。高德内部对 DOM 事件的处理各版本不一致，
-      // 这里与 document click 双保险：刚由其它交互打开卡片时忽略同一次点击。
-      map.on('click', () => {
+      // 点地图空白处收起信息卡；若正处于「选点测算」模式则以点击坐标发起半径评估。
+      map.on('click', (e) => {
+        if (pickingSite.value && e?.lnglat) {
+          assessPoint(e.lnglat.getLng(), e.lnglat.getLat())
+          return
+        }
         if (!popup.visible || Date.now() - popupOpenedAt < 120) return
         closePopup()
       })
@@ -603,6 +623,7 @@ function reloadForCity(meta) {
   clearHeatmap()
   closePopup()
   closeBox()
+  closeSiteAssess()
   closeNearby()
   highlightIds = null
   const center = Array.isArray(meta?.center) ? meta.center : null
@@ -1272,6 +1293,11 @@ function retry() {
     closeBox,
     closeNearby,
     closePopup,
+    closeSiteAssess,
+    pickingSite,
+    setSiteRadius,
+    siteAssess,
+    toggleSitePick,
     clusterIndexes,
     confDots,
     counts,

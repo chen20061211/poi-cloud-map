@@ -168,11 +168,25 @@
         class="layer-btn box"
         :class="{ active: boxing }"
         :aria-pressed="boxing"
-        title="框选查询：在地图上拖动矩形选择范围内点位"
+        title="框选评估：在地图上拖动矩形，即时生成片区选址快评与供需诊断"
         @click="toggleBoxSelect"
       >
-        框选查询
+        框选评估
       </button>
+      <button
+        class="layer-btn box"
+        :class="{ active: pickingSite }"
+        :aria-pressed="pickingSite"
+        title="选点测算：点击地图任意意向位置，即时测算方圆 1km 商圈客群与竞对网点"
+        @click="toggleSitePick"
+      >
+        {{ pickingSite ? '点击地图选点…' : '选点测算' }}
+      </button>
+    </div>
+
+    <!-- 选点测算模式提示 -->
+    <div v-if="pickingSite" class="map-hint" role="status">
+      请在地图上点击任意意向商铺/写字楼/网点位置，系统将即时测算周边商圈客群与银行竞对（再次点击按钮取消）
     </div>
 
     <!-- 热力图图例 -->
@@ -393,6 +407,21 @@
         <!-- 数据列表：点名称看详情；当前展示卡片的那一项高亮；
              悬停 / 键盘聚焦时强调地图上对应的图钉（图钉被聚合时退化为仅列表高亮） -->
         <template v-else>
+          <!-- 银行视角：展示周边覆盖社区的客群画像摘要 -->
+          <div v-if="nearby.type === 'bank' && nearbyCommSummary.count" class="nearby-profile" role="note">
+            <div class="np-title">网点覆盖客群摘要（{{ nearbyCommSummary.count }} 个社区）</div>
+            <div class="np-metrics">
+              <span>
+                均价 <b>{{ nearbyCommSummary.avgPrice ? `${formatWan(nearbyCommSummary.avgPrice)} 万/㎡` : '暂无' }}</b>
+              </span>
+              <span v-if="nearbyCommSummary.avgBuiltYear">
+                平均建成 <b>{{ nearbyCommSummary.avgBuiltYear }} 年</b>
+              </span>
+              <span v-if="nearbyCommSummary.nearestM != null">
+                最近 <b>{{ nearbyCommSummary.nearestM }}m</b>
+              </span>
+            </div>
+          </div>
           <div v-for="item in nearby.items" :key="item.id" class="nearby-row" role="listitem">
             <button
               type="button"
@@ -415,14 +444,43 @@
       </div>
     </div>
 
-    <!-- 框选结果面板 -->
-    <div v-if="box.visible" class="nearby-panel box-panel" role="region" aria-label="框选查询结果">
+    <!-- 框选片区选址快评面板 -->
+    <div v-if="box.visible" class="nearby-panel box-panel" role="region" aria-label="片区选址快评">
       <div class="nearby-head">
-        <strong>框选结果（{{ box.count }} 个点位）</strong>
-        <button class="close" aria-label="关闭面板" @click="closeBox">×</button>
+        <strong>片区选址快评（{{ box.count }} 点位）</strong>
+        <div class="nearby-head-actions">
+          <button
+            v-if="!box.loading && !box.error && box.count"
+            type="button"
+            class="nearby-toggle"
+            title="复制结构化调研简报，可直接粘贴发进工作群或项目协同工具"
+            @click="copyBoxBrief"
+          >
+            复制简报
+          </button>
+          <button
+            v-if="!box.loading && !box.error && box.count"
+            type="button"
+            class="nearby-toggle"
+            title="生成 A4 可打印选址评估单（可另存为 PDF 归档至云盘）"
+            @click="printBoxReport"
+          >
+            打印 PDF
+          </button>
+          <button
+            v-if="!box.loading && !box.error && box.count"
+            type="button"
+            class="nearby-toggle"
+            title="导出当前框选片区的选址快评摘要与点位明细 CSV"
+            @click="exportBoxReport"
+          >
+            CSV
+          </button>
+          <button class="close" aria-label="关闭面板" @click="closeBox">×</button>
+        </div>
       </div>
-      <div class="nearby-list" role="list" aria-label="框选结果列表">
-        <p v-if="box.loading" class="empty">正在查询框选范围内的点位…</p>
+      <div class="nearby-list" role="list" aria-label="片区选址快评明细">
+        <p v-if="box.loading" class="empty">正在测算框选片区的网点与社区数据…</p>
         <template v-else>
           <div v-if="box.error" class="nearby-error" role="alert">
             <p>{{ box.error }}</p>
@@ -432,12 +490,153 @@
           <p v-if="box.warning" class="box-warning" role="status">{{ box.warning }}</p>
           <p v-if="!box.error && !box.count" class="empty">框选范围内没有点位，换个区域试试</p>
           <template v-if="!box.error && box.count">
+            <div class="site-assess-card" role="region" aria-label="选址供需诊断">
+              <div class="sa-diag-row">
+                <span class="sa-badge" :class="boxSummary.diagnosis.tone">{{ boxSummary.diagnosis.label }}</span>
+                <span class="sa-ratio mono" v-if="boxSummary.communityPerBank != null">
+                  {{ boxSummary.communityPerBank }} 小区/网点
+                </span>
+              </div>
+              <p class="sa-detail">{{ boxSummary.diagnosis.detail }}</p>
+              <div class="sa-kpis">
+                <div class="sa-kpi">
+                  <span>竞对银行</span>
+                  <strong class="mono">{{ boxSummary.bankCount }} 家</strong>
+                  <em>{{ boxSummary.brandCount }} 品牌</em>
+                </div>
+                <div class="sa-kpi">
+                  <span>覆盖小区</span>
+                  <strong class="mono">{{ boxSummary.communityCount }} 个</strong>
+                  <em v-if="boxSummary.avgBuiltYear">均 {{ boxSummary.avgBuiltYear }} 年</em>
+                  <em v-else>—</em>
+                </div>
+                <div class="sa-kpi">
+                  <span>参考均价</span>
+                  <strong class="mono">{{ boxSummary.avgPrice ? `${formatWan(boxSummary.avgPrice)}万` : '暂无' }}</strong>
+                  <em v-if="boxSummary.pricedCount">{{ boxSummary.pricedCount }} 个有价</em>
+                  <em v-else>未采集</em>
+                </div>
+              </div>
+              <div v-if="boxSummary.topBrands.length" class="sa-brands">
+                <span class="sa-brands-label">主要竞对：</span>
+                <span v-for="br in boxSummary.topBrands" :key="br.name" class="sa-brand-chip">
+                  {{ br.name }} {{ br.count }}
+                </span>
+              </div>
+            </div>
             <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
               <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
               <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
             </div>
             <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
               <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
+              <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
+            </div>
+          </template>
+        </template>
+      </div>
+    </div>
+
+    <!-- 任意选点 1km 商圈测算面板（面向开店/办公/网点选址） -->
+    <div v-if="siteAssess.visible" class="nearby-panel box-panel" role="region" aria-label="意向选点商圈测算">
+      <div class="nearby-head">
+        <strong>选点商圈测算（{{ siteAssess.radius >= 1000 ? `${siteAssess.radius / 1000}km` : `${siteAssess.radius}m` }}）</strong>
+        <div class="nearby-head-actions">
+          <button
+            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+            type="button"
+            class="nearby-toggle"
+            title="复制结构化调研简报，直接发进工作群"
+            @click="copyPointBrief"
+          >
+            复制简报
+          </button>
+          <button
+            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+            type="button"
+            class="nearby-toggle"
+            title="打印或另存为 A4 PDF 评估单"
+            @click="printPointReport"
+          >
+            打印 PDF
+          </button>
+          <button
+            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+            type="button"
+            class="nearby-toggle"
+            title="导出点位明细 CSV"
+            @click="exportPointReport"
+          >
+            CSV
+          </button>
+          <button class="close" aria-label="关闭面板" @click="closeSiteAssess">×</button>
+        </div>
+      </div>
+      <div class="radius-bar" role="group" aria-label="测算半径切换">
+        <span class="rb-label">测算半径：</span>
+        <button
+          v-for="r in [500, 1000, 2000]"
+          :key="r"
+          type="button"
+          class="rb-chip"
+          :class="{ on: siteAssess.radius === r }"
+          @click="setSiteRadius(r)"
+        >
+          {{ r >= 1000 ? `${r / 1000}km` : `${r}m` }}
+        </button>
+      </div>
+      <div class="nearby-list" role="list" aria-label="选点商圈测算明细">
+        <p v-if="siteAssess.loading" class="empty">正在测算意向位置周边商圈与网点…</p>
+        <template v-else>
+          <div v-if="siteAssess.error" class="nearby-error" role="alert">
+            <p>{{ siteAssess.error }}</p>
+            <button class="mini-btn" @click="toggleSitePick">重新选点</button>
+          </div>
+          <p v-if="siteAssess.warning" class="box-warning" role="status">{{ siteAssess.warning }}</p>
+          <p v-if="!siteAssess.error && !siteAssess.count" class="empty">该半径内暂无已入库银行与小区，可切换更大半径或换个位置</p>
+          <template v-if="!siteAssess.error && siteAssess.count">
+            <div class="site-assess-card" role="region" aria-label="选点供需诊断">
+              <div class="sa-diag-row">
+                <span class="sa-badge" :class="pointSummary.diagnosis.tone">{{ pointSummary.diagnosis.label }}</span>
+                <span class="sa-ratio mono" v-if="pointSummary.communityPerBank != null">
+                  {{ pointSummary.communityPerBank }} 小区/网点
+                </span>
+              </div>
+              <p class="sa-detail">{{ pointSummary.diagnosis.detail }}</p>
+              <div class="sa-kpis">
+                <div class="sa-kpi">
+                  <span>周边银行</span>
+                  <strong class="mono">{{ pointSummary.bankCount }} 家</strong>
+                  <em>{{ pointSummary.brandCount }} 品牌</em>
+                </div>
+                <div class="sa-kpi">
+                  <span>周边小区</span>
+                  <strong class="mono">{{ pointSummary.communityCount }} 个</strong>
+                  <em v-if="pointSummary.avgBuiltYear">均 {{ pointSummary.avgBuiltYear }} 年</em>
+                  <em v-else>—</em>
+                </div>
+                <div class="sa-kpi">
+                  <span>客群均价</span>
+                  <strong class="mono">{{ pointSummary.avgPrice ? `${formatWan(pointSummary.avgPrice)}万` : '暂无' }}</strong>
+                  <em v-if="pointSummary.pricedCount">{{ pointSummary.pricedCount }} 个有价</em>
+                  <em v-else>未采集</em>
+                </div>
+              </div>
+              <div v-if="pointSummary.topBrands.length" class="sa-brands">
+                <span class="sa-brands-label">主要银行：</span>
+                <span v-for="br in pointSummary.topBrands" :key="br.name" class="sa-brand-chip">
+                  {{ br.name }} {{ br.count }}
+                </span>
+              </div>
+            </div>
+            <div v-for="b in siteAssess.banks" :key="'pb' + b.id" class="nearby-item" role="listitem">
+              <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
+              <span class="n-dist" v-if="b.distance != null">{{ Math.round(b.distance) }}m</span>
+              <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+            </div>
+            <div v-for="c in siteAssess.communities" :key="'pc' + c.id" class="nearby-item" role="listitem">
+              <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
+              <span class="n-dist" v-if="c.distance != null">{{ Math.round(c.distance) }}m</span>
               <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
             </div>
           </template>
@@ -508,6 +707,14 @@ import { useFavorites } from '../composables/useFavorites.js'
 import { useSearchHistory } from '../composables/useSearchHistory.js'
 import { useToast } from '../composables/useToast.js'
 import { amapNavUrl, telHref, formatShareText, copyText } from '../utils/mapActions.js'
+import { formatWan } from '../utils/formatUnits.js'
+import {
+  summarizeBoxSelection,
+  summarizeNearbyCommunities,
+  buildBoxAssessmentCsv,
+  formatAssessmentBrief,
+  openPrintableReport,
+} from '../utils/siteAssessment.js'
 import { useMapView } from './map/useMapView.js'
 
 const bag = useMapView()
@@ -527,6 +734,11 @@ const {
   closeBox,
   closeNearby,
   closePopup,
+  closeSiteAssess,
+  pickingSite,
+  setSiteRadius,
+  siteAssess,
+  toggleSitePick,
   confDots,
   counts,
   doAsk,
@@ -581,8 +793,78 @@ const edit = ref({ open: false, targetType: 'bank', item: {} })
 const hasAdminToken = ref(!!getAdminToken())
 const quickOpen = ref(false)
 const searchInpEl = ref(null)
-const { currentDistricts, currentCityMeta } = useCity()
+const { currentCity, currentDistricts, currentCityMeta } = useCity()
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
+const boxSummary = computed(() => summarizeBoxSelection(box.banks, box.communities))
+const pointSummary = computed(() => summarizeBoxSelection(siteAssess.banks, siteAssess.communities))
+const nearbyCommSummary = computed(() =>
+  nearby.type === 'bank' ? summarizeNearbyCommunities(nearby.items) : { count: 0 },
+)
+
+function downloadCsv(csv, filename) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function exportBoxReport() {
+  const csv = buildBoxAssessmentCsv(boxSummary.value, box.banks, box.communities, currentCity.value)
+  downloadCsv(csv, `片区选址快评_${currentCity.value || '当前城市'}_${new Date().toISOString().slice(0, 10)}.csv`)
+  toastSuccess('已导出片区选址快评 CSV 报告')
+}
+
+async function copyBoxBrief() {
+  const text = formatAssessmentBrief(boxSummary.value, {
+    title: '片区选址快评简报',
+    city: currentCity.value,
+  })
+  const ok = await copyText(text)
+  if (ok) toastSuccess('已复制片区调研简报，可直接粘贴发进工作群')
+  else toastError('复制失败，请手动重试')
+}
+
+function printBoxReport() {
+  const ok = openPrintableReport(boxSummary.value, box.banks, box.communities, {
+    title: '片区选址评估单',
+    city: currentCity.value,
+  })
+  if (!ok) toastWarning('浏览器拦截了打印窗口，请允许弹窗后重试')
+}
+
+function exportPointReport() {
+  const csv = buildBoxAssessmentCsv(pointSummary.value, siteAssess.banks, siteAssess.communities, currentCity.value)
+  downloadCsv(csv, `选点商圈测算_${currentCity.value || '当前城市'}_${siteAssess.radius}m_${new Date().toISOString().slice(0, 10)}.csv`)
+  toastSuccess('已导出选点商圈测算 CSV 报告')
+}
+
+async function copyPointBrief() {
+  const text = formatAssessmentBrief(pointSummary.value, {
+    title: '意向选点商圈调研简报',
+    city: currentCity.value,
+    lng: siteAssess.lng,
+    lat: siteAssess.lat,
+    radiusM: siteAssess.radius,
+  })
+  const ok = await copyText(text)
+  if (ok) toastSuccess('已复制选点商圈简报，可直接粘贴发进工作群')
+  else toastError('复制失败，请手动重试')
+}
+
+function printPointReport() {
+  const ok = openPrintableReport(pointSummary.value, siteAssess.banks, siteAssess.communities, {
+    title: '意向选点商圈评估单',
+    city: currentCity.value,
+    lng: siteAssess.lng,
+    lat: siteAssess.lat,
+    radiusM: siteAssess.radius,
+  })
+  if (!ok) toastWarning('浏览器拦截了打印窗口，请允许弹窗后重试')
+}
+
 function syncAdminToken() {
   hasAdminToken.value = !!getAdminToken()
 }
@@ -594,10 +876,10 @@ const quickAskExamples = computed(() => {
   const d0 = currentDistricts.value[0] || '南山区'
   const d1 = currentDistricts.value[1] || '福田区'
   return [
-    `${d0}均价5万以下小区`,
-    '2015年后建成的小区',
+    `${d0}均价6万以上小区`,
+    '2010年后建成的小区',
     `${d1}招商银行`,
-    '物业费3元以下小区',
+    `${d0}均价5万以下小区`,
   ]
 })
 
@@ -806,6 +1088,110 @@ onBeforeUnmount(() => {
   border-color: var(--border);
 }
 .sq-chip.hist:hover { color: var(--t1); border-color: var(--border-strong); }
+
+/* B 端片区选址快评卡 & 网点覆盖客群摘要 */
+.site-assess-card {
+  margin: 8px 10px 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.05), rgba(248, 250, 252, 0.95));
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sa-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sa-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.sa-badge.opportunity { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.sa-badge.warn { background: rgba(217, 119, 6, 0.14); color: #b45309; }
+.sa-badge.ok { background: rgba(37, 99, 235, 0.12); color: var(--brand); }
+.sa-badge.neutral { background: var(--surface-muted); color: var(--t2); }
+.sa-ratio { font-size: 11.5px; color: var(--t2); font-weight: 600; }
+.sa-detail { margin: 0; font-size: 12px; line-height: 1.45; color: var(--t2); }
+.sa-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.sa-kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sa-kpi span { font-size: 10.5px; color: var(--t3); }
+.sa-kpi strong { font-size: 13.5px; color: var(--t1); }
+.sa-kpi em { font-style: normal; font-size: 10.5px; color: var(--t3); }
+.sa-brands {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.sa-brands-label { color: var(--t3); }
+.sa-brand-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--t2);
+}
+.nearby-profile {
+  margin: 8px 10px 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(13, 148, 136, 0.06);
+  border: 1px solid rgba(13, 148, 136, 0.2);
+}
+.np-title { font-size: 11.5px; font-weight: 600; color: #0f766e; margin-bottom: 4px; }
+.np-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.np-metrics b { color: var(--t1); font-weight: 600; }
+.radius-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+.rb-label { font-size: 11.5px; color: var(--t3); }
+.rb-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--t2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.rb-chip.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
 
 /* ============ 移动端（≤720px）============
    只覆盖断点内的取值，桌面端的浮层位置 / 尺寸一律不动。

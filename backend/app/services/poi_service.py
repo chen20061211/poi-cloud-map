@@ -347,7 +347,8 @@ def _enrich_nearby(db: Session, model, serializer, items: list[dict]) -> list[di
 def list_banks(db: Session, city: str | None = None, district: str | None = None,
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
-               order: str = "asc", *, log_query: bool = True) -> dict:
+               order: str = "asc", *, log_query: bool = True,
+               has_phone: bool = False, has_hours: bool = False) -> dict:
     """银行列表查询。
 
     ``log_query=False`` 供「一句话查」复用：它自己写一条 query_type='ask' 的日志，
@@ -360,6 +361,10 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
         q = q.filter(Bank.district == district)
     if bank_type:
         q = q.filter(_like_contains(Bank.bank_type, bank_type))
+    if has_phone:
+        q = q.filter(Bank.phone.isnot(None), Bank.phone != "")
+    if has_hours:
+        q = q.filter(Bank.business_hours.isnot(None), Bank.business_hours != "")
     if keyword:
         # 名称或地址都参与匹配：用户往往只知道「XX路XX号」，不一定记得网点名
         q = q.filter(or_(_like_contains(Bank.name, keyword),
@@ -692,6 +697,71 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
     return result
 
 
+def assess_site_point(db: Session, lng: float, lat: float, radius: int = 1000) -> dict:
+    """B 端任意选点测算：以地图上任意意向坐标为中心，检索半径内活跃银行与小区。
+
+    使用外接矩形预过滤 + 精确 Haversine 距离筛选，兼容 PostgreSQL 与 SQLite 单测；
+    返回与框选同构的字段结构并附带 distance（米），供前端直接复用选址快评与简报导出。
+    """
+    lat_delta = radius / 111000.0
+    cos_lat = max(math.cos(math.radians(lat)), 0.05)
+    lng_delta = radius / (111000.0 * cos_lat)
+    min_lng, max_lng = lng - lng_delta, lng + lng_delta
+    min_lat, max_lat = lat - lat_delta, lat + lat_delta
+    cap = BOUNDS_PER_LAYER_LIMIT
+
+    bank_rows = _visible(
+        db.query(Bank).filter(
+            Bank.is_active.is_(True),
+            Bank.lng >= min_lng, Bank.lng <= max_lng,
+            Bank.lat >= min_lat, Bank.lat <= max_lat,
+        ),
+        Bank,
+    ).all()
+    banks_scored = []
+    for b in bank_rows:
+        dist = _haversine(lat, lng, b.lat, b.lng)
+        if dist <= radius:
+            item = _map_bank(b)
+            item["distance"] = round(dist, 1)
+            banks_scored.append(item)
+    banks_scored.sort(key=lambda x: x["distance"])
+
+    comm_rows = _visible(
+        db.query(Community).filter(
+            Community.is_active.is_(True),
+            Community.lng >= min_lng, Community.lng <= max_lng,
+            Community.lat >= min_lat, Community.lat <= max_lat,
+        ),
+        Community,
+    ).all()
+    comms_scored = []
+    for c in comm_rows:
+        dist = _haversine(lat, lng, c.lat, c.lng)
+        if dist <= radius:
+            item = _map_community(c)
+            item["distance"] = round(dist, 1)
+            comms_scored.append(item)
+    comms_scored.sort(key=lambda x: x["distance"])
+
+    truncated = len(banks_scored) > cap or len(comms_scored) > cap
+    banks_out = banks_scored[:cap]
+    comms_out = comms_scored[:cap]
+    total = len(banks_out) + len(comms_out)
+    _log_query(
+        db, "site_assess", "", "", "",
+        {"lng": round(lng, 6), "lat": round(lat, 6), "radius": radius, "truncated": truncated},
+        total,
+    )
+    return {
+        "center": {"lng": lng, "lat": lat, "radius_m": radius},
+        "banks": banks_out,
+        "communities": comms_out,
+        "count": total,
+        "truncated": truncated,
+    }
+
+
 def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -> dict:
     """组合关联查询：某小区周边指定半径内的银行网点。
 
@@ -796,6 +866,120 @@ def bank_density_stats(db: Session, city: str | None = None) -> list[dict]:
         q = q.filter(Bank.city.in_(_city_names(city)))
     rows = q.group_by(Bank.district).all()
     return [{"district": d or "未知", "count": c} for d, c in rows]
+
+
+def district_supply_demand_stats(db: Session, city: str | None = None) -> dict:
+    """B 端选址统计：各区县银行网点与住宅小区供需比、竞对品牌数及参考均价。
+
+    所有指标均直接由活跃库表聚合，不编造数据；信号标签按与全市均值的相对比值可复算。
+    """
+    bq = _visible(
+        db.query(
+            Bank.district,
+            func.count(Bank.id),
+            func.count(func.distinct(case((Bank.bank_type != "", Bank.bank_type), else_=None))),
+        ).filter(Bank.is_active.is_(True)),
+        Bank,
+    )
+    cq = _visible(
+        db.query(
+            Community.district,
+            func.count(Community.id),
+            func.count(case((Community.avg_price > 0, 1), else_=None)),
+            func.avg(case((Community.avg_price > 0, Community.avg_price), else_=None)),
+        ).filter(Community.is_active.is_(True)),
+        Community,
+    )
+    if city:
+        names = _city_names(city)
+        bq = bq.filter(Bank.city.in_(names))
+        cq = cq.filter(Community.city.in_(names))
+
+    buckets: dict[str, dict] = {}
+    for district, bank_cnt, brand_cnt in bq.group_by(Bank.district).all():
+        key = district or "未知"
+        buckets[key] = {
+            "district": key,
+            "bank_count": int(bank_cnt or 0),
+            "bank_brand_count": int(brand_cnt or 0),
+            "community_count": 0,
+            "priced_community_count": 0,
+            "avg_price": None,
+        }
+    for district, comm_cnt, priced_cnt, avg_p in cq.group_by(Community.district).all():
+        key = district or "未知"
+        row = buckets.setdefault(
+            key,
+            {
+                "district": key,
+                "bank_count": 0,
+                "bank_brand_count": 0,
+                "community_count": 0,
+                "priced_community_count": 0,
+                "avg_price": None,
+            },
+        )
+        row["community_count"] = int(comm_cnt or 0)
+        row["priced_community_count"] = int(priced_cnt or 0)
+        row["avg_price"] = round(float(avg_p)) if avg_p is not None else None
+
+    total_banks = sum(r["bank_count"] for r in buckets.values())
+    total_comms = sum(r["community_count"] for r in buckets.values())
+    city_ratio = round(total_comms / total_banks, 2) if total_banks > 0 else None
+
+    # 加权计算全市参考均价（按有价小区数加权，避免小样本区县拉偏）
+    weighted_sum = sum(
+        r["avg_price"] * r["priced_community_count"]
+        for r in buckets.values()
+        if r["avg_price"] is not None and r["priced_community_count"] > 0
+    )
+    total_priced = sum(r["priced_community_count"] for r in buckets.values())
+    city_avg_price = round(weighted_sum / total_priced) if total_priced > 0 else None
+
+    items: list[dict] = []
+    for row in buckets.values():
+        bc = row["bank_count"]
+        cc = row["community_count"]
+        ratio = round(cc / bc, 2) if bc > 0 else None
+        if cc == 0:
+            signal, signal_label = "no_community", "待补社区数据"
+        elif bc == 0:
+            signal, signal_label = "blank", "网点空白区"
+        elif city_ratio and ratio is not None and ratio >= city_ratio * 1.25:
+            signal, signal_label = "underserved", "潜在布点机会"
+        elif city_ratio and ratio is not None and ratio <= city_ratio * 0.75:
+            signal, signal_label = "saturated", "竞争密集区"
+        else:
+            signal, signal_label = "balanced", "供需均衡"
+        items.append(
+            {
+                **row,
+                "community_per_bank": ratio,
+                "signal": signal,
+                "signal_label": signal_label,
+            }
+        )
+
+    # 排序：网点空白区置顶 → 供需比从高到低（最缺网点的片区在前）→ 待补社区数据垫底
+    order_rank = {"blank": 0, "underserved": 1, "balanced": 2, "saturated": 3, "no_community": 4}
+    items.sort(
+        key=lambda r: (
+            order_rank.get(r["signal"], 9),
+            -(r["community_per_bank"] if r["community_per_bank"] is not None else -1),
+            -r["community_count"],
+            r["district"],
+        )
+    )
+    return {
+        "city": city or "",
+        "summary": {
+            "total_banks": total_banks,
+            "total_communities": total_comms,
+            "city_community_per_bank": city_ratio,
+            "city_avg_price": city_avg_price,
+        },
+        "items": items,
+    }
 
 
 # 均价分桶：档位是公开报道里常用的分段，不随数据漂移；空桶也要返回 0，

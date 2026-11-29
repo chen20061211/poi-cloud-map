@@ -10,10 +10,10 @@
           class="tab fav-filter-tab"
           :class="{ on: onlyFavorites }"
           :aria-pressed="onlyFavorites"
-          title="只查看已收藏的银行或小区"
+          title="只查看已收藏的候选网点或小区"
           @click="onlyFavorites = !onlyFavorites"
         >
-          ★ 我的收藏<template v-if="favCountForType"> ({{ favCountForType }})</template>
+          ★ 候选收藏<template v-if="favCountForType"> ({{ favCountForType }})</template>
         </button>
       </div>
       <div class="filters">
@@ -56,6 +56,40 @@
           <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
         </template>
       </div>
+      <div v-if="type === 'bank' && !onlyFavorites" class="bank-quick-bar" role="group" aria-label="外勤防跑空与常用银行快捷筛选">
+        <span class="bq-label">常用品牌：</span>
+        <button
+          v-for="br in QUICK_BANK_BRANDS"
+          :key="br.value"
+          type="button"
+          class="bq-chip"
+          :class="{ on: bankType === br.value }"
+          @click="pickQuickBrand(br.value)"
+        >
+          {{ br.label }}
+        </button>
+        <span class="bq-sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="bq-chip guard"
+          :class="{ on: onlyHasPhone }"
+          :aria-pressed="onlyHasPhone"
+          title="仅显示已登记联系电话的网点，方便外勤提前预约对公业务"
+          @click="toggleHasPhone"
+        >
+          {{ onlyHasPhone ? '✓ ' : '' }}仅看有电话
+        </button>
+        <button
+          type="button"
+          class="bq-chip guard"
+          :class="{ on: onlyHasHours }"
+          :aria-pressed="onlyHasHours"
+          title="仅显示已登记营业时间的网点，避免午休或周末跑空"
+          @click="toggleHasHours"
+        >
+          {{ onlyHasHours ? '✓ ' : '' }}仅看有营业时间
+        </button>
+      </div>
       <div v-if="moreFiltersOpen" class="more-filters">
         <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="applyFilters" />
         <template v-else>
@@ -90,10 +124,10 @@
       </div>
     </div>
 
-    <!-- 首次使用一次性引导条（介绍收藏与小区对比，点「知道了」后持久化关闭） -->
+    <!-- 首次使用一次性引导条（介绍候选收藏与横向对比，点「知道了」后持久化关闭） -->
     <div v-if="showFeatureTip" class="feature-tip" role="note">
       <span>
-        <strong>小技巧：</strong>每张卡片都可点 <b>☆ 收藏</b>（免登录本机保存）；小区卡片点 <b>＋ 对比</b> 最多可并排 PK 3 个小区的均价与金融便利度。
+        <strong>选址调研技巧：</strong>每条记录可点 <b>☆ 收藏</b> 沉淀候选池；小区条目点 <b>＋ 对比</b> 最多并排评估 3 个社区的均价基准、1km 金融饱和度与竞对品牌数。
       </span>
       <button type="button" class="btn btn-ghost tip-ok" @click="dismissFeatureTip">知道了</button>
     </div>
@@ -464,6 +498,33 @@ const {
   favorites, isFavorite, toggleFavorite, isComparing, toggleCompare,
 } = useFavorites()
 const onlyFavorites = ref(false)
+const onlyHasPhone = ref(false)
+const onlyHasHours = ref(false)
+const QUICK_BANK_BRANDS = [
+  { label: '全部', value: '' },
+  { label: '招商', value: '招商银行' },
+  { label: '工商', value: '工商银行' },
+  { label: '建设', value: '建设银行' },
+  { label: '中国', value: '中国银行' },
+  { label: '农业', value: '农业银行' },
+  { label: '平安', value: '平安银行' },
+  { label: '交通', value: '交通银行' },
+]
+
+function pickQuickBrand(val) {
+  bankType.value = val
+  applyFilters()
+}
+
+function toggleHasPhone() {
+  onlyHasPhone.value = !onlyHasPhone.value
+  applyFilters()
+}
+
+function toggleHasHours() {
+  onlyHasHours.value = !onlyHasHours.value
+  applyFilters()
+}
 const favCountForType = computed(() => favorites.value.filter((f) => f.type === type.value).length)
 // 修复跨页收藏 Bug：开启「我的收藏」时直接渲染本地持久化的全量收藏快照，
 // 即使收藏的点位在第 5 页或其他城市也能立刻看到、定位、对比或导航。
@@ -647,6 +708,8 @@ function switchType(t) {
   keyword.value = ''
   district.value = ''
   bankType.value = ''
+  onlyHasPhone.value = false
+  onlyHasHours.value = false
   priceMin.value = ''
   priceMax.value = ''
   yearMin.value = ''
@@ -720,6 +783,8 @@ function resetFilters() {
   keyword.value = ''
   district.value = ''
   bankType.value = ''
+  onlyHasPhone.value = false
+  onlyHasHours.value = false
   priceMin.value = ''
   priceMax.value = ''
   yearMin.value = ''
@@ -876,6 +941,8 @@ async function load() {
     let res
     if (type.value === 'bank') {
       params.bank_type = bankType.value || undefined
+      if (onlyHasPhone.value) params.has_phone = true
+      if (onlyHasHours.value) params.has_hours = true
       res = await fetchBanks(params)
     } else {
       params.price_min = priceMin.value || undefined
@@ -1316,6 +1383,37 @@ a.cityref-src:hover {
   padding: 3px 10px;
   font-size: 12px;
   white-space: nowrap;
+}
+.bank-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.bq-label { font-size: 11.5px; color: var(--t3); font-weight: 600; }
+.bq-sep { width: 1px; height: 14px; background: var(--border); margin: 0 2px; }
+.bq-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--t2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.bq-chip:hover { border-color: var(--brand); color: var(--brand); }
+.bq-chip.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+.bq-chip.guard.on {
+  background: #0f766e;
+  border-color: #0f766e;
 }
 
 /* 窄屏（手机）：列表本来就是卡片式，这里只做「不横向溢出 + 可点」的退化：

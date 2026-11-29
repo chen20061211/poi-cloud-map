@@ -280,6 +280,10 @@ export function fetchPointsInBounds(params = {}) {
   return http.get('/poi/bounds', { params }).then((r) => r.data)
 }
 
+export function fetchSiteAssess({ lng, lat, radius = 1000 }) {
+  return http.get('/poi/site-assess', { params: { lng, lat, radius } }).then((r) => r.data)
+}
+
 // 房价构成解释：把某个小区的入库均价拆成「基准带 / 特征加成 / 波动带 / 可信度」。
 // 每次点开才请求（不预取）：带 60s TTL 与 100 条有界 LRU，避免长时间浏览无限增长。
 const PRICE_EXPLAIN_TTL_MS = 60000
@@ -340,6 +344,10 @@ export function fetchNearbyCommunities(bankId, radius = 2000) {
 // ============ 统计 ============
 export function fetchBankDensity(city) {
   return http.get('/poi/stats/bank-density', { params: { city } }).then((r) => r.data)
+}
+
+export function fetchDistrictSupplyDemand(city) {
+  return http.get('/poi/stats/district-supply-demand', { params: { city } }).then((r) => r.data)
 }
 
 export function fetchPriceDistribution(city) {

@@ -112,7 +112,7 @@ test('价格构成：点开才请求，四段构成齐全，收起再打开不�
 test('列表页价格构成：卡片末尾就地展开，Esc 一次关抽屉', async ({ page }) => {
   await bootstrap(page)
 
-  await page.locator('.seg-item', { hasText: '列表' }).click()
+  await page.locator('.seg-item[data-view="list"]').click()
   await expect(page.locator('.drawer')).toBeVisible()
   // 列表默认是「银行网点」，价格构成只属于小区：先切到小区 tab
   await page.locator('.filter-bar .tab', { hasText: '小区' }).click()

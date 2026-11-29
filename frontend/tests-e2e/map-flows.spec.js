@@ -131,16 +131,18 @@ test('低缩放下的聚合簇：点开是区域清单，翻页与放大可用',
   await expect.poll(() => page.evaluate(() => window.__fakeAMap.maps[0].getZoom())).toBeGreaterThanOrEqual(15)
 })
 
-test('框选查询：拖出矩形后命中范围内点位并列出结果', async ({ page }) => {
+test('框选评估：拖出矩形后命中范围内点位并列出结果', async ({ page }) => {
   await bootstrap(page)
 
-  await page.locator('.layer-switch button', { hasText: '框选查询' }).click()
+  await page.locator('.layer-switch button', { hasText: '框选评估' }).click()
   // 进入框选模式后 MouseTool 就绪，画一个矩形
   await expect.poll(() => page.evaluate(() => !!window.__fakeAMap.mouseTool)).toBe(true)
   await page.evaluate(() => window.__fakeAMap.drawRect())
 
   await expect(page.locator('.box-panel')).toBeVisible()
-  await expect(page.locator('.box-panel .nearby-head strong')).toHaveText('框选结果（3 个点位）')
+  // 现名为「片区选址快评（N 点位）」，用前缀匹配避免计数文案调整就挂
+  await expect(page.locator('.box-panel .nearby-head strong')).toContainText('片区选址快评')
+  await expect(page.locator('.box-panel .nearby-head strong')).toContainText('3')
   await expect(page.locator('.box-panel .nearby-item')).toHaveCount(3)
   await expect(page.locator('.box-panel .nearby-item .s-dot.bank')).toHaveCount(1)
 

@@ -1,6 +1,6 @@
 // 新功能回归 E2E（3 条核心链路）：
 // 1. 多城市切换 + 区县动态联动 + 刷新持久化
-// 2. 小区收藏 + 并排 PK 对比（跨口径混排绝不标「更实惠」，同口径标优）
+// 2. 小区收藏 + 候选横向评估（跨口径混排绝不标价格最优，同口径标优）
 // 3. 快捷反馈提交 + 回执编号 #ID + 公开状态查询闭环（待审核 → 已采纳）
 import { expect, test } from '@playwright/test'
 
@@ -96,8 +96,8 @@ test('多城市切换：切到广州后区县下拉联动更新，且刷新后�
   await citySel.selectOption('广州')
   await expect(citySel).toHaveValue('广州')
 
-  // 切到列表页验证区县下拉已切为广州行政区
-  await page.locator('.seg-item', { hasText: '列表' }).click()
+  // 切到台账检索页验证区县下拉已切为广州行政区（用 data-view 定位，不受菜单改名影响）
+  await page.locator('.seg-item[data-view="list"]').click()
   const distOptions = await page.locator('select[aria-label="按区县筛选"] option').allTextContents()
   expect(distOptions).toContain('天河区')
   expect(distOptions).not.toContain('南山区')
@@ -133,11 +133,11 @@ test('城市级参考均价：深圳不显示（走小区级基准），切到�
   await expect(page.locator('.city-price-ref')).toHaveCount(0)
 })
 
-test('小区收藏与并排 PK 对比：跨口径混排不标「更实惠」并展示口径提示与金融评分', async ({ page }) => {
+test('小区收藏与候选横向评估：跨口径混排不标价格最优并展示口径提示与金融评分', async ({ page }) => {
   await setupBaseMocks(page)
   await page.goto('/')
 
-  await page.locator('.seg-item', { hasText: '列表' }).click()
+  await page.locator('.seg-item[data-view="list"]').click()
   await page.locator('.filter-bar .tab', { hasText: '小区' }).click()
 
   // 收藏第一条 + 将两条不同价格来源的小区加入 PK 对比
@@ -152,12 +152,12 @@ test('小区收藏与并排 PK 对比：跨口径混排不标「更实惠」并�
   await page.locator('.cmp-pill .cmp-go').click()
   await expect(page.locator('.cmp-card')).toBeVisible()
 
-  // 混排了合规实采(9.2万)与公开基准预估(5.8万)：必须显示口径警告、且不标「同口径更实惠」
+  // 混排了合规实采(9.2万)与公开基准预估(5.8万)：必须显示口径警告、且不标价格最优
   await expect(page.locator('.cmp-single-tip.warn')).toContainText('不同价格来源')
-  await expect(page.locator('.cmp-card .best-tag', { hasText: '更实惠' })).toHaveCount(0)
-  // 金融便利度自动拉取并标出最高分「最便捷」
+  await expect(page.locator('.cmp-card .best-tag', { hasText: '同口径最低' })).toHaveCount(0)
+  // 金融便利度自动拉取并标出最高覆盖（现名「覆盖最高」，原「最便捷」）
   await expect(page.locator('.cmp-card')).toContainText('88 分')
-  await expect(page.locator('.cmp-card .best-tag', { hasText: '最便捷' })).toHaveCount(1)
+  await expect(page.locator('.cmp-card .best-tag', { hasText: '覆盖最高' })).toHaveCount(1)
 })
 
 test('快捷反馈回执闭环：提交后返回 #ID，我的回执页可刷新查到已采纳状态', async ({ page }) => {

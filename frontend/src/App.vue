@@ -14,7 +14,7 @@
         </div>
         <div class="brand-text">
           <h1>POI 云图</h1>
-          <p>银行·小区信息采集与查询</p>
+          <p>银行·小区空间情报与选址工作台</p>
         </div>
         <select
           class="city-sel"
@@ -43,6 +43,7 @@
           :key="v.key"
           class="seg-item"
           :class="{ on: active === v.key }"
+          :data-view="v.key"
           role="tab"
           :aria-selected="active === v.key"
           @click="active = v.key"
@@ -55,10 +56,10 @@
         <button
           type="button"
           class="top-pill feedback-pill"
-          title="补充缺少的银行网点或小区（无需管理口令）"
+          title="提交网点变动或小区信息纠错补充（无需管理口令）"
           @click="feedbackOpen = true"
         >
-          <span aria-hidden="true">＋</span><span class="pill-text"> 反馈补充</span>
+          <span aria-hidden="true">＋</span><span class="pill-text"> 数据纠错</span>
         </button>
         <button
           v-if="hasAdminToken || active === 'admin'"
@@ -66,24 +67,24 @@
           class="top-pill admin-pill"
           :class="{ on: active === 'admin' }"
           :aria-pressed="active === 'admin'"
-          title="切换到管理工作台（审核纠错、多源采集、版本留痕）"
+          title="切换到数据运营中心（纠错审核、多源采集、台账维护与版本留痕）"
           @click="active = active === 'admin' ? 'map' : 'admin'"
         >
           <span class="auth-dot" :class="{ authed: hasAdminToken }" aria-hidden="true"></span>
-          <span class="pill-text">管理工作台</span><span class="pill-short">管理</span>
+          <span class="pill-text">数据运营中心</span><span class="pill-short">运营</span>
         </button>
         <div class="status-wrap">
           <button
             class="status-btn"
             :aria-expanded="statusOpen"
-            title="数据源状态与管理入口"
+            title="数据源状态与数据运营中心入口"
             @click="statusOpen = !statusOpen"
           >
             <span class="sys-dot" :class="{ off: healthy === false }"></span>
             <span class="status-text">{{ statusText }}</span>
           </button>
           <div v-if="statusOpen" class="status-pop">
-            <p class="pop-title">数据源状态</p>
+            <p class="pop-title">数据源状态与合规链路</p>
             <div v-for="p in dataSources" :key="p.key" class="platform-row">
               <span class="p-dot" :style="{ '--pc': p.color }"></span>
               <span class="p-name">{{ p.name }}</span>
@@ -92,7 +93,7 @@
             <div class="pop-admin-row">
               <span class="pop-ver mono">v{{ version }}</span>
               <button type="button" class="pop-admin-btn" @click="enterAdminFromStatus">
-                管理工作台 →
+                数据运营中心 →
               </button>
             </div>
           </div>
@@ -174,14 +175,14 @@ function onCityChange(e) {
 }
 
 const mainViews = [
-  { key: 'map', name: '地图', desc: '地图式查询：标注银行与小区，支持图层切换与关联查询' },
-  { key: 'list', name: '列表', desc: '列表式查询：筛选排序分页、CSV 导出，每条可直接编辑或提交纠错' },
-  { key: 'stats', name: '城市洞察', desc: '大众生活洞察（网点分布、房价区间、热门片区）与专业数据质量视角' },
+  { key: 'map', name: '空间探索', desc: '地图选址与片区勘察：网点分布、房价热力、框选快评与周边客群联动' },
+  { key: 'list', name: '台账检索', desc: '网点与小区台账：多维筛选排序、候选横向对比与 CSV 导出' },
+  { key: 'stats', name: '片区选址洞察', desc: '片区选址调研：区县供需比、空白片区识别、价格带分布与数据治理质量' },
 ]
 
 const views = [
   ...mainViews,
-  { key: 'admin', name: '管理工作台', desc: '面向管理员与评委：纠错审核、多源采集、数据维护与版本留痕' },
+  { key: 'admin', name: '数据运营中心', desc: '面向数据运营团队：纠错审核、多源合规采集、台账维护与版本留痕' },
 ]
 
 // 数据源状态如实反映当前系统四类来源（官方 API / 合规网页爬虫 / 离线种子 /

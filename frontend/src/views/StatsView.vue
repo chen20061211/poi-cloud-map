@@ -1,6 +1,6 @@
 <template>
   <div class="stats-view">
-    <!-- 视角切换：默认大众「生活洞察」，一键切「数据质量与闭环」（专业/评委视角） -->
+    <!-- 视角切换：默认 B 端「片区供需洞察」，一键切「数据治理与合规」（运营/审计视角） -->
     <div class="mode-bar" role="tablist" aria-label="统计视角切换">
       <div class="mode-tabs">
         <button
@@ -11,7 +11,7 @@
           :aria-selected="viewMode === 'public'"
           @click="viewMode = 'public'"
         >
-          生活洞察
+          片区供需洞察
         </button>
         <button
           type="button"
@@ -21,11 +21,11 @@
           :aria-selected="viewMode === 'pro'"
           @click="viewMode = 'pro'"
         >
-          数据质量与闭环
+          数据治理与合规
         </button>
       </div>
       <span class="mode-hint">
-        {{ viewMode === 'public' ? '点击任意区县条目，可直接跳转列表查看该区详情' : '面向运维与评委：新鲜度、闭环三数与房价来源凭证' }}
+        {{ viewMode === 'public' ? '面向选址调研：识别网点空白与高潜片区，点击区县可直达台账明细' : '面向数据运营与审计：新鲜度、闭环三数、房价来源凭证与异常巡检' }}
       </span>
     </div>
 
@@ -36,16 +36,27 @@
     </div>
     <div v-else-if="loading" class="state-bar" role="status" aria-live="polite">正在加载统计数据…</div>
 
-    <!-- 大众视角顶部 3 张白话结论卡 -->
-    <div v-if="viewMode === 'public' && !loading && (bankDensity.length || priceDist.length || hotRegions.length)" class="insight-kpis">
+    <!-- B 端选址视角顶部 3 张结论卡 -->
+    <div v-if="viewMode === 'public' && !loading && (bankDensity.length || priceDist.length || hotRegions.length || supplyRows.length)" class="insight-kpis">
       <button
-        v-if="bankDensity.length"
+        v-if="topOpportunity"
         type="button"
         class="kpi-card clickable"
-        :title="`查看${top(bankDensity).label}银行网点列表`"
+        :title="`查看${topOpportunity.district}的小区台账`"
+        @click="jumpDistrict(topOpportunity.district, 'community')"
+      >
+        <span class="kpi-label">优先关注片区（{{ topOpportunity.signal_label }}）</span>
+        <strong class="kpi-val">{{ topOpportunity.district }}</strong>
+        <span class="kpi-sub">{{ topOpportunity.community_count }} 小区 / {{ topOpportunity.bank_count }} 银行 · 点击核查 →</span>
+      </button>
+      <button
+        v-else-if="bankDensity.length"
+        type="button"
+        class="kpi-card clickable"
+        :title="`查看${top(bankDensity).label}银行网点台账`"
         @click="jumpDistrict(top(bankDensity).label, 'bank')"
       >
-        <span class="kpi-label">网点最密集</span>
+        <span class="kpi-label">网点最密集区</span>
         <strong class="kpi-val">{{ top(bankDensity).label }}</strong>
         <span class="kpi-sub">{{ top(bankDensity).count }} 家银行 · 点击查看 →</span>
       </button>
@@ -53,10 +64,10 @@
         v-if="priceDist.length"
         type="button"
         class="kpi-card clickable"
-        :title="`查看${top(priceDist).label}价位的小区列表`"
+        :title="`查看${top(priceDist).label}价位的社区台账`"
         @click="jumpPriceRange(top(priceDist).label)"
       >
-        <span class="kpi-label">主流小区价位</span>
+        <span class="kpi-label">主流客群价位带</span>
         <strong class="kpi-val">{{ top(priceDist).label }}</strong>
         <span class="kpi-sub">{{ top(priceDist).count }} 个小区 · 点击查看 →</span>
       </button>
@@ -64,16 +75,60 @@
         v-if="hotRegions.length"
         type="button"
         class="kpi-card clickable"
-        :title="`查看${top(hotRegions).label}相关列表`"
+        :title="`查看${top(hotRegions).label}相关台账`"
         @click="jumpDistrict(top(hotRegions).label, 'bank')"
       >
-        <span class="kpi-label">大家最常搜</span>
+        <span class="kpi-label">调研最热区县</span>
         <strong class="kpi-val">{{ top(hotRegions).label }}</strong>
         <span class="kpi-sub">{{ top(hotRegions).count }} 次查询 · 点击查看 →</span>
       </button>
     </div>
 
     <div class="stats-grid">
+      <!-- B 端核心交叉表：各区县银行-社区供需比（选址空白识别） -->
+      <div v-show="viewMode === 'public'" class="stat-card quality-card supply-card" role="region" aria-label="各区县银行与社区供需比分析">
+        <h4>各区县银行-社区供需比（选址空白识别）</h4>
+        <div class="chart-sum" v-if="!loading && supplySummary">
+          <span>全市 <b>{{ supplySummary.total_banks }}</b> 银行 / <b>{{ supplySummary.total_communities }}</b> 小区</span>
+          <span v-if="supplySummary.city_community_per_bank != null" class="chip">
+            全市均比 {{ supplySummary.city_community_per_bank }} 小区/网点
+          </span>
+        </div>
+        <div v-if="supplyRows.length" class="quality-table-wrap">
+          <table class="quality-table supply-table">
+            <thead>
+              <tr>
+                <th>区县</th>
+                <th>银行(品牌)</th>
+                <th>小区</th>
+                <th>供需比</th>
+                <th>参考均价</th>
+                <th>选址信号</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in supplyRows"
+                :key="r.district"
+                class="clickable-row"
+                tabindex="0"
+                :title="`点击查看${r.district}社区台账`"
+                @click="jumpDistrict(r.district, 'community')"
+                @keydown.enter.prevent="jumpDistrict(r.district, 'community')"
+              >
+                <td><strong>{{ r.district }}</strong></td>
+                <td class="mono">{{ r.bank_count }} ({{ r.bank_brand_count }})</td>
+                <td class="mono">{{ r.community_count }}</td>
+                <td class="mono">{{ r.community_per_bank == null ? '—' : r.community_per_bank }}</td>
+                <td class="mono">{{ r.avg_price ? `${(r.avg_price / 10000).toFixed(1)}万` : '暂无' }}</td>
+                <td><span class="sd-tag" :class="r.signal">{{ r.signal_label }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else-if="!loading" class="empty">当前城市暂无供需交叉数据，触发采集后即可自动生成</p>
+        <p class="hint">口径说明：供需比 = 活跃小区数 ÷ 活跃银行数（越高代表网点相对稀缺）；≥ 全市均比 1.25 倍判为「潜在布点机会」，≤ 0.75 倍判为「竞争密集区」，点击行可直达该区台账。</p>
+      </div>
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">
         <h4>银行网点密度（按区县）</h4>
         <div class="chart-sum" v-if="!loading && bankDensity.length">
@@ -405,7 +460,7 @@
 import { computed, ref, watch, onMounted } from 'vue'
 import { useCity } from '../composables/useCity.js'
 import {
-  fetchBankDensity, fetchPriceDistribution, fetchHotRegions,
+  fetchBankDensity, fetchDistrictSupplyDemand, fetchPriceDistribution, fetchHotRegions,
   fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend, fetchAnomalies,
 } from '../api/poi.js'
 import {
@@ -417,12 +472,19 @@ import { describeError } from '../utils/apiError.js'
 
 const { currentCity, currentCityMeta } = useCity()
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
-const viewMode = ref('public') // 'public' = 生活洞察 | 'pro' = 数据质量与闭环
+const viewMode = ref('public') // 'public' = 片区供需洞察 | 'pro' = 数据治理与合规
 const bankDensity = ref([])
+const supplyDemand = ref(null)
 const priceDist = ref([])
 const hotRegions = ref([])
 const loading = ref(false)
 const error = ref('')
+
+const supplySummary = computed(() => supplyDemand.value?.summary || null)
+const supplyRows = computed(() => supplyDemand.value?.items || [])
+const topOpportunity = computed(
+  () => supplyRows.value.find((r) => r.signal === 'blank' || r.signal === 'underserved') || null,
+)
 
 function jumpDistrict(district, type = 'bank') {
   if (!district) return
@@ -555,19 +617,22 @@ async function loadAll() {
   error.value = ''
   try {
     const city = currentCity.value || '深圳'
-    const [d1, d2, d3] = await Promise.all([
+    const [d1, d2, d3, sd] = await Promise.all([
       fetchBankDensity(city),
       fetchPriceDistribution(city),
       fetchHotRegions(),
+      fetchDistrictSupplyDemand(city).catch(() => null),
     ])
     bankDensity.value = d1.items || []
     priceDist.value = d2.items || []
     hotRegions.value = d3.items || []
+    supplyDemand.value = sd
   } catch (e) {
     error.value = '统计数据加载失败：' + describeError(e)
     bankDensity.value = []
     priceDist.value = []
     hotRegions.value = []
+    supplyDemand.value = null
   } finally {
     loading.value = false
   }
@@ -1124,6 +1189,38 @@ const donutSegs = computed(() => {
   color: var(--t3);
   margin: 0;
   line-height: 1.5;
+}
+.supply-table .clickable-row {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.supply-table .clickable-row:hover {
+  background: rgba(37, 99, 235, 0.05);
+}
+.sd-tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sd-tag.blank,
+.sd-tag.underserved {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+.sd-tag.saturated {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+.sd-tag.balanced {
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--brand);
+}
+.sd-tag.no_community {
+  background: var(--surface-muted);
+  color: var(--t3);
 }
 
 @media (max-width: 768px) {

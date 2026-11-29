@@ -1,11 +1,11 @@
 <template>
   <Teleport to="body">
-    <!-- 底部悬浮 PK 胶囊：只要选了至少 1 个小区就常驻可见，不阻挡地图操作 -->
-    <div v-if="compareList.length && !compareOpen" class="cmp-pill" data-overlay role="region" aria-label="小区对比栏">
-      <span class="cmp-count">小区对比 {{ compareList.length }}/{{ MAX_COMPARE }}</span>
+    <!-- 底部悬浮评估胶囊：只要选了至少 1 个社区就常驻可见，不阻挡地图操作 -->
+    <div v-if="compareList.length && !compareOpen" class="cmp-pill" data-overlay role="region" aria-label="候选社区横向评估栏">
+      <span class="cmp-count">候选评估 {{ compareList.length }}/{{ MAX_COMPARE }}</span>
       <span class="cmp-names">{{ compareList.map((c) => c.name).join(' vs ') }}</span>
-      <button type="button" class="btn btn-primary cmp-go" @click="compareOpen = true">开始对比</button>
-      <button type="button" class="cmp-clear" title="清空对比列表" @click="clearCompare">清空</button>
+      <button type="button" class="btn btn-primary cmp-go" @click="compareOpen = true">横向评估</button>
+      <button type="button" class="cmp-clear" title="清空候选列表" @click="clearCompare">清空</button>
     </div>
 
     <!-- 并排对比抽屉弹窗 -->
@@ -15,33 +15,33 @@
       data-overlay
       role="dialog"
       aria-modal="true"
-      aria-label="小区并排对比"
+      aria-label="候选社区横向评估"
       @click.self="compareOpen = false"
     >
       <div class="cmp-card">
         <header class="cmp-head">
           <div>
-            <h3>小区并排对比（{{ compareList.length }}/{{ MAX_COMPARE }}）</h3>
-            <p>自动拉取金融便利度与基础房产参数，绿色标记当前对比中的最优项。</p>
+            <h3>候选社区横向评估（{{ compareList.length }}/{{ MAX_COMPARE }}）</h3>
+            <p>自动聚合 1km 金融饱和度、竞对品牌数与社区客群基准，辅助选址与片区研判。</p>
           </div>
           <div class="cmp-head-actions">
             <button type="button" class="btn btn-ghost" @click="clearCompare">清空</button>
-            <button type="button" class="cmp-close" aria-label="关闭对比" @click="compareOpen = false">×</button>
+            <button type="button" class="cmp-close" aria-label="关闭评估" @click="compareOpen = false">×</button>
           </div>
         </header>
 
         <div v-if="compareList.length === 1" class="cmp-single-tip" role="note">
-          当前仅选了 1 个小区：再去列表或地图弹窗点「＋ 对比」加入 1~2 个小区，系统就会自动高亮标出更实惠、金融更便捷的最优项。
+          当前仅选了 1 个社区：再去台账列表或地图弹窗点「＋ 对比」加入 1~2 个候选社区，系统将自动横向对比均价基准、1km 竞对网点与服务饱和度。
         </div>
         <div v-else-if="hasMixedPriceOrigins" class="cmp-single-tip warn" role="note">
-          口径提示：当前对比项包含不同价格来源（真实价与估算/演示价混排），已自动关闭「更实惠」标注，避免跨口径误导。
+          口径提示：当前候选项包含不同价格来源（真实价与估算/演示价混排），已自动关闭价格最优标注，避免跨口径误导。
         </div>
 
         <div class="cmp-table-wrap">
           <table class="cmp-table">
             <thead>
               <tr>
-                <th class="dim-col">对比维度</th>
+                <th class="dim-col">评估维度</th>
                 <th v-for="c in compareList" :key="c.id" class="item-col">
                   <div class="col-title">{{ c.name }}</div>
                   <div class="col-sub">{{ c.district || '未知区县' }}</div>
@@ -50,26 +50,26 @@
             </thead>
             <tbody>
               <tr>
-                <td class="dim-col">参考均价</td>
+                <td class="dim-col">客群均价基准</td>
                 <td v-for="c in compareList" :key="c.id" :class="{ best: isBestPrice(c) }">
                   <strong class="mono">{{ c.avg_price ? `${formatWan(c.avg_price)} 万/㎡` : '暂无' }}</strong>
                   <span v-if="c.avg_price" class="origin-tag" :class="priceOriginMeta(c).cls">{{ priceOriginMeta(c).label }}</span>
-                  <span v-if="isBestPrice(c)" class="best-tag">同口径更实惠</span>
+                  <span v-if="isBestPrice(c)" class="best-tag">同口径最低</span>
                 </td>
               </tr>
               <tr>
-                <td class="dim-col">金融便利度</td>
+                <td class="dim-col">1km 金融饱和度</td>
                 <td v-for="c in compareList" :key="c.id" :class="{ best: isBestScore(c) }">
                   <template v-if="scores[c.id]">
                     <strong class="mono">{{ scores[c.id].score }} 分</strong>
                     <span class="sub-tag">{{ scores[c.id].grade }}</span>
-                    <span v-if="isBestScore(c)" class="best-tag">最便捷</span>
+                    <span v-if="isBestScore(c)" class="best-tag">覆盖最高</span>
                   </template>
                   <span v-else class="muted">计算中…</span>
                 </td>
               </tr>
               <tr>
-                <td class="dim-col">1km 银行网点</td>
+                <td class="dim-col">1km 竞对网点</td>
                 <td v-for="c in compareList" :key="c.id">
                   <template v-if="scores[c.id]">
                     <span class="mono">{{ scores[c.id].bank_count }} 家（{{ scores[c.id].brand_count }} 品牌）</span>

@@ -44,6 +44,16 @@ def bank_density(city: str | None = Query(None, max_length=64),
     )
 
 
+@router.get("/stats/district-supply-demand", summary="各区县银行与社区供需比分析")
+def district_supply_demand(city: str | None = Query(None, max_length=64),
+                           db: Session = Depends(get_db)):
+    """按区县聚合银行数、竞对品牌数、小区数、参考均价与社区/网点供需比，辅助识别空白片区。"""
+    return _stats_cached(
+        db, "district_supply_demand", city,
+        lambda: poi_service.district_supply_demand_stats(db, city),
+    )
+
+
 @router.get("/stats/price-distribution", summary="小区均价分布")
 def price_distribution(city: str | None = Query(None, max_length=64),
                        db: Session = Depends(get_db)):
