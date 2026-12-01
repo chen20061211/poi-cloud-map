@@ -81,6 +81,13 @@ async function setupBaseMocks(page, extraHandler = null) {
     if (path === '/api/poi/map') return json({ banks: [], communities: [] })
     if (path === '/api/poi/communities') return json(COMMUNITIES_MIXED)
     if (path === '/api/poi/banks') return json({ total: 0, page: 1, page_size: 20, items: [] })
+    // 查询热点按城市返回：与后端 /stats/hot-regions?city= 的行为一致。
+    // 前端若不传 city，这里就会拿到「非深圳 → 空」的结果，用例里另有对请求参数的断言。
+    if (path === '/api/poi/stats/hot-regions') {
+      const city = new URL(route.request().url()).searchParams.get('city') || ''
+      const inShenzhen = city.startsWith('深圳')
+      return json({ items: inShenzhen ? [{ district: '福田区', count: 33 }] : [] })
+    }
     const scoreMatch = path.match(/^\/api\/poi\/community\/(\d+)\/finance-score$/)
     if (scoreMatch) return json(SCORE_MAP[Number(scoreMatch[1])] || SCORE_MAP[101])
     return json({ total: 0, items: [], count: 0 })
@@ -89,12 +96,27 @@ async function setupBaseMocks(page, extraHandler = null) {
 
 test('多城市切换：切到广州后区县下拉联动更新，且刷新后持久化保持广州', async ({ page }) => {
   await setupBaseMocks(page)
+  // 记录查询热点接口实际带上的城市：这是「切到广州仍显示福田区」那类串城问题的守门断言
+  const hotCities = []
+  page.on('request', (req) => {
+    const u = new URL(req.url())
+    if (u.pathname === '/api/poi/stats/hot-regions') hotCities.push(u.searchParams.get('city'))
+  })
   await page.goto('/')
 
   const citySel = page.locator('.city-sel')
   await expect(citySel).toHaveValue('深圳')
   await citySel.selectOption('广州')
   await expect(citySel).toHaveValue('广州')
+
+  // 洞察抽屉：查询热点必须跟着城市走，广州不能出现深圳的区县
+  await page.locator('.seg-item[data-view="stats"]').click()
+  const hotCard = page.locator('.stat-card[aria-label="查询热点区域"]')
+  await expect(hotCard).toBeVisible()
+  await expect(hotCard).not.toContainText('福田区')
+  await expect(hotCard).toContainText('广州 还没有查询记录')
+  expect(hotCities).toContain('广州')
+  expect(hotCities.filter((c) => !c)).toEqual([])  // 一次都不能不带 city
 
   // 切到台账检索页验证区县下拉已切为广州行政区（用 data-view 定位，不受菜单改名影响）
   await page.locator('.seg-item[data-view="list"]').click()

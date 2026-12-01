@@ -203,8 +203,30 @@ def test_price_baseline_is_traceable(client):
 
 
 def test_hot_regions_and_freshness_and_closed_loop(client):
-    hot = client.get("/api/poi/stats/hot-regions").json()
-    assert isinstance(hot["items"], list)
+    """热点 / 新鲜度 / 闭环三个统计接口。
+
+    热点这块顺带守住一个线上报障：顶部切到广州后，洞察页「查询热点区域」
+    仍列着深圳的福田区。原因是接口只按 district 分组、完全没管 city——
+    区县名只在城市内可比，必须按城市收口。
+    """
+    # 深圳两条带城市的日志 + 一条「没解析出城市」的旧式日志（只带区县）
+    client.get("/api/poi/banks", params={"city": "深圳市", "district": "南山区"})
+    client.get("/api/poi/banks", params={"city": "深圳", "district": "福田区"})
+    client.get("/api/poi/banks", params={"district": "南山区"})
+
+    sz = {d["district"]: d["count"]
+          for d in client.get("/api/poi/stats/hot-regions", params={"city": "深圳"}).json()["items"]}
+    # 「深圳」与「深圳市」两种写法都要命中；空城市那条靠本市区县名单回补
+    assert sz == {"南山区": 2, "福田区": 1}, sz
+
+    # 广州：库里没有广州点位、也没有广州日志 → 必须为空，不能回落到深圳
+    assert client.get("/api/poi/stats/hot-regions",
+                      params={"city": "广州"}).json()["items"] == []
+
+    # 不带 city 仍返回全量（管理端排障 / 旧前端兼容）
+    all_rows = client.get("/api/poi/stats/hot-regions").json()["items"]
+    assert {d["district"] for d in all_rows} == {"南山区", "福田区"}
+    assert isinstance(all_rows, list)
 
     fresh = client.get("/api/poi/stats/freshness").json()
     summary = fresh["summary"]

@@ -102,9 +102,14 @@ def data_versions(
 
 
 @router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
-def hot_regions(db: Session = Depends(get_db)):
-    """查询次数最多的区县排名，驱动定时调度器挑选下一轮定向重抓区县。"""
-    return {"items": feedback_service.hot_query_regions(db)}
+def hot_regions(city: str | None = Query(None, max_length=64),
+                db: Session = Depends(get_db)):
+    """查询次数最多的区县排名，驱动定时调度器挑选下一轮定向重抓区县。
+
+    `city` 必须由前端带上：区县名只在城市内可比，不带城市会把它市区县
+    混进当前城市的排名（广州页面列出福田区就是这么来的）。
+    """
+    return {"items": feedback_service.hot_query_regions(db, city=city)}
 
 
 @router.get("/stats/freshness", summary="数据质量与新鲜度（按区县四维指标 + 14 天趋势）")

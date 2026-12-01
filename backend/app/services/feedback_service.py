@@ -286,14 +286,41 @@ def _apply_correction(db: Session, c: Correction) -> bool:
     return True
 
 
-def hot_query_regions(db: Session, limit: int = 10) -> list[dict]:
-    """统计查询热点区域（用于优化抓取策略：热门区域优先更新）。"""
-    from sqlalchemy import func
+def hot_query_regions(db: Session, limit: int = 10, city: str | None = None) -> list[dict]:
+    """统计查询热点区域（用于优化抓取策略：热门区域优先更新）。
+
+    必须按城市收口。区县名只在城市内有意义：「福田区」属于深圳，与其它城市
+    互不相干；不过滤时切到广州的洞察页会直接列出深圳的福田 / 南山排名，
+    定时器也会拿着外市区县名去按 AMAP_CITY 抓取，抓回来的东西全是错的。
+
+    早期日志有 city 为空但 district 已填的行（一句话查没解析出城市时）。
+    这类行不能简单丢弃、也绝不能算进别的城市：用该城市真实存在的区县名单
+    回补——名单来自库里的 Bank / Community，天然只含本市区县。
+    """
+    from sqlalchemy import and_, func, or_
+
     from app.models.poi import QueryLog
-    rows = (
+    from app.services.poi_service import _city_names
+
+    q = (
         db.query(QueryLog.district, func.count(QueryLog.id))
         .filter(QueryLog.district != "")
-        .group_by(QueryLog.district)
+    )
+    names = _city_names(city) if city else ()
+    if names:
+        known = {
+            d for (d,) in db.query(Bank.district).filter(
+                Bank.city.in_(names), Bank.district != "").distinct()
+        } | {
+            d for (d,) in db.query(Community.district).filter(
+                Community.city.in_(names), Community.district != "").distinct()
+        }
+        cond = QueryLog.city.in_(names)
+        if known:
+            cond = or_(cond, and_(QueryLog.city == "", QueryLog.district.in_(known)))
+        q = q.filter(cond)
+    rows = (
+        q.group_by(QueryLog.district)
         .order_by(func.count(QueryLog.id).desc())
         .limit(limit)
         .all()

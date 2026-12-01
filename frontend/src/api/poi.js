@@ -360,8 +360,11 @@ export function fetchPriceDistribution(city) {
   return http.get('/poi/stats/price-distribution', { params: { city } }).then((r) => r.data)
 }
 
-export function fetchHotRegions() {
-  return http.get('/poi/stats/hot-regions').then((r) => r.data)
+// 查询热点必须带城市：区县名只在城市内可比，不传城市会把别的城市的区县
+// 混进当前城市的排名（切到广州仍列福田区就是这个原因）。
+export function fetchHotRegions(city) {
+  return http.get('/poi/stats/hot-regions', { params: { city: city || undefined } })
+    .then((r) => r.data)
 }
 
 // 数据质量四维指标 + 14 天更新趋势。公开只读、不含个人信息；

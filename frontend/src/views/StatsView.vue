@@ -310,7 +310,11 @@
               </span>
             </div>
           </template>
-          <p v-else class="empty">还没有查询记录，热点区域会随着使用逐步产生</p>
+          <!-- 空态要写清是哪个城市没有记录：切换城市后如果仍显示别市区县，
+               用户会以为功能坏了；这里明确「该城市暂无」。 -->
+          <p v-else class="empty">
+            {{ currentCity || '当前城市' }} 还没有查询记录，热点区域会随着使用逐步产生
+          </p>
         </div>
         <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域与过期时长共同决定下一轮抓取顺序（stale 优先，其次热点）</p>
       </div>
@@ -664,7 +668,7 @@ async function loadAll() {
     const [d1, d2, d3, sd, ba] = await Promise.all([
       fetchBankDensity(city),
       fetchPriceDistribution(city),
-      fetchHotRegions(),
+      fetchHotRegions(city),
       fetchDistrictSupplyDemand(city).catch(() => null),
       fetchBlankMicroAreas(city).catch(() => null),
     ])

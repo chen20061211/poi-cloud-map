@@ -120,7 +120,8 @@ def _run_scheduled_crawl_once() -> None:
             priority = [
                 {"district": r["district"], "priority": 0.0,
                  "reason": "查询热点（新鲜度服务不可用，降级）"}
-                for r in feedback_service.hot_query_regions(db, limit=3)
+                for r in feedback_service.hot_query_regions(
+                    db, limit=3, city=settings.AMAP_CITY)
             ]
     finally:
         db.close()
