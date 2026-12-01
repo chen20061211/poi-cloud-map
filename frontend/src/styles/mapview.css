@@ -616,9 +616,14 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
-  width: min(268px, calc(100vw - 32px));
+  /* 桌面端 360px：框选快评头部有「存为方案 / 复制简报 / 打印 PDF / 关闭」四个按钮，
+     268px 时按钮组横向溢出、被 overflow:hidden 裁掉最后半个按钮（截图可见）。
+     加宽后按钮组可独占一行；内容区（诊断 + 潜力分 + 三指标）也不必挤成两列窄块。 */
+  width: min(360px, calc(100vw - 32px));
   max-width: calc(100% - 32px);
-  max-height: 320px;
+  /* 320px 只能露出「诊断 + 潜力分」，三个指标要滚动才看得到；放到 62vh 上限，
+     短屏（≤480px 高）仍受 max-height 媒体查询约束，不会顶出地图。 */
+  max-height: min(460px, 62vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;

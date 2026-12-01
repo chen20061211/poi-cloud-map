@@ -1177,6 +1177,10 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* 允许按钮组自己换行：框选快评有 4 个动作按钮，面板再宽也可能在窄屏
+     （或系统放大字体）下放不下一行，整组 flex-shrink:0 会直接顶出面板被裁。 */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex-shrink: 0;
   /* 与 nearby-head 的 flex-wrap 配套：同行时靠右，换行后仍靠右。 */
   margin-left: auto;
