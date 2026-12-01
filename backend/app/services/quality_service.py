@@ -225,6 +225,33 @@ def _completeness_from_stats(groups, fields: tuple[str, ...]
     return round(sum(filled.values()) / cells, 4), {f: total - filled[f] for f in fields}
 
 
+def _city_districts_set(db: Session, city: str, city_names: tuple[str, ...]) -> set[str]:
+    """返回指定城市在注册表或主表中真实存在的区县集合，用于兜底 city 为空的旧查询日志。"""
+    valid: set[str] = set(_expected_districts(city))
+    if city_names:
+        for model in (Bank, Community):
+            rows = _visible(
+                db.query(model.district)
+                .filter(model.is_active.is_(True), model.city.in_(city_names), model.district != "")
+                .distinct(),
+                model,
+            ).all()
+            valid.update((r[0] or "").strip() for r in rows if r and (r[0] or "").strip())
+    return valid
+
+
+def _query_log_city_cond(db: Session, city: str, city_names: tuple[str, ...]):
+    """构造 QueryLog 按城市收口的过滤条件：匹配本市 city，并用本市区县回补 city 为空的旧日志。"""
+    valid_districts = _city_districts_set(db, city, city_names)
+    empty_city = or_(QueryLog.city.is_(None), QueryLog.city == "")
+    if valid_districts:
+        return or_(
+            QueryLog.city.in_(city_names),
+            and_(empty_city, QueryLog.district.in_(valid_districts)),
+        )
+    return QueryLog.city.in_(city_names)
+
+
 def _collect(db: Session, city: str | None, now: datetime) -> dict:
     """一次查库收齐所有信号（全部为聚合计数，不实例化主表行）。"""
     city_names = _city_names(city) if city else ()
@@ -239,11 +266,10 @@ def _collect(db: Session, city: str | None, now: datetime) -> dict:
         QueryLog.created_at >= since,
         QueryLog.district != "",
     )
-    if city_names:
+    if city and city_names:
         task_q = task_q.filter(CrawlTask.city.in_(city_names))
-        # 查询日志**不按 city 过滤**：地图 / 框选 / 周边等查询写入时 city 为空，
-        # 但它们同样是真实用户行为。系统当前只有深圳一个城市，按 district
-        # 聚合已经足够，过滤 city 反而会把主要流量漏掉、把热点数算成 0。
+        # 按城市收口查询日志：防止其它城市的查询区县串入当前城市的新鲜度明细与调度优先级
+        log_q = log_q.filter(_query_log_city_cond(db, city, city_names))
 
     # 每个区县最后一次成功抓取；district='' 是全城任务，视为覆盖所有区县。
     last_by_district: dict[str, datetime] = {}
@@ -458,23 +484,20 @@ def freshness_snapshot(db: Session, city: str | None = None,
             "completeness": "关键字段已填充数 / (记录数 × 关键字段数)，不代表准确率",
             "estimated_price_ratio": "有均价的小区中来源非 user_verified 的占比",
             "priority": "0.7 × min(过期天数/7, 2) + 0.3 × 归一化查询热度；stale 优先于热点",
-            "trend": "按 data_versions 真实事件逐日分桶，无数据日为 0，不做插值",
+            "trend": "按 data_versions 全库近 14 天真实事件逐日分桶，无数据日为 0，不做插值",
         },
     }
 
 
-def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
+def closed_loop_metrics(db: Session, now: datetime | None = None,
+                        city: str | None = None) -> dict:
     """闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据。
 
-    往返次数：原实现先 ``Community.all()`` 全量取行算价格占比，再分别发
-    ``data_versions`` / ``query_logs`` / ``distinct district`` 三次 count，
-    共 7 条 SQL。现在价格占比走一条分组聚合，三个计数合并成一条「标量子查询」
-    语句（``SELECT (SELECT ...), (SELECT ...), (SELECT ...)``，PostgreSQL 与
-    SQLite 都支持），降到 5 条；且不再把几千个小区实例化到内存。
-    纠错队列仍取整表：要算「平均 / 中位审核时长」必须逐条看时间差，
-    聚合化只能上窗口函数或分位数函数（方言差异大），收益为零。
+    传入 ``city`` 时，小区真实值占比、定向抓取任务、查询日志与热点区县均按该城市收口；
+    ``corrections`` 与 ``data_versions`` 无 city 字段，保持全库口径。
     """
     now = now or _utcnow()
+    city_names = _city_names(city) if city else ()
     corrections = db.query(Correction).all()
     status = Counter((c.status or "pending").lower() for c in corrections)
     approved, rejected = status.get("approved", 0), status.get("rejected", 0)
@@ -488,34 +511,49 @@ def closed_loop_metrics(db: Session, now: datetime | None = None) -> dict:
 
     # 小区总量 + 价格三层来源计数：一条聚合，不再 .all() 全量取行
     priced = Community.avg_price.isnot(None)
-    com_row = _visible(db.query(
+    com_q = _visible(db.query(
         func.count(),
         func.sum(case((priced, 1), else_=0)),
         func.sum(case((and_(priced, or_(Community.price_origin == "user_verified",
                                         Community.source == "user_verified")), 1), else_=0)),
         func.sum(case((and_(priced, or_(Community.price_origin == "crawled",
                                         Community.source == "crawled")), 1), else_=0)),
-    ).filter(Community.is_active.is_(True)), Community).one()
+    ).filter(Community.is_active.is_(True)), Community)
+    if city_names:
+        com_q = com_q.filter(Community.city.in_(city_names))
+    com_row = com_q.one()
     community_count = int(com_row[0] or 0)
     price = _price_ratios_from_counts(com_row[1] or 0, com_row[2] or 0, com_row[3] or 0)
 
+    sched_base = db.query(CrawlTask).filter(
+        CrawlTask.trigger_type == "scheduled", CrawlTask.district != "",
+    )
+    if city_names:
+        sched_base = sched_base.filter(CrawlTask.city.in_(city_names))
     scheduled = (
-        db.query(CrawlTask.district, func.count(CrawlTask.id))
-        .filter(CrawlTask.trigger_type == "scheduled", CrawlTask.district != "")
+        sched_base.with_entities(CrawlTask.district, func.count(CrawlTask.id))
         .group_by(CrawlTask.district).all()
     )
     last_scheduled = (
-        db.query(CrawlTask.district, CrawlTask.finished_at)
-        .filter(CrawlTask.trigger_type == "scheduled", CrawlTask.district != "")
+        sched_base.with_entities(CrawlTask.district, CrawlTask.finished_at)
         .order_by(CrawlTask.id.desc()).first()
     )
-    # 三个「全表计数」合成一条语句：省两次往返，且同一个快照内读数一致。
-    version_count, query_count, hot_count = db.query(
-        select(func.count(DataVersion.id)).scalar_subquery(),
-        select(func.count(QueryLog.id)).scalar_subquery(),
-        select(func.count(func.distinct(QueryLog.district)))
-        .where(QueryLog.district != "").scalar_subquery(),
-    ).one()
+    if city and city_names:
+        qlog_cond = _query_log_city_cond(db, city, city_names)
+        version_count, query_count, hot_count = db.query(
+            select(func.count(DataVersion.id)).scalar_subquery(),
+            select(func.count(QueryLog.id)).where(qlog_cond).scalar_subquery(),
+            select(func.count(func.distinct(QueryLog.district)))
+            .where(and_(QueryLog.district != "", qlog_cond)).scalar_subquery(),
+        ).one()
+    else:
+        # 三个「全表计数」合成一条语句：省两次往返，且同一个快照内读数一致。
+        version_count, query_count, hot_count = db.query(
+            select(func.count(DataVersion.id)).scalar_subquery(),
+            select(func.count(QueryLog.id)).scalar_subquery(),
+            select(func.count(func.distinct(QueryLog.district)))
+            .where(QueryLog.district != "").scalar_subquery(),
+        ).one()
 
     return {
         "generated_at": iso_utc(now),

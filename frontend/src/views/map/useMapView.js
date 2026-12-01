@@ -342,6 +342,7 @@ async function doSearch() {
       params.lng = myPos.value.lng
       params.lat = myPos.value.lat
     }
+    if (currentCity.value) params.city = currentCity.value
     const res = await fetchPoiSearch(params)
     if (!searchGate.isCurrent(seq)) return // 已有更新请求 / 已被 invalidate，丢弃本次结果
     search.results = res.items || []
@@ -384,6 +385,7 @@ async function doAsk() {
       body.lng = myPos.value.lng
       body.lat = myPos.value.lat
     }
+    if (currentCity.value) body.city = currentCity.value
     const res = await fetchAsk(body)
     if (!searchGate.isCurrent(seq)) return
     ask.data = res

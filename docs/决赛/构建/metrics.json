@@ -1,7 +1,7 @@
 {
-  "as_of": "2026-12-01",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（12-01 晚）实测：后端 633 / 前端 194 / e2e 19 / 构建 163 模块；194 = 192 + compareRadar.js 五维雷达归一化 2 条；163 模块 = 159 + 三个新模块（SitePlanDrawer.vue / useSitePlans.js / compareRadar.js）与雷达图样式。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 61 路径 / 67 操作 = 11-29 算法升级部署后 /api/openapi.json 实测。",
-  "backend_tests": 633,
+  "as_of": "2026-12-02",
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（12-02 凌晨）实测：后端 638 / 前端 194 / e2e 19 / 构建 163 模块。638 = 633 + test_multicity_isolation.py 新增 5 条（鲜度串城 / 闭环收口 / 搜索与一句话查跨城 / 价格凭证与 seed 可见性 / Haversine 精度）。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 61 路径 / 67 操作不变——本轮只给 /poi/search、/poi/ask、/prices/quotes、/export/* 增加可选 city 查询参数，未新增路径或操作。",
+  "backend_tests": 638,
   "coverage_pct": 85,
   "http_smoke": 30,
   "frontend_tests": 194,

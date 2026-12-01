@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.poi import Bank, Community
 from app.services.poi_service import (
-    _haversine, _like_contains, _log_query, _map_bank, _map_community, _visible,
+    _city_names, _haversine, _like_contains, _log_query, _map_bank, _map_community, _visible,
 )
 
 # 常见银行简称：用户输入「招行」时扩成「招商银行」再召回
@@ -100,7 +100,8 @@ def _is_postgres(db: Session) -> bool:
 
 def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
                 lng: float | None = None, lat: float | None = None,
-                limit: int = 10, *, log_query: bool = True) -> dict:
+                limit: int = 10, *, log_query: bool = True,
+                city: str | None = None) -> dict:
     """本地库搜索，返回按相关度（以及距离）排序的银行 / 小区候选。
 
     - 中文输入：名称或地址子串命中，PostgreSQL 下追加 pg_trgm 相似召回；
@@ -119,6 +120,7 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
     ascii_query = bool(_ASCII_WORD.match(kw))
     rows: list[tuple[str, object]] = []
 
+    city_names = _city_names(city) if city else ()
     for type_, model, enabled in (
         ("bank", Bank, want_bank),
         ("community", Community, want_community),
@@ -126,6 +128,8 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
         if not enabled:
             continue
         q = _visible(db.query(model).filter(model.is_active.is_(True)), model)
+        if city_names:
+            q = q.filter(model.city.in_(city_names))
         if ascii_query:
             # 优先走数据库拼音索引列下推过滤，同时对尚未回填拼音列的存量行保留兜底
             py_conds = [
@@ -183,6 +187,6 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
     items = items[:limit]
 
     if log_query:
-        _log_query(db, "search", kw, "", "",
+        _log_query(db, "search", kw, city or "", "",
                    {"layers": layers, "has_location": lng is not None}, len(items))
     return {"total": len(items), "items": items}

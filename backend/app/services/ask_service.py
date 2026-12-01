@@ -50,6 +50,20 @@ DISTRICTS: tuple[str, ...] = (
     "盐田区", "龙华区", "坪山区", "光明区",
 )
 
+
+def _supported_districts() -> tuple[str, ...]:
+    """汇总全部已注册城市的区县白名单（深圳 9 区 + 多城市注册表），长名优先。"""
+    seen: dict[str, None] = {d: None for d in DISTRICTS}
+    try:
+        from app.data.cities import CITIES
+        for meta in CITIES.values():
+            for d in meta.get("districts") or ():
+                if d:
+                    seen.setdefault(d, None)
+    except Exception:  # noqa: BLE001
+        pass
+    return tuple(sorted(seen.keys(), key=len, reverse=True))
+
 # 银行全称（长名优先匹配，避免「工商银行」把「中国工商银行」截成两段）
 BANK_NAMES: tuple[str, ...] = (
     "中国工商银行", "中国建设银行", "中国农业银行", "中国邮政储蓄银行",
@@ -394,8 +408,9 @@ def _rules_plan(text: str, notes: list[str], now_year: int | None = None) -> Ask
         spans.append((idx, idx + 2))
         notes.append("大鹏新区没有独立 adcode，按抓取口径并入龙岗区")
     if district is None:
-        for d in DISTRICTS:
-            for form in (d, d[:-1]):
+        for d in _supported_districts():
+            forms = (d, d[:-1]) if d.endswith(("区", "县")) and len(d) >= 3 else (d,)
+            for form in forms:
                 idx = text.find(form)
                 if idx >= 0:
                     district = d
@@ -499,10 +514,11 @@ def _normalize(plan: AskPlan, notes: list[str], *, has_coord: bool = True) -> As
         if d in ("大鹏新区", "大鹏"):
             d = "龙岗区"
             notes.append("大鹏新区没有独立 adcode，按抓取口径并入龙岗区")
-        if d and not d.endswith("区") and d + "区" in DISTRICTS:
+        all_districts = set(_supported_districts())
+        if d and not d.endswith("区") and d + "区" in all_districts:
             d += "区"
-        if d and d not in DISTRICTS:
-            notes.append(f"「{d}」不在深圳区县清单内，已忽略该地区条件")
+        if d and d not in all_districts:
+            notes.append(f"「{d}」不在已支持城市区县清单内，已忽略该地区条件")
             d = ""
         plan.district = d or None
 
@@ -698,7 +714,8 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
 
 
 # ============ 对外唯一入口 ============
-def ask(db, q: str, lng: float | None = None, lat: float | None = None) -> dict:
+def ask(db, q: str, lng: float | None = None, lat: float | None = None,
+        city: str | None = None) -> dict:
     """一句话查询：解析 → 校验 → 执行 → 一次性写查询日志。
 
     返回结构与 ``AskOut`` 一致：
@@ -731,6 +748,7 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None) -> dict:
         plan = _normalize(_rules_plan(text, notes), notes, has_coord=has_coord)
         source = "rules"
 
+    effective_city = plan.city or (city.strip() if isinstance(city, str) and city.strip() else None)
     if not text:
         fallback = True
         notes.insert(0, "输入为空或不含可检索字符")
@@ -741,17 +759,19 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None) -> dict:
         fallback = True
         notes.insert(0, "未识别出结构化条件，已按整句关键词在名称 / 地址中检索")
         res = search_service.search_pois(db, text, None, lng, lat, plan.limit,
-                                         log_query=False)
+                                         log_query=False, city=effective_city)
         results = {"total": int(res["total"]), "items": res["items"]}
     else:
         fallback = False
+        if not plan.city and effective_city:
+            plan.city = effective_city
         results = _execute(db, plan, lng, lat)
 
     latency_ms = int(round((time.perf_counter() - t0) * 1000))
     # 查询日志只记一条（list_* / search 内部写入已关闭），口径统一为 ask / ask_fallback，
     # 既能在热点分析里按区县聚合，也能事后统计「一句话查里有多少次没被理解」。
     poi_service._log_query(
-        db, "ask_fallback" if fallback else "ask", text, plan.city or "",
+        db, "ask_fallback" if fallback else "ask", text, effective_city or "",
         plan.district or "",
         {"source": source, "degraded": degraded, "fallback": fallback,
          "interpreted": _filters(plan)},

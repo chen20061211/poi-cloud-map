@@ -123,11 +123,12 @@ def data_freshness(city: str | None = Query(None, max_length=64),
 
 
 @router.get("/stats/closed-loop", summary="业务闭环量化指标（采纳率 / 审核时长 / 真实值占比）")
-def closed_loop_stats(db: Session = Depends(get_db)):
-    """纠错采纳率、平均审核时长、真实值占比与查询驱动抓取证据。"""
+def closed_loop_stats(city: str | None = Query(None, max_length=64),
+                      db: Session = Depends(get_db)):
+    """纠错采纳率、平均审核时长、真实值占比与查询驱动抓取证据（支持按城市收口）。"""
     return _stats_cached(
-        db, "closed_loop", None,
-        lambda: quality_service.closed_loop_metrics(db),
+        db, "closed_loop", city,
+        lambda: quality_service.closed_loop_metrics(db, city=city),
     )
 
 

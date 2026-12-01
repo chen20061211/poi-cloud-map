@@ -61,6 +61,8 @@ class AskIn(BaseModel):
     lng: float | None = Field(None, ge=73, le=135,
                               description="用户当前位置经度，与 lat 成对出现")
     lat: float | None = Field(None, ge=3, le=54, description="用户当前位置纬度")
+    city: str | None = Field(None, max_length=64,
+                             description="当前选中城市（上下文默认作用域，语句显式提及城市时以语句为准）")
 
 
 class AskInterpreted(BaseModel):

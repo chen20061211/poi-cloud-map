@@ -530,14 +530,18 @@ def _quote_dict(q) -> dict:
     }
 
 
-def list_quotes(db, *, community_id=None, name=None, district=None, as_of=None,
+def list_quotes(db, *, community_id=None, name=None, city=None, district=None, as_of=None,
                 matched=None, page: int = 1, page_size: int = 20) -> dict:
     """分页查询房价原始凭证（评委可逐条核对来源）。"""
+    from app.services.poi_service import _city_names, _like_contains
+
     q = db.query(PriceQuote)
     if community_id is not None:
         q = q.filter(PriceQuote.community_id == community_id)
     if name:
-        q = q.filter(PriceQuote.name.like(f"%{name.strip()}%"))
+        q = q.filter(_like_contains(PriceQuote.name, name.strip()))
+    if city:
+        q = q.filter(PriceQuote.city.in_(_city_names(city)))
     if district:
         q = q.filter(PriceQuote.district == district.strip())
     if as_of:
@@ -553,12 +557,15 @@ def list_quotes(db, *, community_id=None, name=None, district=None, as_of=None,
 
 def price_coverage(db, city: str | None = None) -> dict:
     """三层价格来源覆盖率：让「房价从哪来」变成可量化指标。"""
-    q = db.query(Community).filter(Community.is_active.is_(True))
-    if city:
-        q = q.filter(Community.city.like(f"%{city.strip()}%"))
+    from sqlalchemy import case
+    from app.services.poi_service import _city_names, _visible
+
+    city_names = _city_names(city) if city else ()
+    q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
+    if city_names:
+        q = q.filter(Community.city.in_(city_names))
     # 一次分组搞定「price_origin 优先、旧库回落 source」：避免两层统计
     # 相加导致重复计数，也避免旧数据（只有 source=estimated）被误报为未定价。
-    from sqlalchemy import case
     origin_expr = case(
         (func.coalesce(Community.price_origin, "") != "", Community.price_origin),
         else_=func.coalesce(Community.source, ""),
@@ -572,7 +579,10 @@ def price_coverage(db, city: str | None = None) -> dict:
     total = sum(buckets.values())
     none_count = buckets["none"]
     priced = total - none_count
-    quotes = db.query(func.count(PriceQuote.id)).scalar() or 0
+    quote_q = db.query(func.count(PriceQuote.id))
+    if city_names:
+        quote_q = quote_q.filter(PriceQuote.city.in_(city_names))
+    quotes = quote_q.scalar() or 0
     return {
         "total": total, "priced": priced, "quotes": quotes,
         "buckets": buckets,
@@ -585,6 +595,8 @@ def price_coverage(db, city: str | None = None) -> dict:
 
 def price_trend(db, city: str | None = None) -> dict:
     """按数据期聚合已匹配小区的实采均价，形成价格趋势。"""
+    from app.services.poi_service import _city_names
+
     q = db.query(PriceQuote.as_of,
                  func.count(PriceQuote.id),
                  func.avg(PriceQuote.avg_price),
@@ -592,7 +604,7 @@ def price_trend(db, city: str | None = None) -> dict:
                  func.max(PriceQuote.avg_price)).filter(
         PriceQuote.as_of != "", PriceQuote.matched.is_(True))
     if city:
-        q = q.filter(PriceQuote.city.like(f"%{city.strip()}%"))
+        q = q.filter(PriceQuote.city.in_(_city_names(city)))
     rows = q.group_by(PriceQuote.as_of).order_by(PriceQuote.as_of.asc()).all()
     items = [{"as_of": r[0], "count": int(r[1]),
               "avg": round(float(r[2] or 0)), "min": round(float(r[3] or 0)),

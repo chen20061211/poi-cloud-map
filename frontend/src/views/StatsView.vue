@@ -713,7 +713,8 @@ async function loadQuality() {
   qualityLoading.value = true
   qualityError.value = ''
   try {
-    const [f, c] = await Promise.all([fetchFreshness(currentCity.value || '深圳'), fetchClosedLoop()])
+    const city = currentCity.value || '深圳'
+    const [f, c] = await Promise.all([fetchFreshness(city), fetchClosedLoop(city)])
     freshness.value = f
     loop.value = normalizeLoop(c)
   } catch (e) {

@@ -126,6 +126,7 @@ def get_price_task(task_id: int, db: Session = Depends(get_db)):
 def list_price_quotes(
     community_id: int | None = Query(None, description="按小区 id"),
     name: str | None = Query(None, max_length=100),
+    city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
     as_of: str | None = Query(None, max_length=32, description="数据期，如 2026-10"),
     matched: bool | None = Query(None, description="是否匹配到主表小区"),
@@ -137,7 +138,7 @@ def list_price_quotes(
 ):
     """每条实采价的小区、区间、样本数、数据期与脱敏来源页都可核对。"""
     return price_service.list_quotes(
-        db, community_id=community_id, name=name, district=district,
+        db, community_id=community_id, name=name, city=city, district=district,
         as_of=as_of, matched=matched, page=page, page_size=page_size,
     )
 
@@ -209,9 +210,11 @@ def export_communities(
     source: str | None = Query(None, max_length=64, description="按 price_origin 过滤"),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Community).filter(Community.is_active.is_(True))
+    from app.services.poi_service import _city_names, _visible
+
+    q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     if city:
-        q = q.filter(Community.city.like(f"%{city.strip()}%"))
+        q = q.filter(Community.city.in_(_city_names(city)))
     if district:
         q = q.filter(Community.district == district.strip())
     if source:
@@ -238,9 +241,11 @@ def export_banks(
     district: str | None = Query(None, max_length=64),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Bank).filter(Bank.is_active.is_(True))
+    from app.services.poi_service import _city_names, _visible
+
+    q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
     if city:
-        q = q.filter(Bank.city.like(f"%{city.strip()}%"))
+        q = q.filter(Bank.city.in_(_city_names(city)))
     if district:
         q = q.filter(Bank.district == district.strip())
     rows = q.order_by(Bank.id.asc()).limit(EXPORT_LIMIT).yield_per(500)
@@ -257,12 +262,17 @@ def export_banks(
 @router.get("/export/price-quotes.csv", summary="导出房价原始采集凭证")
 def export_price_quotes(
     as_of: str | None = Query(None, max_length=32),
+    city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
     db: Session = Depends(get_db),
 ):
+    from app.services.poi_service import _city_names
+
     q = db.query(PriceQuote)
     if as_of:
         q = q.filter(PriceQuote.as_of == as_of.strip())
+    if city:
+        q = q.filter(PriceQuote.city.in_(_city_names(city)))
     if district:
         q = q.filter(PriceQuote.district == district.strip())
     rows = q.order_by(PriceQuote.as_of.desc(), PriceQuote.id.desc()).limit(EXPORT_LIMIT).yield_per(500)

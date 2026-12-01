@@ -296,9 +296,9 @@ def test_inverted_range_swapped_not_rejected(db):
 
 def test_unknown_district_is_dropped_with_note(db):
     notes: list[str] = []
-    plan = ask_mod._normalize(ask_mod.AskPlan(intent="community", district="西湖区"), notes)
+    plan = ask_mod._normalize(ask_mod.AskPlan(intent="community", district="火星区"), notes)
     assert plan.district is None
-    assert any("不在深圳区县清单" in n for n in notes)
+    assert any("不在已支持城市区县清单" in n for n in notes)
 
 
 def test_empty_query_returns_empty_without_error(db):

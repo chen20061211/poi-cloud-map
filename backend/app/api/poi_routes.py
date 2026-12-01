@@ -114,6 +114,7 @@ def get_communities(
 def search_pois(
     keyword: str = Query(..., min_length=1, max_length=100,
                          description="地址、名称、银行简称或拼音首字母"),
+    city: str | None = Query(None, max_length=64, description="按城市收口检索范围，留空查全库"),
     lng: float | None = Query(None, ge=73, le=135, description="用户当前位置经度，与 lat 成对出现"),
     lat: float | None = Query(None, ge=3, le=54, description="用户当前位置纬度，与 lng 成对出现"),
     layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
@@ -131,7 +132,7 @@ def search_pois(
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
                   if s.strip() in allowed] or None
-    return search_service.search_pois(db, keyword, layer_list, lng, lat, limit)
+    return search_service.search_pois(db, keyword, layer_list, lng, lat, limit, city=city)
 
 
 # ============ 一句话查（自然语言 → 结构化筛选）============
@@ -142,7 +143,7 @@ def ask_pois(body: AskIn, db: Session = Depends(get_db),
     """把一句中文需求变成一次真实查询，并把「理解结果」原样回传。"""
     if (body.lng is None) != (body.lat is None):
         raise HTTPException(status_code=400, detail="lng 与 lat 需同时提供")
-    return ask_service.ask(db, body.q, body.lng, body.lat)
+    return ask_service.ask(db, body.q, body.lng, body.lat, city=body.city)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:

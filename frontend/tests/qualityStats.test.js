@@ -94,7 +94,7 @@ test('全 0 趋势不产生除零、不产生 NaN 坐标', () => {
 test('api 层暴露两个只读统计接口，且注释说明与旧接口解耦', () => {
   const api = src('../src/api/poi.js')
   assert.match(api, /export function fetchFreshness\(city\)/)
-  assert.match(api, /export function fetchClosedLoop\(\)/)
+  assert.match(api, /export function fetchClosedLoop\(/)
   assert.match(api, /\/poi\/stats\/freshness/)
   assert.match(api, /\/poi\/stats\/closed-loop/)
   assert.match(api, /旧版后端没有这两个路径时不影响原有图表/)

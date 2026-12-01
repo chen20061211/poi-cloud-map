@@ -374,8 +374,8 @@ export function fetchFreshness(city) {
 }
 
 // 闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据
-export function fetchClosedLoop() {
-  return http.get('/poi/stats/closed-loop').then((r) => r.data)
+export function fetchClosedLoop(city) {
+  return http.get('/poi/stats/closed-loop', { params: city ? { city } : undefined }).then((r) => r.data)
 }
 
 // 数据质量异常自动巡检：坐标越界 / 缺字段 / 异常均价 / 疑似重复

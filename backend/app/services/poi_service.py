@@ -96,6 +96,7 @@ def _haversine(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     dp = math.radians(lat2 - lat1)
     dl = math.radians(lng2 - lng1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    a = min(1.0, max(0.0, a))
     return 2 * r * math.asin(math.sqrt(a))
 
 
@@ -763,7 +764,7 @@ def assess_site_point(db: Session, lng: float, lat: float, radius: int = 1000) -
         ).all()
         banks_scored = []
         for b in bank_rows:
-            dist = _haversine(lat, lng, b.lat, b.lng)
+            dist = _haversine(lng, lat, b.lng, b.lat)
             if dist <= radius:
                 item = _map_bank(b)
                 item["distance"] = round(dist, 1)
@@ -780,7 +781,7 @@ def assess_site_point(db: Session, lng: float, lat: float, radius: int = 1000) -
         ).all()
         comms_scored = []
         for c in comm_rows:
-            dist = _haversine(lat, lng, c.lat, c.lng)
+            dist = _haversine(lng, lat, c.lng, c.lat)
             if dist <= radius:
                 item = _map_community(c)
                 item["distance"] = round(dist, 1)
