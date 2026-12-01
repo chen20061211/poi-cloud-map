@@ -1,13 +1,13 @@
 {
-  "as_of": "2026-11-29",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（11-29 晚）实测：后端 633 / 前端 192 / e2e 19 / 构建 159 模块；633 = 619 + B端选址 3 + 算法升级 13（PostGIS 加速 / 网格挖掘 / 空白微片区接口 / 潜力评分）+ 网格 NMS 相邻重叠抑制 1；192 = 176 + siteAssessment.js 16 条（含竞对红海衰减与 HHI 单调性回归）；19 = 16 + 布局体检测试 3 条。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 61 路径 / 67 操作 = 11-29 算法升级部署后 /api/openapi.json 实测（60/66 + 新增 /api/poi/stats/blank-micro-areas）。",
+  "as_of": "2026-12-01",
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（12-01 晚）实测：后端 633 / 前端 194 / e2e 19 / 构建 163 模块；194 = 192 + compareRadar.js 五维雷达归一化 2 条；163 模块 = 159 + 三个新模块（SitePlanDrawer.vue / useSitePlans.js / compareRadar.js）与雷达图样式。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 61 路径 / 67 操作 = 11-29 算法升级部署后 /api/openapi.json 实测。",
   "backend_tests": 633,
   "coverage_pct": 85,
   "http_smoke": 30,
-  "frontend_tests": 192,
+  "frontend_tests": 194,
   "e2e_tests": 19,
   "ci_steps": 10,
-  "build_modules": 159,
+  "build_modules": 163,
   "openapi_paths": 61,
   "openapi_ops": 67
 }

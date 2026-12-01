@@ -234,7 +234,15 @@
             点开任一小区可提交真实成交价纠错）
           </span>
         </p>
-        <div v-for="item in displayItems" :key="item.id" class="card" :class="[type, { on: isSelected(item.id) }]" role="listitem">
+        <div
+          v-for="item in displayItems"
+          :key="item.id"
+          class="card"
+          :class="[type, { on: isSelected(item.id) }]"
+          role="listitem"
+          @mouseenter="onCardHover(item)"
+          @mouseleave="onCardLeave"
+        >
           <div class="card-head">
             <!-- 单条勾选：仅管理编辑模式显示，普通用户界面更干净 -->
             <label v-if="manageMode" class="row-check" :title="`选择「${item.name}」`">
@@ -671,6 +679,23 @@ function focusOnMap(item) {
   }))
 }
 
+let hoverTimer = null
+function onCardHover(item) {
+  if (!item?.lng || !item?.lat) return
+  if (typeof window !== 'undefined' && window.innerWidth <= 720) return
+  clearTimeout(hoverTimer)
+  hoverTimer = setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('poi:hover-poi', {
+      detail: { ...item, type: type.value },
+    }))
+  }, 80)
+}
+
+function onCardLeave() {
+  clearTimeout(hoverTimer)
+  window.dispatchEvent(new CustomEvent('poi:hover-poi', { detail: null }))
+}
+
 watch(
   () => props.initialFilter,
   (f) => {
@@ -695,6 +720,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(hoverTimer)
+  window.dispatchEvent(new CustomEvent('poi:hover-poi', { detail: null }))
   document.removeEventListener('visibilitychange', refreshOnFocus)
   window.removeEventListener('poi:token-changed', syncAdminToken)
   window.removeEventListener('storage', syncAdminToken)

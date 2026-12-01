@@ -37,6 +37,57 @@
           口径提示：当前候选项包含不同价格来源（真实价与估算/演示价混排），已自动关闭价格最优标注，避免跨口径误导。
         </div>
 
+        <!-- SVG 五维雷达图（≥2 个社区时展示） -->
+        <div v-if="compareList.length >= 2 && radar.series.length" class="cmp-radar-box" role="region" aria-label="五维能力雷达对比">
+          <svg :viewBox="`0 0 ${radar.size} ${radar.size}`" class="cmp-radar-svg" aria-hidden="true">
+            <polygon
+              v-for="(pts, idx) in radar.rings"
+              :key="'ring-' + idx"
+              :points="pts"
+              class="radar-ring"
+            />
+            <line
+              v-for="ax in radar.axes"
+              :key="'ax-' + ax.key"
+              :x1="ax.x1" :y1="ax.y1" :x2="ax.x2" :y2="ax.y2"
+              class="radar-axis"
+            />
+            <polygon
+              v-for="s in radar.series"
+              :key="'poly-' + s.id"
+              :points="s.points"
+              :stroke="s.color"
+              :fill="s.fill"
+              stroke-width="2"
+            />
+            <g v-for="s in radar.series" :key="'dots-' + s.id">
+              <circle
+                v-for="(d, di) in s.dots"
+                :key="di"
+                :cx="d.x" :cy="d.y" r="3"
+                :fill="s.color"
+              />
+            </g>
+            <text
+              v-for="ax in radar.axes"
+              :key="'lbl-' + ax.key"
+              :x="ax.lx" :y="ax.ly"
+              text-anchor="middle"
+              dominant-baseline="central"
+              class="radar-label"
+            >
+              {{ ax.label }}
+            </text>
+          </svg>
+          <div class="cmp-radar-legend">
+            <div v-for="s in radar.series" :key="'lg-' + s.id" class="rl-item">
+              <span class="rl-dot" :style="{ background: s.color }"></span>
+              <span class="rl-name">{{ s.name }}</span>
+            </div>
+            <p class="rl-hint">按当前候选项相对水平归一化，直观展示均价、1km 金融饱和度、网点数、品牌多样性与房龄优劣。</p>
+          </div>
+        </div>
+
         <div class="cmp-table-wrap">
           <table class="cmp-table">
             <thead>
@@ -140,10 +191,12 @@ import { fetchFinanceScore } from '../api/poi.js'
 import { useFavorites } from '../composables/useFavorites.js'
 import { formatWan } from '../utils/formatUnits.js'
 import { amapNavUrl } from '../utils/mapActions.js'
+import { buildCompareRadar } from '../utils/compareRadar.js'
 import { lockScroll, unlockScroll } from '../utils/scrollLock.js'
 
 const { compareList, compareOpen, removeCompare, clearCompare, MAX_COMPARE } = useFavorites()
 const scores = reactive({})
+const radar = computed(() => buildCompareRadar(compareList.value, scores, 220))
 
 async function loadMissingScores() {
   const pending = compareList.value.filter((c) => !scores[c.id])
@@ -372,4 +425,33 @@ onBeforeUnmount(() => {
 .link-btn { background: transparent; color: var(--brand); font-size: 12px; font-weight: 500; padding: 0; }
 .link-btn:hover { text-decoration: underline; }
 .link-btn.danger { color: var(--danger); }
+.cmp-radar-box {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fafcff;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.cmp-radar-svg {
+  width: 210px;
+  height: 210px;
+  flex-shrink: 0;
+}
+.radar-ring { fill: none; stroke: #cbd5e1; stroke-width: 1; }
+.radar-axis { stroke: #cbd5e1; stroke-width: 1; stroke-dasharray: 2 2; }
+.radar-label { font-size: 10.5px; fill: var(--t2); font-weight: 600; }
+.cmp-radar-legend {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rl-item { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--t1); }
+.rl-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.rl-hint { margin: 4px 0 0; font-size: 11.5px; color: var(--t3); line-height: 1.45; }
 </style>

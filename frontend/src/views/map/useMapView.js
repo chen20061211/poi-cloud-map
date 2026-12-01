@@ -135,11 +135,12 @@ const {
 } = useMapLocator({ getMap: () => map, pageError, mapHint })
 
 const {
-  showHeatmap, canvasSupported, toggleHeatmap, updateHeatmap, clearHeatmap,
+  showHeatmap, heatmapMode, canvasSupported, toggleHeatmap, setHeatmapMode, updateHeatmap, clearHeatmap,
 } = useMapHeatmap({
   getMap: () => map,
   layers,
   getCommunities: () => allCommunities,
+  getBanks: () => allBanks,
   loadPoints: () => loadPoints(),
   mapHint,
 })
@@ -1413,6 +1414,8 @@ function retry() {
     selectNearbyItem,
     selectedMarker,
     showHeatmap,
+    heatmapMode,
+    setHeatmapMode,
     showMyLocation,
     showNearby,
     sliderEl,

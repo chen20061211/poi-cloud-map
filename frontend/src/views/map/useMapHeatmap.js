@@ -10,8 +10,9 @@ export function canvasSupported() {
   }
 }
 
-export function useMapHeatmap({ getMap, layers, getCommunities, loadPoints, mapHint }) {
+export function useMapHeatmap({ getMap, layers, getCommunities, getBanks, loadPoints, mapHint }) {
   const showHeatmap = ref(false)
+  const heatmapMode = ref('price') // 'price' = 小区均价热力 | 'bank' = 银行网点密度热力
   let heatmap = null
   let heatmapLoading = false
   let heatmapAvailable = true
@@ -51,9 +52,14 @@ export function useMapHeatmap({ getMap, layers, getCommunities, loadPoints, mapH
       return
     }
 
-    const heatmapData = getCommunities()
-      .filter((c) => c.lng && c.lat && c.avg_price)
-      .map((c) => ({ lng: c.lng, lat: c.lat, count: c.avg_price / 10000 }))
+    const isBankMode = heatmapMode.value === 'bank'
+    const heatmapData = isBankMode
+      ? (typeof getBanks === 'function' ? getBanks() : [])
+          .filter((b) => b.lng && b.lat)
+          .map((b) => ({ lng: b.lng, lat: b.lat, count: 1 }))
+      : getCommunities()
+          .filter((c) => c.lng && c.lat && c.avg_price)
+          .map((c) => ({ lng: c.lng, lat: c.lat, count: c.avg_price / 10000 }))
 
     if (heatmapData.length === 0) {
       clearHeatmap()
@@ -75,11 +81,15 @@ export function useMapHeatmap({ getMap, layers, getCommunities, loadPoints, mapH
           },
         })
       }
-      const maxPrice = Math.max(...heatmapData.map((d) => d.count))
-      heatmap.setDataSet({
-        data: heatmapData,
-        max: Math.max(8, Math.ceil(maxPrice)),
-      })
+      if (isBankMode) {
+        heatmap.setDataSet({ data: heatmapData, max: 6 })
+      } else {
+        const maxPrice = Math.max(...heatmapData.map((d) => d.count))
+        heatmap.setDataSet({
+          data: heatmapData,
+          max: Math.max(8, Math.ceil(maxPrice)),
+        })
+      }
     } catch {
       heatmapAvailable = false
       showHeatmap.value = false
@@ -100,8 +110,23 @@ export function useMapHeatmap({ getMap, layers, getCommunities, loadPoints, mapH
       return
     }
     showHeatmap.value = true
-    if (!layers.community) {
-      layers.community = true
+    const needLayer = heatmapMode.value === 'bank' ? 'bank' : 'community'
+    if (!layers[needLayer]) {
+      layers[needLayer] = true
+      loadPoints()
+    } else {
+      updateHeatmap()
+    }
+  }
+
+  function setHeatmapMode(mode) {
+    if (mode !== 'price' && mode !== 'bank') return
+    if (heatmapMode.value === mode) return
+    heatmapMode.value = mode
+    if (!showHeatmap.value) return
+    const needLayer = mode === 'bank' ? 'bank' : 'community'
+    if (!layers[needLayer]) {
+      layers[needLayer] = true
       loadPoints()
     } else {
       updateHeatmap()
@@ -110,8 +135,10 @@ export function useMapHeatmap({ getMap, layers, getCommunities, loadPoints, mapH
 
   return {
     showHeatmap,
+    heatmapMode,
     canvasSupported,
     toggleHeatmap,
+    setHeatmapMode,
     updateHeatmap,
     clearHeatmap,
   }

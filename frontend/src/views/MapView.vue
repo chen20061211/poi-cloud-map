@@ -189,9 +189,27 @@
       请在地图上点击任意意向商铺/写字楼/网点位置，系统将即时测算周边商圈客群与银行竞对（再次点击按钮取消）
     </div>
 
-    <!-- 热力图图例 -->
+    <!-- 热力图图例（支持切换：小区均价热力 ↔ 银行网点密度热力） -->
     <div v-if="showHeatmap" class="heatmap-legend">
-      <div class="legend-title">小区均价热力图</div>
+      <div class="hm-tabs" role="group" aria-label="热力图维度切换">
+        <button
+          type="button"
+          class="hm-tab"
+          :class="{ on: heatmapMode === 'price' }"
+          @click="setHeatmapMode('price')"
+        >
+          小区均价
+        </button>
+        <button
+          type="button"
+          class="hm-tab"
+          :class="{ on: heatmapMode === 'bank' }"
+          @click="setHeatmapMode('bank')"
+        >
+          银行密度
+        </button>
+      </div>
+      <div class="legend-title">{{ heatmapMode === 'bank' ? '银行网点密度热力图' : '小区均价热力图' }}</div>
       <div class="legend-bar">
         <div class="legend-gradient"></div>
       </div>
@@ -200,7 +218,7 @@
         <span>中</span>
         <span>高</span>
       </div>
-      <div class="legend-unit">单位：万元/㎡</div>
+      <div class="legend-unit">{{ heatmapMode === 'bank' ? '口径：网点空间聚集度' : '单位：万元/㎡' }}</div>
     </div>
 
     <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
@@ -453,6 +471,15 @@
             v-if="!box.loading && !box.error && box.count"
             type="button"
             class="nearby-toggle"
+            title="保存到左下角「选址方案草稿箱」，方便与其它片区横向对比"
+            @click="saveBoxPlan"
+          >
+            ＋ 存为方案
+          </button>
+          <button
+            v-if="!box.loading && !box.error && box.count"
+            type="button"
+            class="nearby-toggle"
             title="复制结构化调研简报，可直接粘贴发进工作群或项目协同工具"
             @click="copyBoxBrief"
           >
@@ -550,6 +577,15 @@
       <div class="nearby-head">
         <strong>选点商圈测算（{{ siteAssess.radius >= 1000 ? `${siteAssess.radius / 1000}km` : `${siteAssess.radius}m` }}）</strong>
         <div class="nearby-head-actions">
+          <button
+            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+            type="button"
+            class="nearby-toggle"
+            title="保存到左下角「选址方案草稿箱」，方便与其它选点横向对比"
+            @click="savePointPlan"
+          >
+            ＋ 存为方案
+          </button>
           <button
             v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
             type="button"
@@ -722,6 +758,7 @@ import { getAdminToken, fetchDistrictSupplyDemand } from '../api/poi.js'
 import { useCity } from '../composables/useCity.js'
 import { useFavorites } from '../composables/useFavorites.js'
 import { useSearchHistory } from '../composables/useSearchHistory.js'
+import { useSitePlans } from '../composables/useSitePlans.js'
 import { useToast } from '../composables/useToast.js'
 import { amapNavUrl, telHref, formatShareText, copyText } from '../utils/mapActions.js'
 import { formatWan } from '../utils/formatUnits.js'
@@ -749,6 +786,7 @@ const {
   box,
   boxing,
   clearNearbyEmphasis,
+  clearSelectedPoint,
   closeBox,
   closeNearby,
   closePopup,
@@ -764,6 +802,7 @@ const {
   doSearch,
   dropView,
   emphasizeNearbyItem,
+  focusSelectedPoint,
   layerTotals,
   layers,
   loadPoints,
@@ -794,6 +833,8 @@ const {
   searchEl,
   selectNearbyItem,
   showHeatmap,
+  heatmapMode,
+  setHeatmapMode,
   showNearby,
   sliderEl,
   toggleAsk,
@@ -906,11 +947,61 @@ function printPointReport() {
   if (!ok) toastWarning('浏览器拦截了打印窗口，请允许弹窗后重试')
 }
 
+function buildPlanPayload(kind, summary, potential, extra = {}) {
+  const f = potential?.factors || {}
+  return {
+    kind,
+    city: currentCity.value || '深圳',
+    diagnosisLabel: summary.diagnosis?.label || '—',
+    tone: summary.diagnosis?.tone || 'neutral',
+    potentialScore: potential?.total ?? null,
+    factors: potential
+      ? {
+          supply: f.supply?.score ?? null,
+          price: f.price?.score ?? null,
+          competition: f.competition?.score ?? null,
+        }
+      : null,
+    bankCount: summary.bankCount,
+    brandCount: summary.brandCount,
+    communityCount: summary.communityCount,
+    avgPrice: summary.avgPrice,
+    ...extra,
+  }
+}
+
+function saveBoxPlan() {
+  const allPts = [...box.banks, ...box.communities].filter((p) => p.lng && p.lat)
+  const centerLng = allPts.length ? allPts.reduce((s, p) => s + Number(p.lng), 0) / allPts.length : null
+  const centerLat = allPts.length ? allPts.reduce((s, p) => s + Number(p.lat), 0) / allPts.length : null
+  const firstDistrict = allPts.find((p) => p.district)?.district || currentCity.value || '框选片区'
+  const res = savePlan(buildPlanPayload('box', boxSummary.value, boxPotential.value, {
+    label: `${firstDistrict} · 框选 (${box.count}点)`,
+    lng: centerLng,
+    lat: centerLat,
+  }))
+  if (res.action === 'full') toastWarning(`最多保存 ${res.max} 个候选方案，请先清理草稿箱`)
+  else if (res.action === 'saved') toastSuccess(`已存入选址方案草稿箱（${res.count}/6）`)
+}
+
+function savePointPlan() {
+  const nearestName = siteAssess.communities[0]?.name || siteAssess.banks[0]?.name || '意向选点'
+  const res = savePlan(buildPlanPayload('point', pointSummary.value, pointPotential.value, {
+    label: `${nearestName}附近`,
+    lng: siteAssess.lng,
+    lat: siteAssess.lat,
+    radius: siteAssess.radius,
+  }))
+  if (res.action === 'full') toastWarning(`最多保存 ${res.max} 个候选方案，请先清理草稿箱`)
+  else if (res.action === 'saved') toastSuccess(`已存入选址方案草稿箱（${res.count}/6）`)
+}
+
 function syncAdminToken() {
   hasAdminToken.value = !!getAdminToken()
 }
 const { isFavorite, toggleFavorite, isComparing, toggleCompare } = useFavorites()
 const { history: searchHistory, addHistory, clearHistory } = useSearchHistory()
+const { savePlan } = useSitePlans()
 const { success: toastSuccess, info: toastInfo, warning: toastWarning, error: toastError } = useToast()
 
 const quickAskExamples = computed(() => {
@@ -1027,9 +1118,33 @@ function onAssessPoint(e) {
   nextTick(() => assessPoint(lng, lat, radius))
 }
 
+function onReplaySitePlan(e) {
+  const p = (e && e.detail) || {}
+  const lng = Number(p.lng)
+  const lat = Number(p.lat)
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+  try { flyToCity([lng, lat], 14) } catch { /* ignore */ }
+  if (p.kind === 'point') {
+    nextTick(() => assessPoint(lng, lat, p.radius || 1000))
+  }
+}
+
+function onHoverPoi(e) {
+  const item = e && e.detail
+  if (!item) {
+    clearSelectedPoint()
+    return
+  }
+  if (item.lng && item.lat) {
+    focusSelectedPoint(item, item.type || 'bank')
+  }
+}
+
 onMounted(() => {
   refreshScoreBaseline()
   window.addEventListener('poi:assess-point', onAssessPoint)
+  window.addEventListener('poi:replay-site-plan', onReplaySitePlan)
+  window.addEventListener('poi:hover-poi', onHoverPoi)
   window.addEventListener('poi:focus-poi', onFocusPoi)
   window.addEventListener('poi:city-changed', onCityChanged)
   window.addEventListener('poi:token-changed', syncAdminToken)
@@ -1040,6 +1155,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('poi:assess-point', onAssessPoint)
+  window.removeEventListener('poi:replay-site-plan', onReplaySitePlan)
+  window.removeEventListener('poi:hover-poi', onHoverPoi)
   window.removeEventListener('poi:focus-poi', onFocusPoi)
   window.removeEventListener('poi:city-changed', onCityChanged)
   window.removeEventListener('poi:token-changed', syncAdminToken)
@@ -1275,6 +1392,27 @@ onBeforeUnmount(() => {
   color: var(--brand);
   font-family: var(--font-sans, sans-serif);
   font-size: 11px;
+  font-weight: 600;
+}
+.hm-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.hm-tab {
+  flex: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--t2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.hm-tab.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
   font-weight: 600;
 }
 

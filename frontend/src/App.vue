@@ -131,6 +131,7 @@
     <TokenBanner />
     <ToastHost />
     <CompareDrawer />
+    <SitePlanDrawer />
     <QuickFeedbackDialog
       :open="feedbackOpen"
       @close="feedbackOpen = false"
@@ -149,6 +150,7 @@ import TokenBanner from './components/TokenBanner.vue'
 import GlobalTaskPill from './components/GlobalTaskPill.vue'
 import QuickFeedbackDialog from './components/QuickFeedbackDialog.vue'
 import CompareDrawer from './components/CompareDrawer.vue'
+import SitePlanDrawer from './components/SitePlanDrawer.vue'
 import './styles/global.css'
 
 // 非首屏视图按需懒加载：列表 / 统计 / 运营只在用户切到对应 tab 时才下载对应 chunk，
