@@ -145,6 +145,10 @@ test('框选评估：拖出矩形后命中范围内点位并列出结果', async
   await expect(page.locator('.box-panel .nearby-head strong')).toContainText('3')
   await expect(page.locator('.box-panel .nearby-item')).toHaveCount(3)
   await expect(page.locator('.box-panel .nearby-item .s-dot.bank')).toHaveCount(1)
+  // 明细按「网点 / 小区」分组列出，不再靠圆点颜色区分两组
+  await expect(page.locator('.box-panel .nearby-group')).toHaveCount(2)
+  // 潜力分结构：分数与 /100 锁在同一行（窄面板下曾被 flex-wrap 拆成两行）
+  await expect(page.locator('.box-panel .sa-pot-num')).toContainText('/100')
 
   // 关掉面板：高亮必须撤掉（否则后续点全被淡化，像是渲染坏了）
   await page.locator('.box-panel .close').click()

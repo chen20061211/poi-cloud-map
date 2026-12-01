@@ -470,7 +470,7 @@
           <button
             v-if="!box.loading && !box.error && box.count"
             type="button"
-            class="nearby-toggle"
+            class="nearby-toggle primary"
             title="保存到左下角「选址方案草稿箱」，方便与其它片区横向对比"
             @click="saveBoxPlan"
           >
@@ -525,47 +525,83 @@
                 </span>
               </div>
               <p class="sa-detail">{{ boxSummary.diagnosis.detail }}</p>
-              <div v-if="boxPotential" class="sa-potential" role="status" :title="boxPotential.formula">
-                <span class="sa-pot-label">选址潜力分</span>
-                <strong class="sa-pot-value">{{ boxPotential.total }}</strong>
-                <span class="sa-pot-unit">/100</span>
-                <span class="sa-pot-factors">
-                  供给 {{ boxPotential.factors.supply.score }} · 消费力 {{ boxPotential.factors.price.score ?? '重分配' }} · 竞对 {{ boxPotential.factors.competition.score }}
-                </span>
+              <div v-if="boxPotential" class="sa-potential" :class="`lvl-${potentialLevel(boxPotential.total)}`" role="status" :title="boxPotential.formula">
+                <div class="sa-pot-head">
+                  <span class="sa-pot-label">选址潜力分</span>
+                  <span class="sa-pot-num">
+                    <strong class="sa-pot-value">{{ boxPotential.total }}</strong>
+                    <span class="sa-pot-unit">/100</span>
+                  </span>
+                </div>
+                <div class="sa-pot-bar" aria-hidden="true">
+                  <i :style="{ width: `${Math.max(4, boxPotential.total)}%` }"></i>
+                </div>
+                <div class="sa-pot-factors">
+                  <span class="sa-pot-factor"><em>供给</em><b>{{ boxPotential.factors.supply.score }}</b></span>
+                  <span class="sa-pot-factor"><em>消费力</em><b>{{ boxPotential.factors.price.score ?? '重分配' }}</b></span>
+                  <span class="sa-pot-factor"><em>竞对</em><b>{{ boxPotential.factors.competition.score }}</b></span>
+                </div>
               </div>
               <div class="sa-kpis">
                 <div class="sa-kpi">
                   <span>竞对银行</span>
-                  <strong class="mono">{{ boxSummary.bankCount }} 家</strong>
+                  <strong class="mono">{{ boxSummary.bankCount }}<small>家</small></strong>
                   <em>{{ boxSummary.brandCount }} 品牌</em>
                 </div>
                 <div class="sa-kpi">
                   <span>覆盖小区</span>
-                  <strong class="mono">{{ boxSummary.communityCount }} 个</strong>
+                  <strong class="mono">{{ boxSummary.communityCount }}<small>个</small></strong>
                   <em v-if="boxSummary.avgBuiltYear">均 {{ boxSummary.avgBuiltYear }} 年</em>
                   <em v-else>—</em>
                 </div>
-                <div class="sa-kpi">
+                <div class="sa-kpi" :class="{ 'is-empty': !boxSummary.avgPrice }">
                   <span>参考均价</span>
-                  <strong class="mono">{{ boxSummary.avgPrice ? `${formatWan(boxSummary.avgPrice)}万` : '暂无' }}</strong>
+                  <strong class="mono">{{ boxSummary.avgPrice ? formatWan(boxSummary.avgPrice) : '暂无' }}<small v-if="boxSummary.avgPrice">万</small></strong>
                   <em v-if="boxSummary.pricedCount">{{ boxSummary.pricedCount }} 个有价</em>
                   <em v-else>未采集</em>
                 </div>
               </div>
               <div v-if="boxSummary.topBrands.length" class="sa-brands">
-                <span class="sa-brands-label">主要竞对：</span>
-                <span v-for="br in boxSummary.topBrands" :key="br.name" class="sa-brand-chip">
-                  {{ br.name }} {{ br.count }}
+                <span class="sa-brands-label">主要竞对 · {{ boxSummary.brandCount }} 个品牌</span>
+                <span class="sa-brands-list">
+                  <span v-for="br in boxSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
+                    {{ br.name }} {{ br.count }}
+                  </span>
+                  <span v-if="boxSummary.brandCount > 3" class="sa-brand-chip more">+{{ boxSummary.brandCount - 3 }} 品牌</span>
                 </span>
               </div>
             </div>
-            <div v-for="b in box.banks" :key="'b' + b.id" class="nearby-item" role="listitem">
-              <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
-              <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+            <div v-if="box.banks.length" class="nearby-group">
+              <span class="ng-bar bank" aria-hidden="true"></span>片区内网点<b>{{ box.banks.length }}</b>
             </div>
-            <div v-for="c in box.communities" :key="'c' + c.id" class="nearby-item" role="listitem">
+            <div
+              v-for="b in box.banks"
+              :key="'b' + b.id"
+              class="nearby-item is-link"
+              role="listitem"
+              tabindex="0"
+              :title="`查看 ${b.name} 详情`"
+              @click="openPopup('bank', b)"
+              @keydown.enter="openPopup('bank', b)"
+            >
+              <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
+              <button class="link-btn" title="查看详情" @click.stop="openPopup('bank', b)">详情</button>
+            </div>
+            <div v-if="box.communities.length" class="nearby-group">
+              <span class="ng-bar community" aria-hidden="true"></span>片区内小区<b>{{ box.communities.length }}</b>
+            </div>
+            <div
+              v-for="c in box.communities"
+              :key="'c' + c.id"
+              class="nearby-item is-link"
+              role="listitem"
+              tabindex="0"
+              :title="`查看 ${c.name} 详情`"
+              @click="openPopup('community', c)"
+              @keydown.enter="openPopup('community', c)"
+            >
               <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
-              <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
+              <button class="link-btn" title="查看详情" @click.stop="openPopup('community', c)">详情</button>
             </div>
           </template>
         </template>
@@ -580,7 +616,7 @@
           <button
             v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
             type="button"
-            class="nearby-toggle"
+            class="nearby-toggle primary"
             title="保存到左下角「选址方案草稿箱」，方便与其它选点横向对比"
             @click="savePointPlan"
           >
@@ -647,49 +683,85 @@
                 </span>
               </div>
               <p class="sa-detail">{{ pointSummary.diagnosis.detail }}</p>
-              <div v-if="pointPotential" class="sa-potential" role="status" :title="pointPotential.formula">
-                <span class="sa-pot-label">选址潜力分</span>
-                <strong class="sa-pot-value">{{ pointPotential.total }}</strong>
-                <span class="sa-pot-unit">/100</span>
-                <span class="sa-pot-factors">
-                  供给 {{ pointPotential.factors.supply.score }} · 消费力 {{ pointPotential.factors.price.score ?? '重分配' }} · 竞对 {{ pointPotential.factors.competition.score }}
-                </span>
+              <div v-if="pointPotential" class="sa-potential" :class="`lvl-${potentialLevel(pointPotential.total)}`" role="status" :title="pointPotential.formula">
+                <div class="sa-pot-head">
+                  <span class="sa-pot-label">选址潜力分</span>
+                  <span class="sa-pot-num">
+                    <strong class="sa-pot-value">{{ pointPotential.total }}</strong>
+                    <span class="sa-pot-unit">/100</span>
+                  </span>
+                </div>
+                <div class="sa-pot-bar" aria-hidden="true">
+                  <i :style="{ width: `${Math.max(4, pointPotential.total)}%` }"></i>
+                </div>
+                <div class="sa-pot-factors">
+                  <span class="sa-pot-factor"><em>供给</em><b>{{ pointPotential.factors.supply.score }}</b></span>
+                  <span class="sa-pot-factor"><em>消费力</em><b>{{ pointPotential.factors.price.score ?? '重分配' }}</b></span>
+                  <span class="sa-pot-factor"><em>竞对</em><b>{{ pointPotential.factors.competition.score }}</b></span>
+                </div>
               </div>
               <div class="sa-kpis">
                 <div class="sa-kpi">
                   <span>周边银行</span>
-                  <strong class="mono">{{ pointSummary.bankCount }} 家</strong>
+                  <strong class="mono">{{ pointSummary.bankCount }}<small>家</small></strong>
                   <em>{{ pointSummary.brandCount }} 品牌</em>
                 </div>
                 <div class="sa-kpi">
                   <span>周边小区</span>
-                  <strong class="mono">{{ pointSummary.communityCount }} 个</strong>
+                  <strong class="mono">{{ pointSummary.communityCount }}<small>个</small></strong>
                   <em v-if="pointSummary.avgBuiltYear">均 {{ pointSummary.avgBuiltYear }} 年</em>
                   <em v-else>—</em>
                 </div>
-                <div class="sa-kpi">
+                <div class="sa-kpi" :class="{ 'is-empty': !pointSummary.avgPrice }">
                   <span>客群均价</span>
-                  <strong class="mono">{{ pointSummary.avgPrice ? `${formatWan(pointSummary.avgPrice)}万` : '暂无' }}</strong>
+                  <strong class="mono">{{ pointSummary.avgPrice ? formatWan(pointSummary.avgPrice) : '暂无' }}<small v-if="pointSummary.avgPrice">万</small></strong>
                   <em v-if="pointSummary.pricedCount">{{ pointSummary.pricedCount }} 个有价</em>
                   <em v-else>未采集</em>
                 </div>
               </div>
               <div v-if="pointSummary.topBrands.length" class="sa-brands">
-                <span class="sa-brands-label">主要银行：</span>
-                <span v-for="br in pointSummary.topBrands" :key="br.name" class="sa-brand-chip">
-                  {{ br.name }} {{ br.count }}
+                <span class="sa-brands-label">主要银行 · {{ pointSummary.brandCount }} 个品牌</span>
+                <span class="sa-brands-list">
+                  <span v-for="br in pointSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
+                    {{ br.name }} {{ br.count }}
+                  </span>
+                  <span v-if="pointSummary.brandCount > 3" class="sa-brand-chip more">+{{ pointSummary.brandCount - 3 }} 品牌</span>
                 </span>
               </div>
             </div>
-            <div v-for="b in siteAssess.banks" :key="'pb' + b.id" class="nearby-item" role="listitem">
+            <div v-if="siteAssess.banks.length" class="nearby-group">
+              <span class="ng-bar bank" aria-hidden="true"></span>周边网点<b>{{ siteAssess.banks.length }}</b>
+            </div>
+            <div
+              v-for="b in siteAssess.banks"
+              :key="'pb' + b.id"
+              class="nearby-item is-link"
+              role="listitem"
+              tabindex="0"
+              :title="`查看 ${b.name} 详情`"
+              @click="openPopup('bank', b)"
+              @keydown.enter="openPopup('bank', b)"
+            >
               <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
               <span class="n-dist" v-if="b.distance != null">{{ Math.round(b.distance) }}m</span>
-              <button class="link-btn" title="查看详情" @click="openPopup('bank', b)">详情</button>
+              <button class="link-btn" title="查看详情" @click.stop="openPopup('bank', b)">详情</button>
             </div>
-            <div v-for="c in siteAssess.communities" :key="'pc' + c.id" class="nearby-item" role="listitem">
+            <div v-if="siteAssess.communities.length" class="nearby-group">
+              <span class="ng-bar community" aria-hidden="true"></span>周边小区<b>{{ siteAssess.communities.length }}</b>
+            </div>
+            <div
+              v-for="c in siteAssess.communities"
+              :key="'pc' + c.id"
+              class="nearby-item is-link"
+              role="listitem"
+              tabindex="0"
+              :title="`查看 ${c.name} 详情`"
+              @click="openPopup('community', c)"
+              @keydown.enter="openPopup('community', c)"
+            >
               <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
               <span class="n-dist" v-if="c.distance != null">{{ Math.round(c.distance) }}m</span>
-              <button class="link-btn" title="查看详情" @click="openPopup('community', c)">详情</button>
+              <button class="link-btn" title="查看详情" @click.stop="openPopup('community', c)">详情</button>
             </div>
           </template>
         </template>
@@ -875,6 +947,16 @@ const boxSummary = computed(() => summarizeBoxSelection(box.banks, box.communiti
 const pointSummary = computed(() => summarizeBoxSelection(siteAssess.banks, siteAssess.communities))
 const boxPotential = computed(() => scoreSitePotential(boxSummary.value, scoreBaseline.value))
 const pointPotential = computed(() => scoreSitePotential(pointSummary.value, scoreBaseline.value))
+/**
+ * 潜力分档位（只影响进度条配色，不改分数本身）：
+ * ≥70 供给/客群条件扎实，45–69 需权衡，<45 建议另选。阈值与答辩口径一致。
+ */
+function potentialLevel(total) {
+  if (!Number.isFinite(total)) return 'low'
+  if (total >= 70) return 'high'
+  if (total >= 45) return 'mid'
+  return 'low'
+}
 const nearbyCommSummary = computed(() =>
   nearby.type === 'bank' ? summarizeNearbyCommunities(nearby.items) : { count: 0 },
 )
@@ -1205,6 +1287,14 @@ onBeforeUnmount(() => {
   border-color: var(--brand);
   background: var(--brand-50);
 }
+/* 四个动作里「存为方案」是主路径（保存后可做多片区雷达对比），
+   其余三个是导出类次要动作，视觉上要能一眼分出主次。 */
+.nearby-toggle.primary {
+  color: var(--brand);
+  border-color: rgba(37, 99, 235, 0.4);
+  background: var(--brand-50);
+  font-weight: 600;
+}
 .popup-ops {
   display: flex;
   flex-wrap: wrap;
@@ -1301,25 +1391,95 @@ onBeforeUnmount(() => {
 .sa-badge.ok { background: rgba(37, 99, 235, 0.12); color: var(--brand); }
 .sa-badge.neutral { background: var(--surface-muted); color: var(--t2); }
 .sa-ratio { font-size: 11.5px; color: var(--t2); font-weight: 600; }
-.sa-detail { margin: 0; font-size: 12px; line-height: 1.45; color: var(--t2); }
+.sa-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--t2);
+  /* 末行只剩一个孤字（「…差异化服／务」）时，balance 会把断点前移、
+     让两行长度接近；CJK 下 text-wrap: pretty 不做这件事，所以用 balance。
+     不支持的浏览器退化为普通换行，不影响可读性。 */
+  text-wrap: balance;
+}
+/* 潜力分：左侧分数 + 右侧 /100 结构上锁死同行（原来是同层 flex 兄弟，
+   窄面板下 flex-wrap 会把 /100 甩到第二行，数字看起来被拦腰截断）。 */
 .sa-potential {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  flex-direction: column;
+  gap: 6px;
   margin: 8px 0 2px;
-  padding: 7px 10px;
+  padding: 8px 10px 9px;
   background: var(--brand-soft, rgba(37, 99, 235, 0.08));
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+.sa-pot-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
 .sa-pot-label { font-size: 11.5px; color: var(--t2); font-weight: 600; }
-.sa-pot-value { font-size: 20px; line-height: 1; color: var(--brand, #1d4ed8); font-weight: 800; }
+.sa-pot-num {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  white-space: nowrap;
+}
+.sa-pot-value {
+  font-size: 21px;
+  line-height: 1;
+  color: var(--brand, #1d4ed8);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
 .sa-pot-unit { font-size: 11px; color: var(--t2); }
-.sa-pot-factors { flex: 1 1 100%; font-size: 11px; color: var(--t2); }
+/* 分数条：一眼看出 37/100 处在什么位置，比纯数字更好读 */
+.sa-pot-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.14);
+  overflow: hidden;
+}
+.sa-pot-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #94a3b8, #475569);
+  transition: width 0.35s var(--ease-out);
+}
+.sa-potential.lvl-high .sa-pot-bar i { background: linear-gradient(90deg, #4ade80, #15803d); }
+.sa-potential.lvl-mid .sa-pot-bar i { background: linear-gradient(90deg, #fbbf24, #b45309); }
+/* 因子拆成三个不可断行的小段：窄到放不下时整段换行，不会出现「消费力 7」「8」。
+   间隔符用 ::before 补，而不是拼在文字里——这样「供给 27 · 消费力 80 · 竞对 41」
+   与演示脚本、答辩手册里的写法逐字一致（复制简报里也是这个分隔）。 */
+.sa-pot-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 11px;
+  color: var(--t2);
+}
+.sa-pot-factor {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+.sa-pot-factor + .sa-pot-factor::before {
+  content: '·';
+  margin-right: 3px;
+  color: var(--t3);
+}
+.sa-pot-factor em { font-style: normal; color: var(--t3); }
+.sa-pot-factor b {
+  font-weight: 700;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
 .sa-kpis {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 .sa-kpi {
@@ -1330,24 +1490,62 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 三张卡等高后，副标题统一贴底，避免「7 品牌 / 均 2005 年 / 21 个有价」高低不齐 */
+  justify-content: space-between;
 }
-.sa-kpi span { font-size: 10.5px; color: var(--t3); }
-.sa-kpi strong { font-size: 13.5px; color: var(--t1); }
-.sa-kpi em { font-style: normal; font-size: 10.5px; color: var(--t3); }
+.sa-kpi span { font-size: 10.5px; color: var(--t3); white-space: nowrap; }
+.sa-kpi strong {
+  font-size: 14px;
+  color: var(--t1);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+/* 单位（家 / 个 / 万）比数值小一号，三个数字才一样重 */
+.sa-kpi strong small {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--t2);
+  margin-left: 1px;
+}
+.sa-kpi em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--t3);
+  white-space: nowrap;
+}
+/* 无数据（暂无均价）降级为次要信息，不再比真实数字还抢眼 */
+.sa-kpi.is-empty strong { font-size: 12.5px; font-weight: 600; color: var(--t3); }
+/* 标签独占一行：与胶囊同行时，「主要竞对：+3 个胶囊」在 360px 面板里必然折行，
+   折出来的第二行只剩一个胶囊，看起来像排版错位。 */
 .sa-brands {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
+  flex-direction: column;
+  gap: 4px;
   font-size: 11px;
 }
 .sa-brands-label { color: var(--t3); }
+.sa-brands-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
 .sa-brand-chip {
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--t2);
+  /* 超长品牌名（如「其他银行」+ 大计数）不允许顶破面板右边缘 */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 「等 N 品牌」是结构性提示，不是真实品牌，用虚线弱化避免被当作竞对 */
+.sa-brand-chip.more {
+  border-style: dashed;
+  color: var(--t3);
 }
 .nearby-profile {
   margin: 8px 10px 4px;
@@ -1473,7 +1671,9 @@ onBeforeUnmount(() => {
     flex: 0 0 auto;
   }
   /* 周边 / 框选结果：左右贴边，高度受限，面板内部滚动。
-     top 接在图层按钮条（164 + 44）下方，避免两者叠在一起 */
+     top 接在图层按钮条（164 + 44）下方，避免两者叠在一起。
+     42vh 是按旧版（无潜力分进度条）的卡高定的，新版诊断卡多了进度条与因子行，
+     42vh 只剩 80px 给点位列表；放到 52vh，手机上也能直接看到前几条。 */
   .nearby-panel,
   .box-panel {
     top: 216px;
@@ -1481,7 +1681,7 @@ onBeforeUnmount(() => {
     right: 8px;
     width: auto;
     max-width: none;
-    max-height: 42vh;
+    max-height: 52vh;
   }
   .nearby-item.is-link,
   .nearby-item {

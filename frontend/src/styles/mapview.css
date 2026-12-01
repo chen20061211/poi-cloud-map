@@ -621,13 +621,31 @@
      加宽后按钮组可独占一行；内容区（诊断 + 潜力分 + 三指标）也不必挤成两列窄块。 */
   width: min(360px, calc(100vw - 32px));
   max-width: calc(100% - 32px);
-  /* 320px 只能露出「诊断 + 潜力分」，三个指标要滚动才看得到；放到 62vh 上限，
-     短屏（≤480px 高）仍受 max-height 媒体查询约束，不会顶出地图。 */
-  max-height: min(460px, 62vh);
+  /* 320px 只能露出「诊断 + 潜力分」，三个指标要滚动才看得到；放到 540px 上限。
+     上限用容器百分比而不是 100vh：面板 absolute 定位在 .map-view 里，
+     而 .map-view 比视口矮一个顶栏，用 vh 算出来的高度会超出容器被 overflow:hidden
+     硬切——底部渐隐和滚动条都落在可视区外，看起来就是「列表突然没了」。
+     max(240px, …) 兜住 480px 高的横屏小窗，避免算成负数。 */
+  max-height: min(540px, max(240px, calc(100% - 124px)));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   animation: pop-in 0.18s var(--ease-out) both;
+}
+/* 底部渐隐：67 个点位远超面板高度，原来列表是被硬边「切断」的，
+   缩略图里看着像渲染坏了。加一层 24px 渐变提示「下面还有，可滚动」。 */
+.nearby-panel::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 18px;
+  border-radius: 0 0 var(--radius) var(--radius);
+  /* 前 60% 几乎全透明：渐隐只压住最后一行的下沿，
+     避免整行文字被压淡、看着像「这一条不可点」。 */
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.35) 60%, rgba(255, 255, 255, 0.95));
+  pointer-events: none;
 }
 .nearby-head {
   display: flex;
@@ -675,7 +693,44 @@
   border-left-color: var(--brand);
 }
 .nearby-item.is-link.active .n-name { color: var(--brand); font-weight: 600; }
+/* 整行可点（点名字即开信息卡），键盘也要能看到焦点 */
+.nearby-item.is-link:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+  background: var(--brand-50);
+}
 .n-name { color: var(--t1); word-break: break-word; }
+/* 点位明细分组标题：银行与小区原来混在一起，只能靠圆点颜色区分两组。
+   加分组条后「片区内网点 39 / 片区内小区 28」一眼对上头部的 67 点位。 */
+.nearby-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 12px 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--t2);
+}
+/* 紧跟在诊断卡后面的一组不需要分隔线，否则卡片和列表之间出现双层横线 */
+.site-assess-card + .nearby-group {
+  margin-top: 2px;
+  padding-top: 0;
+  border-top: none;
+}
+.nearby-group b {
+  font-weight: 700;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+.ng-bar {
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+.ng-bar.community { background: var(--accent); }
 /* 行内小图标：替代系统 emoji，统一为线性 SVG */
 .ico {
   width: 13px;
@@ -921,6 +976,9 @@
   .nearby-panel,
   .box-panel {
     top: 300px;
+    /* 面板顶到 300px 后，高度上限同样要按容器扣减，否则面板会超出
+       .map-view 被 overflow:hidden 硬切（手机上表现为列表被腰斩）。 */
+    max-height: max(200px, calc(100% - 316px));
   }
   .nearby-panel {
     left: 8px;
