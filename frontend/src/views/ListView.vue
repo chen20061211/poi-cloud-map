@@ -562,7 +562,7 @@ function onToggleCompare(item) {
   if (res.action === 'full') {
     showToast('warning', `最多同时对比 ${res.max} 个小区，请先移除一个`)
   } else if (res.action === 'added') {
-    showToast('success', `已加入对比（${res.count}/3），点左下角「开始对比」查看 PK`)
+    showToast('success', `已加入对比（${res.count}/3），点左下角「横向评估」查看并排 PK`)
   } else if (res.action === 'removed') {
     showToast('info', `已移出对比「${item.name}」`)
   }
