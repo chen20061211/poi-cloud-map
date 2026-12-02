@@ -369,7 +369,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.price-panel { border-left: 3px solid var(--accent); }
+.price-panel { border-color: rgba(13, 148, 136, 0.32); }
 .pp-tag {
   display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px;
   font-size: 10.5px; font-weight: 600; color: var(--accent);

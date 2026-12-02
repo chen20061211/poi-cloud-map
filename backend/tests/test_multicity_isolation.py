@@ -186,3 +186,19 @@ def test_site_assess_haversine_distance_is_accurate(client_and_db):
     banks = resp.json()["banks"]
     assert len(banks) == 1
     assert 430 <= banks[0]["distance"] <= 460, f"距离异常：{banks[0]['distance']}"
+
+
+def test_composite_multicity_indexes_created_idempotently(client_and_db):
+    from sqlalchemy import inspect as sa_inspect
+    from app.core.schema import ensure_indexes
+
+    _, db = client_and_db
+    bind = db.get_bind()
+    assert ensure_indexes(bind) is True
+    assert ensure_indexes(bind) is True  # 第二次幂等无错
+
+    insp = sa_inspect(bind)
+    bank_idx = {i["name"]: i["column_names"] for i in insp.get_indexes("banks")}
+    log_idx = {i["name"]: i["column_names"] for i in insp.get_indexes("query_logs")}
+    assert bank_idx.get("ix_banks_active_city_district") == ["is_active", "city", "district"]
+    assert log_idx.get("ix_query_logs_city_district_created") == ["city", "district", "created_at"]

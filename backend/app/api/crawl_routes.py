@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import CancelIn, ScheduleIn, crawl_rate_limit, poi_router as router, require_admin
-from app.core.database import SessionLocal, get_db
+from app.core.database import get_db
 from app.core.redaction import redact_text
 from app.services import crawler, estate_service, poi_service
 from app.services.sources import registry as source_registry
@@ -199,18 +199,20 @@ async def stream_crawl_task(
     """以 SSE（``text/event-stream``）实时推送采集进度、步骤与逐页日志，终态自动断开。"""
     from app.models.poi import CrawlTask
 
-    initial = db.get(CrawlTask, task_id)
-    if initial is None:
-        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
-    first_payload = _task_payload(initial, detail=True)
+    # 关键：记录 bind 并在返回 StreamingResponse 前立即关闭注入的 db 会话，
+    # 防止 FastAPI 在整个 SSE 长连接（最长 300s）期间持续占用连接池里的数据库连接；
+    # 轮询快照复用同一个 bind，既兼容测试 override get_db，又在独立短会话中释放连接。
+    bind = db.get_bind()
 
     def _read_snapshot() -> dict | None:
-        s = SessionLocal()
-        try:
+        with Session(bind) as s:
             row = s.get(CrawlTask, task_id)
             return _task_payload(row, detail=True) if row is not None else None
-        finally:
-            s.close()
+
+    db.close()
+    first_payload = await asyncio.to_thread(_read_snapshot)
+    if first_payload is None:
+        raise HTTPException(status_code=404, detail=f"抓取任务 {task_id} 不存在")
 
     async def _events():
         deadline = time.monotonic() + max_seconds

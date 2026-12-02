@@ -23,6 +23,9 @@ PG_POOL_RECYCLE = 1800
 #: 把 20 个连接耗尽，再把池排队放大成全局故障。让 PG 端主动杀掉超过 5 秒的
 #: 语句，连接能及时归还。注意通过 libpq 的 ``options`` 传给后端，不是 SQLAlchemy 参数。
 PG_STATEMENT_TIMEOUT_MS = 5000
+#: 空闲事务超时 15 秒：防止异常中断或忘记提交的事务长期处于 idle in transaction，
+#: 持续占用行锁、阻塞 VACUUM 并耗尽连接池。
+PG_IDLE_IN_TX_TIMEOUT_MS = 15000
 
 
 def engine_kwargs(url: str) -> dict:
@@ -42,7 +45,12 @@ def engine_kwargs(url: str) -> dict:
         "pool_timeout": PG_POOL_TIMEOUT,
         "pool_recycle": PG_POOL_RECYCLE,
         "pool_pre_ping": True,
-        "connect_args": {"options": f"-c statement_timeout={PG_STATEMENT_TIMEOUT_MS}"},
+        "connect_args": {
+            "options": (
+                f"-c statement_timeout={PG_STATEMENT_TIMEOUT_MS} "
+                f"-c idle_in_transaction_session_timeout={PG_IDLE_IN_TX_TIMEOUT_MS}"
+            ),
+        },
     }
 
 

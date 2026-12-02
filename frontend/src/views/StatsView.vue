@@ -1161,7 +1161,14 @@ const donutSegs = computed(() => {
   box-shadow: 0 6px 16px rgba(37, 99, 235, 0.1);
 }
 .kpi-label { font-size: 12px; color: var(--t3); font-weight: 500; }
-.kpi-val { font-size: 20px; font-weight: 700; color: var(--t1); line-height: 1.25; }
+.kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--t1);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
 .kpi-sub { font-size: 12px; color: var(--brand); }
 .bar-row.clickable {
   cursor: pointer;
@@ -1175,7 +1182,6 @@ const donutSegs = computed(() => {
 .legend-row.clickable:hover,
 .legend-row.clickable:focus-visible {
   background: rgba(37, 99, 235, 0.06);
-  outline: none;
 }
 .legend-row.clickable {
   cursor: pointer;

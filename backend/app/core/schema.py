@@ -82,6 +82,13 @@ INDEX_PATCHES = [
     ("ix_price_quotes_applied", "price_quotes", "applied"),
     ("ix_data_versions_created_at", "data_versions", "created_at"),
     ("ix_crawl_items_action", "crawl_items", "action"),
+    # 多城市与高频聚合复合索引（覆盖等值过滤 + 区间/时间排序，消除大表全扫）
+    ("ix_banks_active_city_district", "banks", ["is_active", "city", "district"]),
+    ("ix_communities_active_city_district", "communities", ["is_active", "city", "district"]),
+    ("ix_communities_active_city_price", "communities", ["is_active", "city", "avg_price"]),
+    ("ix_query_logs_city_district_created", "query_logs", ["city", "district", "created_at"]),
+    ("ix_crawl_items_task_action", "crawl_items", ["task_id", "action"]),
+    ("ix_price_quotes_city_matched", "price_quotes", ["city", "matched"]),
 ]
 
 
@@ -226,7 +233,8 @@ def ensure_indexes(bind):
     for name, table, columns, unique in _metadata_index_specs():
         specs.setdefault(name, (table, columns, unique))
     for name, table, column in INDEX_PATCHES:
-        specs.setdefault(name, (table, [column], False))
+        cols = list(column) if isinstance(column, (list, tuple)) else [column]
+        specs.setdefault(name, (table, cols, False))
 
     try:
         with bind.begin() as conn:

@@ -11,7 +11,17 @@
         :class="t.type"
         role="status"
       >
-        <span class="t-icon" aria-hidden="true">{{ ICONS[t.type] || ICONS.info }}</span>
+        <span class="t-icon" aria-hidden="true">
+          <svg v-if="t.type === 'success'" viewBox="0 0 16 16" width="11" height="11" fill="none">
+            <path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <svg v-else-if="t.type === 'error' || t.type === 'warning'" viewBox="0 0 16 16" width="11" height="11" fill="none">
+            <path d="M8 4.2v4.6M8 11.6h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <svg v-else viewBox="0 0 16 16" width="11" height="11" fill="none">
+            <path d="M8 7v4.5M8 4.4h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </span>
         <span class="t-text">{{ t.text }}</span>
         <button
           class="t-close"
@@ -29,9 +39,6 @@
 import { useToast } from '../composables/useToast.js'
 
 const { toasts, dismiss } = useToast()
-
-// 用字形而不是 emoji：不依赖系统 emoji 字体，弱网/旧机器上不会变成方框
-const ICONS = { success: '✓', error: '!', warning: '!', info: 'i' }
 </script>
 
 <style scoped>
@@ -63,8 +70,7 @@ const ICONS = { success: '✓', error: '!', warning: '!', info: 'i' }
   padding: 11px 14px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px) saturate(130%);
+  background: var(--surface);
   box-shadow: var(--shadow-3);
   font-size: 13px;
   line-height: 1.5;
@@ -105,14 +111,14 @@ const ICONS = { success: '✓', error: '!', warning: '!', info: 'i' }
 .t-close:hover { color: var(--t1); }
 .t-close:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }
 
-/* 左侧色条 + 图标着色区分严重程度，不只靠颜色（图标形状也不同） */
-.toast.success { border-left: 3px solid var(--success); }
+/* 整圈语义边框 + 图标形状区分状态，摒弃圆角单侧竖条 */
+.toast.success { border-color: var(--success-border); background: #f8fffb; }
 .toast.success .t-icon { background: var(--success); }
-.toast.error { border-left: 3px solid var(--danger); }
+.toast.error { border-color: var(--danger-border); background: #fff9f9; }
 .toast.error .t-icon { background: var(--danger); }
-.toast.warning { border-left: 3px solid var(--warning); }
+.toast.warning { border-color: var(--warning-border); background: #fffcf5; }
 .toast.warning .t-icon { background: var(--warning); }
-.toast.info { border-left: 3px solid var(--brand); }
+.toast.info { border-color: rgba(37, 99, 235, 0.28); background: #f8fbff; }
 .toast.info .t-icon { background: var(--brand); }
 
 .toast-pop-enter-active,

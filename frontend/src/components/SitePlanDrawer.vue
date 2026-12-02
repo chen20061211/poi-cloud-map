@@ -175,9 +175,18 @@ onBeforeUnmount(() => {
 .sp-head p { margin: 0; font-size: 12.5px; color: var(--t3); }
 .sp-head-actions { display: flex; align-items: center; gap: 8px; }
 .sp-close {
-  width: 32px; height: 32px; border-radius: 8px;
-  background: var(--surface-muted); color: var(--t2); font-size: 20px; cursor: pointer;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 18px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out);
 }
+.sp-close:hover { background: var(--surface-muted); color: var(--t1); }
 .sp-empty { padding: 28px 12px; text-align: center; color: var(--t3); font-size: 13px; }
 .sp-grid {
   display: grid;
@@ -187,12 +196,19 @@ onBeforeUnmount(() => {
 }
 .sp-item {
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px;
-  background: #fafcff;
+  border-radius: 12px;
+  padding: 13px;
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-shadow: var(--shadow-1);
+  transition: border-color 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out), transform 0.16s var(--ease-out);
+}
+.sp-item:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-2);
+  transform: translateY(-1px);
 }
 .sp-item.best {
   border-color: rgba(22, 163, 74, 0.45);
@@ -220,9 +236,15 @@ onBeforeUnmount(() => {
 .sp-diag.opportunity { background: rgba(22, 163, 74, 0.14); color: #15803d; }
 .sp-diag.warn { background: rgba(217, 119, 6, 0.14); color: #b45309; }
 .sp-diag.ok { background: rgba(37, 99, 235, 0.12); color: var(--brand); }
-.sp-score { font-size: 18px; font-weight: 800; color: var(--brand); }
+.sp-score {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
 .sp-score small { font-size: 11px; color: var(--t3); font-weight: 500; }
-.sp-bars { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--t2); }
+.sp-bars { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--t2); font-variant-numeric: tabular-nums; }
 .sp-bar-row { display: grid; grid-template-columns: 38px 1fr 34px; align-items: center; gap: 6px; }
 .sp-track { height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
 .sp-track i { display: block; height: 100%; border-radius: 999px; background: var(--brand); }

@@ -346,6 +346,7 @@ async def attach_request_id(request: Request, call_next):
         failed.headers["X-Content-Type-Options"] = "nosniff"
         failed.headers["X-Frame-Options"] = "SAMEORIGIN"
         failed.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        failed.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
         return failed
     finally:
         _request_id_var.reset(token)
@@ -358,6 +359,7 @@ async def attach_request_id(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(), microphone=()")
     return response
 
 

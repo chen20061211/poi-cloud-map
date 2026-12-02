@@ -41,14 +41,18 @@ def test_postgres_branch_pool_matches_thread_pool():
     assert kwargs["pool_timeout"] == 5, "池满要快速失败，不能沿用默认 30 秒"
     assert kwargs["pool_recycle"] == 1800
     assert kwargs["pool_pre_ping"] is True
-    assert kwargs["connect_args"] == {"options": "-c statement_timeout=5000"}
+    assert kwargs["connect_args"] == {
+        "options": "-c statement_timeout=5000 -c idle_in_transaction_session_timeout=15000",
+    }
 
 
 def test_postgres_branch_keeps_statement_timeout_under_a_minute():
-    """语句超时必须显著小于 pool_timeout 的放大效应，避免慢查询长期占连接。"""
+    """语句超时与空闲事务超时必须显著受控，避免慢查询或挂起事务长期占连接。"""
     kwargs = database.engine_kwargs(PG_URL)
     assert database.PG_STATEMENT_TIMEOUT_MS == 5000
+    assert database.PG_IDLE_IN_TX_TIMEOUT_MS == 15000
     assert "statement_timeout=5000" in kwargs["connect_args"]["options"]
+    assert "idle_in_transaction_session_timeout=15000" in kwargs["connect_args"]["options"]
 
 
 def test_build_engine_uses_dialect_branch():

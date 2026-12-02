@@ -59,7 +59,10 @@
           title="提交网点变动或小区信息纠错补充（无需管理口令）"
           @click="feedbackOpen = true"
         >
-          <span aria-hidden="true">＋</span><span class="pill-text"> 数据纠错</span>
+          <svg class="pill-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <span class="pill-text">数据纠错</span>
         </button>
         <button
           v-if="hasAdminToken || active === 'admin'"
@@ -110,7 +113,11 @@
             <h2>{{ current.name }}</h2>
             <p>{{ current.desc }}</p>
           </div>
-          <button class="close" aria-label="返回地图" title="返回地图" @click="active = 'map'">×</button>
+          <button class="close" aria-label="返回地图" title="返回地图" @click="active = 'map'">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
         </header>
         <div class="drawer-body">
           <ListView v-if="active === 'list'" :initial-filter="listFilter" @filter-applied="listFilter = null" />
@@ -459,7 +466,10 @@ onBeforeUnmount(() => {
 .city-sel:focus {
   border-color: var(--brand);
   background: var(--surface);
-  outline: none;
+}
+
+.city-sel:focus-visible {
+  box-shadow: var(--ring);
 }
 
 /* 城市级参考均价徽章：柔和青绿底+实线轻边框，醒目易读且与逐小区「实采 / 估算」徽章视觉区分，
@@ -473,6 +483,7 @@ onBeforeUnmount(() => {
   color: #0f766e;
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: help;
 }
@@ -518,9 +529,15 @@ onBeforeUnmount(() => {
   color: var(--brand-ink);
   font-weight: 600;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.25),
-    0 2px 6px rgba(37, 99, 235, 0.34),
-    0 6px 14px rgba(37, 99, 235, 0.2);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 3px rgba(15, 23, 42, 0.14),
+    0 3px 8px rgba(37, 99, 235, 0.18);
+}
+
+.pill-ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 /* 右侧状态 + 快捷入口 + 日期 */
@@ -771,22 +788,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 18px 20px 14px;
-  background:
-    radial-gradient(420px 120px at 0% 0%, rgba(37, 99, 235, 0.06), transparent 70%),
-    linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+  background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
   border-bottom: 1px solid var(--border);
-}
-
-/* 标题左侧的品牌短线：不抢视线，但让抽屉头部有明确的「起点」 */
-.drawer-head::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 18px;
-  bottom: 14px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--brand-grad);
 }
 
 .drawer-head h2 {

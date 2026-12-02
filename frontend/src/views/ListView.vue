@@ -1124,16 +1124,14 @@ async function submitFeedback() {
   contain-intrinsic-size: auto 136px;
   transition: border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
-/* 左侧类型色条：银行=品蓝 / 小区=青，与地图图钉同一套语言 */
-.card.bank { border-left: 3px solid var(--brand); }
-.card.community { border-left: 3px solid var(--accent); }
+/* 整圈克制边框 + 悬停语义高亮，摒弃圆角卡片左侧竖条 */
 .card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-2);
-  transform: translateY(-2px);
+  transform: translateY(-1px);
 }
-.card.bank:hover { border-color: rgba(37, 99, 235, 0.35); border-left-color: var(--brand); }
-.card.community:hover { border-color: rgba(13, 148, 136, 0.38); border-left-color: var(--accent); }
+.card.bank:hover { border-color: rgba(37, 99, 235, 0.36); }
+.card.community:hover { border-color: rgba(13, 148, 136, 0.4); }
 .card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
 .c-tag {
@@ -1278,14 +1276,17 @@ async function submitFeedback() {
 .br-name { color: var(--t1); margin-right: 6px; }
 .br-why { color: var(--t3); }
 
-/* 卡片勾选与选中态：选中行左侧色条加粗、底色微亮，扫一眼就知道哪几条会被操作 */
+/* 卡片勾选与选中态：整圈品牌色描边 + 极淡底色，扫一眼就知道哪几条会被操作 */
 .card.on {
   border-color: var(--brand);
   background: linear-gradient(180deg, #ffffff 0%, var(--brand-50) 100%);
   box-shadow: 0 0 0 1px var(--brand-100), var(--shadow-1);
 }
-.card.on.bank { border-left: 3px solid var(--brand); }
-.card.on.community { border-left: 3px solid var(--accent); }
+.card.on.community {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, #ffffff 0%, var(--accent-50) 100%);
+  box-shadow: 0 0 0 1px rgba(13, 148, 136, 0.16), var(--shadow-1);
+}
 .row-check { display: inline-flex; align-items: center; align-self: center; }
 
 /* 空态的两个可点操作：不只告诉用户「没有」，而是给出下一步 */

@@ -362,10 +362,17 @@ onBeforeUnmount(() => {
 .cmp-head p { font-size: 12px; color: var(--t3); margin-top: 3px; }
 .cmp-head-actions { display: flex; align-items: center; gap: 8px; }
 .cmp-close {
-  width: 30px; height: 30px; border-radius: 8px;
-  background: var(--surface-muted); color: var(--t2); font-size: 18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 18px;
+  display: grid;
+  place-items: center;
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out);
 }
-.cmp-close:hover { background: var(--border); color: var(--t1); }
+.cmp-close:hover { background: var(--surface-muted); color: var(--t1); }
 .cmp-single-tip {
   margin-bottom: 12px;
   padding: 9px 12px;
