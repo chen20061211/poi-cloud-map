@@ -1,13 +1,13 @@
 {
-  "as_of": "2026-12-02",
-  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（12-02）实测：后端 639 / 前端 194 / e2e 19 / 构建 163 模块。639 = 638 + test_multicity_isolation.py 新增「复合索引幂等创建」回归 1 条（638 本身 = 633 + 多城市作用域与球面距离回归 5 条：鲜度串城 / 闭环收口 / 搜索与一句话查跨城 / 价格凭证与 seed 可见性 / Haversine 精度）。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。接口面 61 路径 / 67 操作不变——本轮只给 /poi/search、/poi/ask、/prices/quotes、/export/* 增加可选 city 查询参数，未新增路径或操作。",
-  "backend_tests": 639,
+  "as_of": "2026-12-06",
+  "_note": "决赛文档里的关键实测数字。改数字时先改这里，再改文档，最后跑 scripts/check_docs_numbers.py 校验。本轮（12-06）实测：后端 643 / 前端 194 / e2e 19 / 构建 165 模块 / 接口面 63 路径 69 操作。643 = 639 + test_ai_site_report_and_crawl_stream.py 新增 4 条（AI 选址研报离线规则与版本缓存 / DeepSeek 流式与思考链 / 上游异常优雅降级 / 灵动岛采集流鉴权与推送）；639 及以前的演进链见历史文档，不在此复述。接口面 63/69 = 61/67 + POST /poi/ai/site-report/stream + GET /poi/crawl/stream（本地按 FastAPI openapi() 统计 63/69，部署后以 /api/openapi.json 实测复核为准）。覆盖率 85% 仍是 11-14 口径（本机未装 pytest-cov，未重跑），故不改并在此注明。",
+  "backend_tests": 643,
   "coverage_pct": 85,
   "http_smoke": 30,
   "frontend_tests": 194,
   "e2e_tests": 19,
   "ci_steps": 10,
-  "build_modules": 163,
-  "openapi_paths": 61,
-  "openapi_ops": 67
+  "build_modules": 165,
+  "openapi_paths": 63,
+  "openapi_ops": 69
 }
