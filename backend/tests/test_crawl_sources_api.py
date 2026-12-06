@@ -123,11 +123,11 @@ def test_trigger_passes_full_config_to_engine(client, monkeypatch):
 
     def fake_run(category, city=None, district=None, keyword=None,
                  trigger_type="manual", source="amap", max_pages=20,
-                 interval_ms=1000, targets=None):
+                 interval_ms=1000, targets=None, deep=False):
         captured.update(
             category=category, city=city, district=district, keyword=keyword,
             trigger_type=trigger_type, source=source, max_pages=max_pages,
-            interval_ms=interval_ms, targets=targets,
+            interval_ms=interval_ms, targets=targets, deep=deep,
         )
         return 77
 
@@ -135,7 +135,7 @@ def test_trigger_passes_full_config_to_engine(client, monkeypatch):
     resp = c.post("/api/poi/crawl", params={
         "category": "community", "source": "web", "city": "深圳",
         "district": "南山区", "keyword": "花园", "max_pages": 7,
-        "interval_ms": 1500,
+        "interval_ms": 1500, "deep": "true",
         "targets": "https://a.example.com/1;https://a.example.com/2",
     })
     assert resp.status_code == 200
@@ -144,6 +144,7 @@ def test_trigger_passes_full_config_to_engine(client, monkeypatch):
     assert captured["source"] == "web"
     assert captured["max_pages"] == 7
     assert captured["interval_ms"] == 1500
+    assert captured["deep"] is True
     assert captured["targets"] == ["https://a.example.com/1", "https://a.example.com/2"]
 
 

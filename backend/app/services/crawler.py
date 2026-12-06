@@ -316,6 +316,31 @@ def _quota_block_remaining() -> float:
     return max(0.0, _quota_block_until - time.time())
 
 
+# ============ 检索范围拆分（全城 → 区县）============
+# 高德单次检索最多返回约 250 条（``count`` 显示 600，但翻到第 10 页即空），
+# 全城检索会被福田 / 南山等中心城区占满，光明、盐田、坪山等区几乎取不到数据。
+# 拆成区县后每个区各自跑满，覆盖度明显提升，代价是检索次数约 9 倍。
+# 只有深圳有 adcode 表（见 ``_search_scope``），其他城市拆区县只是重复请求。
+
+
+def _bank_scopes(city: str, district: str | None, deep: bool) -> list[str | None]:
+    """银行任务的检索范围：默认全城一轮；``deep`` 且深圳时按区县逐一。"""
+    if district:
+        return [district]
+    if deep and city in SHENZHEN_ALIASES:
+        return DISTRICTS
+    return [None]
+
+
+def _community_scopes(city: str, district: str | None) -> list[str | None]:
+    """小区任务的检索范围：深圳始终按区县拆分（既有口径），其他城市城市级一轮。"""
+    if district:
+        return [district]
+    if city in SHENZHEN_ALIASES:
+        return DISTRICTS
+    return [None]
+
+
 # ============ 离线种子模式（SEED_CRAWL_MODE）============
 # 种子文件形状与高德 place/text 响应同构（status/count/pois），仅内容为
 # 本队构造的演示数据。只在 HTTP 边界分支，归一化 / 去重 / upsert /
@@ -711,7 +736,8 @@ async def _crawl_osm(db: Session, cfg: CrawlConfig,
 def run_crawl(category: str, city: str | None = None, district: str | None = None,
               keyword: str | None = None, trigger_type: str = "manual",
               source: str = "amap", max_pages: int = 20,
-              interval_ms: int = 1000, targets: list[str] | None = None) -> int:
+              interval_ms: int = 1000, targets: list[str] | None = None,
+              deep: bool = False) -> int:
     """同步入口：创建一个抓取任务并执行（供 API / 定时器调用）。
 
     ``source`` 选择数据源（amap / web / seed），``max_pages`` 与 ``interval_ms``
@@ -735,7 +761,7 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
             source=source, category=category, city=city,
             district=district or "", keyword=keyword or "",
             max_pages=max_pages, interval_ms=interval_ms,
-            targets=list(targets or []), trigger_type=trigger_type,
+            targets=list(targets or []), trigger_type=trigger_type, deep=deep,
         )
         # 配额冷却只约束官方 API：web（公开页面解析）与 seed（离线种子）根本不发
         # 高德请求，若一刀切挡掉，配额耗尽日连离线演示与网页合规采集都跑不了。
@@ -831,10 +857,15 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     if keyword:
                         plan = [(district, keyword, None)]
                     elif category == "bank":
-                        scopes = [district] if district else [None]
+                        # 深度全覆盖：深圳按区县逐一检索（单次检索约 250 条上限，
+                        # 全城检索会被中心城区挤占，低密度区补不进来）
+                        scopes = _bank_scopes(city, district, cfg.deep)
                         plan = [(d, kw, None) for d in scopes for kw in BANK_KEYWORDS]
                     else:
-                        scopes = [district] if district else DISTRICTS
+                        # 小区一直按区县拆分（type=120302 逐区县），
+                        # 但只对深圳成立：其他城市没有 adcode 表，拆了也只是
+                        # 重复跑 N 次城市级检索，白烧 N 倍配额。
+                        scopes = _community_scopes(city, district)
                         plan = [(d, "", COMMUNITY_POI_TYPE) for d in scopes]
 
                     for done, (d, kw, poi_types) in enumerate(plan, start=1):

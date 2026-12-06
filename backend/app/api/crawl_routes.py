@@ -101,6 +101,9 @@ def trigger_crawl(
                              description="网页爬虫页间最小间隔(ms)，服务端另有合规下限"),
     targets: str | None = Query(None, max_length=2000,
                                 description="分号分隔的公开列表页 URL；留空用内置离线镜像"),
+    deep: bool = Query(False,
+                       description="深度全覆盖：官方 API 全城任务按区县逐一检索"
+                                   "（仅深圳，覆盖度更高，检索次数与耗时约 9 倍）"),
     db: Session = Depends(get_db),
 ):
     """手动触发抓取，立即返回 task_id；实际抓取在后台线程执行。
@@ -129,7 +132,7 @@ def trigger_crawl(
         task_id = crawler.run_crawl(
             category, city, district, keyword, trigger_type="manual",
             source=src, max_pages=max_pages, interval_ms=interval_ms,
-            targets=target_list,
+            targets=target_list, deep=deep,
         )
     except crawler.CrawlBusy as e:
         raise HTTPException(status_code=409, detail=str(e)) from e

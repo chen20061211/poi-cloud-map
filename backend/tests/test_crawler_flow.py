@@ -97,6 +97,40 @@ def test_run_crawl_end_to_end_writes_counts_and_version(db_factory, monkeypatch)
     assert len(calls) == len(crawler.BANK_KEYWORDS)
 
 
+def test_deep_crawl_splits_shenzhen_bank_by_district(db_factory, monkeypatch):
+    """deep=True 时深圳银行任务按区县逐一检索（覆盖度优先）。
+
+    背景：高德单次检索约 250 条上限，全城一轮会被福田 / 南山占满，
+    光明 / 盐田 / 坪山几乎取不到数据 → 覆盖补齐必须拆区县。
+    """
+    calls = []
+
+    async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
+        calls.append((district, keyword))
+        return 1, 0, None
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", fake_crawl)
+    crawler.run_crawl("bank", city="深圳", deep=True)
+
+    assert len(calls) == len(crawler.DISTRICTS) * len(crawler.BANK_KEYWORDS)
+    assert {d for d, _ in calls} == set(crawler.DISTRICTS)
+
+
+def test_deep_crawl_ignored_for_city_without_adcode_table(db_factory, monkeypatch):
+    """非深圳城市没有 adcode 表，拆区县只会重复请求 → 仍只跑一轮城市级。"""
+    calls = []
+
+    async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
+        calls.append((district, keyword))
+        return 1, 0, None
+
+    monkeypatch.setattr(crawler, "_crawl_keyword", fake_crawl)
+    crawler.run_crawl("bank", city="广州", deep=True)
+
+    assert len(calls) == len(crawler.BANK_KEYWORDS)
+    assert all(d is None for d, _ in calls)
+
+
 def test_run_crawl_partial_errors_do_not_mark_failed(db_factory, monkeypatch):
     async def fake_crawl(db, keyword, city, category, district=None, poi_types=None):
         if keyword == crawler.BANK_KEYWORDS[0]:

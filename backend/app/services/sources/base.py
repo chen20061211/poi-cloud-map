@@ -35,6 +35,11 @@ class CrawlConfig:
     interval_ms: int = 1000
     targets: list[str] = field(default_factory=list)
     trigger_type: str = "manual"
+    # 深度全覆盖：官方 API 全城任务按区县逐一检索（仅深圳有 adcode 表）。
+    # 单次高德检索最多返回约 250 条，全城检索会被中心城区挤占，
+    # 低密度区（光明/盐田/坪山）几乎抓不到；拆区县后覆盖度显著提升，
+    # 代价是检索次数与耗时约 9 倍。默认关闭，演示与日常增量用默认值。
+    deep: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
