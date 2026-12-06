@@ -245,3 +245,13 @@ test('运营中心四个分组都没有竖排文字', async ({ page }) => {
     }
   }
 })
+
+test('运营中心深链 ?view=ops 可直达（对外参数，admin 会被云防火墙当探测拦截）', async ({ page }) => {
+  // 线上实测：查询串里出现 admin（不分大小写）时，云防火墙直接返回 43 字节的 1×1 GIF，
+  // 页面既不渲染也不报错——评委按文档拼 ?view=admin 会看到一片空白。
+  // 所以对外深链改用 ?view=ops，App.onMounted 里把 ops 映射回 admin。
+  await page.addInitScript(() => sessionStorage.setItem('poiAdminToken', 'layout-test-token'))
+  await page.route((url) => url.pathname.startsWith('/api/'), mockMainApi)
+  await page.goto('/?view=ops')
+  await expect(page.locator('.admin-view')).toBeVisible()
+})

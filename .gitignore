@@ -72,3 +72,5 @@ output/
 
 # 赛方下发的原始评分表 / 格式检查表（含其他队伍信息，不入公开仓库）
 /*.xlsx
+# 本机截图/探测用的临时 node 脚本（直连线上站点取数，依赖本地 playwright，不进仓库）
+frontend/scripts/

@@ -14,7 +14,10 @@ export default [
     // .vue 不进这里：解析 SFC 要额外的 vue-eslint-parser，收益是模板里的表达式，
 // 而模板绑定完整性已由 tests/templateBindings.test.js 编译期断言覆盖（更严格）。
 // 不检查构建产物、依赖、以及 Playwright 的失败截图/录屏
-    ignores: ['dist/**', 'node_modules/**', 'test-results/**', 'playwright-report/**'],
+    ignores: ['dist/**', 'node_modules/**', 'test-results/**', 'playwright-report/**',
+      // scripts/ 是本机截图/探测用的临时 node 脚本（不进仓库），跑在 Node 里、
+      // 直连线上站点取数，不参与应用构建，套浏览器 globals 只会报 console 未定义。
+      'scripts/**'],
   },
   js.configs.recommended,
   {
