@@ -77,6 +77,13 @@
             </div>
           </div>
         </div>
+
+        <AiSiteReportCard
+          v-if="sitePlans.length"
+          :plans="sitePlans"
+          :city="currentCity"
+          :mode="sitePlans.length > 1 ? 'compare' : 'single'"
+        />
       </div>
     </div>
   </Teleport>
@@ -84,9 +91,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, watch } from 'vue'
+import { useCity } from '../composables/useCity.js'
 import { useSitePlans } from '../composables/useSitePlans.js'
 import { lockScroll, unlockScroll } from '../utils/scrollLock.js'
+import AiSiteReportCard from './AiSiteReportCard.vue'
 
+const { currentCity } = useCity()
 const { sitePlans, planDrawerOpen, MAX_SITE_PLANS, removePlan, clearPlans } = useSitePlans()
 
 const bestPlanId = computed(() => {

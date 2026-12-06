@@ -252,6 +252,70 @@ async def stream_crawl_task(
     )
 
 
+@router.get("/crawl/stream",
+            summary="全局活动采集任务实时流（供灵动岛进度胶囊订阅）",
+            dependencies=[Depends(require_admin)])
+async def stream_active_crawl_tasks(
+    poll_interval: float = Query(1.2, ge=0.2, le=5.0, description="服务端状态检查间隔（秒）"),
+    max_seconds: int = Query(90, ge=3, le=300, description="单次连接最长持续秒数"),
+    db: Session = Depends(get_db),
+):
+    """以 SSE 实时推送最近 POI 抓取任务列表，供前端全局进度胶囊毫秒级响应。
+
+    与单任务流保持同样约束：立即释放注入的 db 会话，每次快照走短会话 ``Session(bind)``，
+    仅当任务状态/进度/步骤发生变化时推送 ``event: tasks``，空闲时发送心跳注释 ``: ping``。
+    """
+    from app.models.poi import CrawlTask
+
+    bind = db.get_bind()
+
+    def _read_tasks() -> list[dict]:
+        with Session(bind) as s:
+            rows = (
+                s.query(CrawlTask)
+                .filter((CrawlTask.category != "price") | (CrawlTask.category.is_(None)))
+                .order_by(CrawlTask.id.desc())
+                .limit(20)
+                .all()
+            )
+            return [_task_payload(t) for t in rows]
+
+    db.close()
+
+    async def _events():
+        deadline = time.monotonic() + max_seconds
+        last_sig = None
+        last_emit = time.monotonic()
+        while True:
+            items = await asyncio.to_thread(_read_tasks)
+            sig = tuple(
+                (it["id"], it["status"], it["progress"], it["current_step"])
+                for it in items
+            )
+            now = time.monotonic()
+            if sig != last_sig:
+                last_sig = sig
+                last_emit = now
+                data_str = json.dumps({"items": items}, ensure_ascii=False)
+                yield f"event: tasks\ndata: {data_str}\n\n"
+            elif now - last_emit >= 15.0:
+                last_emit = now
+                yield ": ping\n\n"
+            if now >= deadline:
+                break
+            await asyncio.sleep(poll_interval)
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/crawl/tasks/{task_id}/cancel", summary="请求停止正在采集的任务",
              dependencies=[Depends(require_admin)])
 def cancel_crawl_task(task_id: int, body: CancelIn | None = None,

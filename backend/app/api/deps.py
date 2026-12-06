@@ -92,6 +92,31 @@ class AskOut(BaseModel):
     latency_ms: int
 
 
+class SitePlanFactIn(BaseModel):
+    """单个候选选址方案的结构化真实指标（供 AI 研报严格基于事实推理）。"""
+
+    label: str = Field(..., min_length=1, max_length=120)
+    kind: Literal["point", "box"] = "point"
+    radius: int | None = Field(None, ge=100, le=20000)
+    diagnosis_label: str = Field("", max_length=64)
+    potential_score: float | None = Field(None, ge=0, le=100)
+    bank_count: int = Field(0, ge=0, le=100000)
+    brand_count: int = Field(0, ge=0, le=1000)
+    community_count: int = Field(0, ge=0, le=100000)
+    avg_price: float | None = Field(None, ge=0, le=1_000_000)
+    factors: dict | None = None
+
+
+class SiteReportIn(BaseModel):
+    """AI 流式选址研报入参。"""
+
+    mode: Literal["single", "compare"] = "single"
+    city: str = Field("", max_length=64)
+    plans: list[SitePlanFactIn] = Field(..., min_length=1, max_length=6)
+    enable_thinking: bool = Field(False, description="是否开启 DeepSeek 深度思考链（thinking）")
+    force_refresh: bool = Field(False, description="跳过版本缓存强制重新生成")
+
+
 # ============ 管理端三态鉴权 ============
 def require_admin(
     x_admin_token: str | None = Header(None, alias="X-Admin-Token"),

@@ -109,10 +109,11 @@ test('样式表拆到 styles/mapview.css 后仍然生效（scoped src 不丢样�
     body: JSON.stringify({ status: 'ok', items: [], total: 0, banks: [], communities: [] }),
   }))
   await page.goto('/')
-  // 这两条规则来自被搬走的样式表：display:flex 是布局本身，height:42px 是尺寸。
+  // 这两条规则来自被搬走的样式表：display:flex 是布局本身，height:44px 是尺寸。
   // 如果 <style scoped src> 没生效，两个值都会退回浏览器默认（block / auto）。
+  // 44px 是 12-06 视觉统一轮的高度（原 42px），断言跟着设计令牌走，不锁死旧值。
   const box = page.locator('.search-box')
   await expect(box).toBeVisible()
   expect(await box.evaluate((el) => getComputedStyle(el).display)).toBe('flex')
-  expect(await box.evaluate((el) => getComputedStyle(el).height)).toBe('42px')
+  expect(await box.evaluate((el) => getComputedStyle(el).height)).toBe('44px')
 })

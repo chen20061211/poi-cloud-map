@@ -62,11 +62,16 @@ def set_map_cache(fingerprint, payload) -> None:
 
 
 def invalidate_map_cache() -> None:
-    """主动清空全部地图缓存，并同步失效统计聚合缓存。"""
+    """主动清空全部地图缓存，并同步失效统计聚合与 AI 研报缓存。"""
     with _lock:
         _cache.clear()
     try:
         from app.services import stats_cache
         stats_cache.invalidate_stats_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from app.services import site_report_service
+        site_report_service.invalidate_report_cache()
     except Exception:  # noqa: BLE001
         pass

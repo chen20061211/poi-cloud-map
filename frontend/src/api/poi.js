@@ -59,10 +59,10 @@ export function clearAdminToken() {
 // 既不应外泄管理令牌，也不应在失败时误弹管理授权引导条）。
 // 例外是几个「管理端只读」GET 路径：抓取任务、纠错队列、版本留痕、编辑审计等。
 const ADMIN_READ_PATHS = [
-  '/poi/crawl/tasks', '/poi/prices/tasks', '/poi/corrections', '/poi/data-versions',
-  '/poi/edits', '/poi/inactive', '/poi/export/data-edits.csv',
+  '/poi/crawl/tasks', '/poi/crawl/stream', '/poi/prices/tasks', '/poi/corrections',
+  '/poi/data-versions', '/poi/edits', '/poi/inactive', '/poi/export/data-edits.csv',
 ]
-const PUBLIC_POST_PATHS = new Set(['/poi/ask', '/poi/corrections'])
+const PUBLIC_POST_PATHS = new Set(['/poi/ask', '/poi/corrections', '/poi/ai/site-report/stream'])
 
 export function needsAdminToken(config) {
   const method = (config?.method || 'get').toLowerCase()
@@ -503,4 +503,86 @@ export function cancelCrawlTask(id, reason = '') {
 // 支持 action / page_no 过滤与分页，界面据此核对每条数据为何被跳过。
 export function getCrawlItems(id, params = {}) {
   return http.get(`/poi/crawl/tasks/${id}/items`, { params }).then((r) => r.data)
+}
+
+// ============ SSE 流式通道（AI 选址研报 & 灵动岛实时采集进度） ============
+async function consumeSseResponse(resp, onEvent) {
+  const reader = resp.body?.getReader()
+  if (!reader) return
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let eventName = 'message'
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() || ''
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (!line) {
+        eventName = 'message'
+        continue
+      }
+      if (line.startsWith(':')) continue
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        const rawData = line.slice(5).trim()
+        if (!rawData) continue
+        try {
+          onEvent(eventName, JSON.parse(rawData))
+        } catch {
+          onEvent(eventName, { raw: rawData })
+        }
+      }
+    }
+  }
+}
+
+export async function streamAiSiteReport(payload, { signal, onEvent } = {}) {
+  const resp = await fetch('/api/poi/ai/site-report/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!resp.ok) {
+    let detail = `请求失败 (${resp.status})`
+    try {
+      const errJson = await resp.json()
+      if (errJson?.detail) detail = String(errJson.detail)
+    } catch { /* ignore */ }
+    const err = new Error(detail)
+    err.status = resp.status
+    throw err
+  }
+  await consumeSseResponse(resp, (ev, data) => {
+    if (typeof onEvent === 'function') onEvent(ev, data)
+  })
+}
+
+export async function streamCrawlTasks({ signal, onTasks } = {}) {
+  const token = readToken()
+  const headers = { Accept: 'text/event-stream' }
+  if (token) headers['X-Admin-Token'] = token
+  const resp = await fetch('/api/poi/crawl/stream', {
+    method: 'GET',
+    headers,
+    signal,
+  })
+  if (!resp.ok) {
+    const err = new Error(`crawl stream failed (${resp.status})`)
+    err.status = resp.status
+    throw err
+  }
+  await consumeSseResponse(resp, (ev, data) => {
+    if (ev === 'tasks' && Array.isArray(data?.items) && typeof onTasks === 'function') {
+      onTasks(data.items)
+    }
+  })
 }

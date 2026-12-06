@@ -11,7 +11,7 @@
 from typing import Literal
 
 from fastapi import Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -23,6 +23,8 @@ from app.api.deps import (
     CorrectionIn,
     ReviewIn,
     ScheduleIn,
+    SitePlanFactIn,
+    SiteReportIn,
     _ASK_LIMITER,
     _CORRECTION_LIMITER,
     _CRAWL_LIMITER,
@@ -45,6 +47,7 @@ from app.api.crawl_routes import (
     list_crawl_sources,
     list_crawl_tasks,
     retry_crawl_task,
+    stream_active_crawl_tasks,
     trigger_crawl,
     update_crawl_schedule,
 )
@@ -52,7 +55,7 @@ from app.api.schemas import (BankPageOut, BoundsOut, CommunityPageOut, MapPoints
                              SearchOut)
 from app.core.database import get_db
 from app.services import (ask_service, crawler, estate_service, poi_service,
-                          search_service)
+                          search_service, site_report_service)
 
 
 # ============ 列表查询 ============
@@ -409,6 +412,44 @@ def get_cities_price_ref():
     return price_ref_meta()
 
 
+@router.post("/ai/site-report/stream",
+             summary="AI 选址研报流式生成（DeepSeek SSE + 深度思考 + 规则降级）")
+async def stream_ai_site_report(
+    body: SiteReportIn,
+    __rl: None = Depends(ask_rate_limit),
+    db: Session = Depends(get_db),
+):
+    """基于真实空间评估事实流式生成选址研报（``text/event-stream``）。
+
+    - 有 ``LLM_API_KEY`` 时实时流式调用 DeepSeek，支持按需开启 ``enable_thinking`` 推理链；
+    - 相同数据版本与入参命中 LRU 缓存秒出；
+    - 无 Key / 网络异常 / 超时自动降级为本地规则研报，保障纯净服务器离线可演示。
+    """
+    from sqlalchemy import func
+    from app.models.poi import DataVersion
+
+    latest_ver = db.query(func.max(DataVersion.id)).scalar() or 0
+    db.close()
+
+    plans_payload = [p.model_dump() for p in body.plans]
+    return StreamingResponse(
+        site_report_service.stream_site_report(
+            version_id=int(latest_ver),
+            mode=body.mode,
+            city=body.city,
+            plans=plans_payload,
+            enable_thinking=body.enable_thinking,
+            force_refresh=body.force_refresh,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 # 在核心 POI 查询路由注册完成后引入统计与纠错路由，保持路由注册顺序与拆分前一致
 from app.api.stats_feedback_routes import (  # noqa: E402
     bank_density,
@@ -427,15 +468,16 @@ __all__ = [
     "router",
     "crawler",
     "AskIn", "AskInterpreted", "AskOut", "AskResults",
+    "SitePlanFactIn", "SiteReportIn",
     "CancelIn", "CorrectionIn", "ReviewIn", "ScheduleIn",
     "_ASK_LIMITER", "_CORRECTION_LIMITER", "_CRAWL_LIMITER",
     "_reset_ask_rate_limit", "_reset_correction_rate_limit", "_reset_crawl_rate_limit",
     "ask_rate_limit", "correction_rate_limit", "crawl_rate_limit", "require_admin",
     "_task_payload", "_etag_matches",
     "list_crawl_sources", "get_crawl_schedule", "update_crawl_schedule",
-    "trigger_crawl", "list_crawl_tasks", "get_crawl_task",
+    "trigger_crawl", "list_crawl_tasks", "get_crawl_task", "stream_active_crawl_tasks",
     "cancel_crawl_task", "list_crawl_items", "retry_crawl_task",
-    "estimate_estate_fields",
+    "estimate_estate_fields", "stream_ai_site_report",
     "bank_density", "price_distribution", "get_price_baseline",
     "data_versions", "hot_regions", "data_freshness", "closed_loop_stats",
     "submit_correction", "list_corrections", "review_correction",

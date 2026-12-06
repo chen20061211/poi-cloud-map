@@ -28,18 +28,18 @@
   display: flex;
   flex: 1;
   min-width: 0;
-  height: 42px;
-  background: rgba(255, 255, 255, 0.96);
-
-  border: 1px solid rgba(203, 213, 225, 0.85);
-  border-radius: 12px;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05), 0 8px 20px rgba(15, 23, 42, 0.08);
+  height: 44px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 14px;
+  box-shadow: var(--highlight-inset), var(--shadow-2);
   overflow: hidden;
-  transition: border-color 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
+  transition: border-color 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-spring), transform 0.22s var(--ease-spring);
 }
 .search-box:focus-within {
-  border-color: var(--brand);
-  box-shadow: var(--ring), 0 8px 24px rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.55);
+  box-shadow: var(--ring), 0 10px 28px rgba(37, 99, 235, 0.14);
+  transform: translateY(-0.5px);
 }
 .search-inp {
   flex: 1;
@@ -60,16 +60,19 @@
   font-size: 13px;
   white-space: nowrap;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  transition: filter 0.16s var(--ease-out);
+  transition: filter 0.16s var(--ease-out), transform 0.14s var(--ease-out);
 }
 .search-btn:hover {
   filter: brightness(1.07);
+}
+.search-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .search-btn:disabled {
   opacity: 0.55;
 }
 .layer-btn.locate {
-  height: 42px;
+  height: 44px;
   padding: 0 15px;
   white-space: nowrap;
 }
@@ -80,7 +83,7 @@
 }
 .search-drop {
   position: absolute;
-  top: 48px;
+  top: 52px;
   left: 0;
   right: 0;
   margin: 0;
@@ -88,14 +91,14 @@
   list-style: none;
   background: var(--glass);
 
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
   box-shadow: var(--shadow-3);
   /* 面板内滚动会生成合成层，但底图被跳绘的问题已由 global.css 的
      「所有地图浮层保持非不透明」统一护栏根治，不必再削减候选条数。 */
   max-height: 260px;
   overflow-y: auto;
-  animation: pop-in 0.16s var(--ease-out) both;
+  animation: pop-in 0.24s var(--ease-spring) both;
 }
 .search-more {
   padding: 8px 10px 5px;
@@ -111,9 +114,13 @@
   align-items: baseline;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 9px;
   font-size: 12.5px;
   cursor: pointer;
+  transition: background 0.16s var(--ease-out), transform 0.12s var(--ease-out);
+}
+.search-item:active {
+  transform: scale(0.99);
 }
 .search-item:hover,
 .search-item:focus-visible {

@@ -37,7 +37,17 @@
         </span>
       </div>
 
-      <nav class="seg" role="tablist" aria-label="视图切换">
+      <nav
+        class="seg"
+        role="tablist"
+        aria-label="视图切换"
+        :style="{ '--seg-idx': activeMainIndex }"
+      >
+        <span
+          class="seg-indicator"
+          :class="{ visible: activeMainIndex >= 0 }"
+          aria-hidden="true"
+        ></span>
         <button
           v-for="v in mainViews"
           :key="v.key"
@@ -229,6 +239,7 @@ const dataSources = computed(() => {
 })
 
 const current = computed(() => views.find((v) => v.key === active.value))
+const activeMainIndex = computed(() => mainViews.findIndex((v) => v.key === active.value))
 
 const statusText = computed(() => {
   if (healthy.value === null) return '检查中…'
@@ -268,9 +279,21 @@ function onVisibilityChange() {
   if (document.visibilityState === 'visible') probeHealth()
 }
 
-// 键盘可达性：抽屉（列表 / 统计 / 运营）与状态浮层都要能 Esc 关掉。
+// 键盘可达性：抽屉（列表 / 统计 / 运营）与状态浮层都要能 Esc 关掉；
+// 同时支持 ⌘K / Ctrl+K（Apple Maps / Spotlight 习惯）快速切回地图并聚焦搜索框。
 // 只处理「没有更内层弹层接管」的情况：地图信息卡自己已经监听 Esc 并先关自己。
 function onKeyDown(e) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    statusOpen.value = false
+    if (active.value !== 'map') active.value = 'map'
+    const inp = document.querySelector('.search-inp')
+    if (inp && typeof inp.focus === 'function') {
+      inp.focus()
+      if (typeof inp.select === 'function') inp.select()
+    }
+    return
+  }
   if (e.key !== 'Escape') return
   // 快捷反馈弹窗自己处理 Esc（捕获阶段），这里不能顺手把抽屉也关掉
   if (feedbackOpen.value) return
@@ -495,43 +518,66 @@ onBeforeUnmount(() => {
   margin-right: 4px;
 }
 
-/* 分段导航 */
+/* Apple HIG 分段导航（带弹性滑动滑块） */
 .seg {
-  display: flex;
-  gap: 3px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(108px, 1fr));
   margin: 0 auto;
   padding: 3px;
-  background: linear-gradient(180deg, #f2f5fb 0%, #eaeff8 100%);
-  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.055);
+  border: 1px solid rgba(15, 23, 42, 0.06);
   border-radius: var(--radius-pill);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) inset;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.seg-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: var(--radius-pill);
+  background: #ffffff;
+  box-shadow:
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    0 1px 3px rgba(15, 23, 42, 0.1),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  transform: translateX(calc(max(0, var(--seg-idx, 0)) * 100%));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.34s var(--ease-spring), opacity 0.2s ease;
+}
+
+.seg-indicator.visible {
+  opacity: 1;
 }
 
 .seg-item {
-  padding: 7px 22px;
+  position: relative;
+  z-index: 1;
+  padding: 7px 16px;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--t2);
+  color: var(--t3);
   font-size: 13px;
   font-weight: 500;
-  transition: color 0.18s var(--ease-out), background 0.18s var(--ease-out),
-    box-shadow 0.18s var(--ease-out), transform 0.14s var(--ease-out);
+  transition: color 0.2s var(--ease-spring), transform 0.14s var(--ease-out);
   white-space: nowrap;
+  text-align: center;
 }
 
 .seg-item:hover {
   color: var(--t1);
-  background: rgba(255, 255, 255, 0.8);
+}
+
+.seg-item:active {
+  transform: scale(0.97);
 }
 
 .seg-item.on {
-  background: var(--brand-grad);
-  color: var(--brand-ink);
+  color: var(--t1);
   font-weight: 600;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 1px 3px rgba(15, 23, 42, 0.14),
-    0 3px 8px rgba(37, 99, 235, 0.18);
 }
 
 .pill-ico {
@@ -567,6 +613,11 @@ onBeforeUnmount(() => {
   border-color: rgba(37, 99, 235, 0.35);
   color: var(--brand);
   background: rgba(37, 99, 235, 0.05);
+}
+
+.top-pill:active,
+.status-btn:active {
+  transform: scale(0.97);
 }
 
 .pill-short {
@@ -838,14 +889,14 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* 抽屉滑入：阻尼缓出曲线 */
+/* 抽屉滑入：Apple Sheet 阻尼弹簧曲线 */
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: transform 0.24s var(--ease-out), opacity 0.2s ease;
+  transition: transform 0.36s var(--ease-spring), opacity 0.24s ease;
 }
 .drawer-enter-from,
 .drawer-leave-to {
-  transform: translateX(-20px);
+  transform: translateX(-18px) scale(0.985);
   opacity: 0;
 }
 
@@ -868,11 +919,10 @@ onBeforeUnmount(() => {
     order: 3;
     width: 100%;
     margin: 0;
-    overflow-x: auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .seg-item {
-    flex: 1;
     padding: 7px 10px;
     text-align: center;
   }
