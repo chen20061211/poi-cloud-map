@@ -7,7 +7,7 @@
 
 **同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
 后端 643 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
-Python 依赖零已知漏洞、前端 194 项单测 + 构建 + 19 条浏览器级用例全过、
+Python 依赖零已知漏洞、前端 194 项单测 + 构建 + 20 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
 ## 十项检查（本地与 CI 一一对应）
@@ -20,7 +20,7 @@ npm 依赖零漏洞。**
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
 | 5 | 前端单测 | `npm test`（`node --test`） | **194 pass / 0 fail** |
 | 6 | 前端静态检查 + 生产构建 | `npx eslint .` + `npm run build` | **0 告警 / 0 错误**；**159 modules，dist 正常** |
-| 7 | 浏览器级 e2e | `npx playwright test` | **19 passed** |
+| 7 | 浏览器级 e2e | `npx playwright test` | **20 passed** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
 | 9 | 部署制品与高可用静态检查 | `docker compose config`（两份编排）+ `python scripts/check_ha_config.py` + `bash -n`（两个演练脚本） | **通过**（YAML 锚点确实展开成两个副本；两个副本按自己端口探活、备副本关调度、upstream 两个 server + 被动健康检查 + 请求改派都在；脚本无语法错）|
 | 10 | 文档数字一致性 | `python scripts/check_docs_numbers.py` | **一致**（643 / 85% / 30 / 194 / 19 / 165 只写在 `docs/决赛/构建/metrics.json` 一处） |
@@ -36,7 +36,7 @@ npm 依赖零漏洞。**
 编排文件改坏（比如锚点写错、缩进错一格）在服务器上才会炸，本地又没法跑容器，
 至少先把语法这层拦住。
 
-## 浏览器级 e2e 覆盖了什么（19 条）
+## 浏览器级 e2e 覆盖了什么（20 条）
 
 | 文件 | 用例 | 守的是什么 |
 |---|---|---|
