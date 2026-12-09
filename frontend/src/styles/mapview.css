@@ -281,6 +281,7 @@
 .basemap-seg {
   display: inline-flex;
   align-items: center;
+  height: 36px;
   padding: 2px;
   border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.96);
@@ -293,10 +294,11 @@
   color: var(--t2);
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 9px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: var(--radius-pill);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.18s var(--ease-out), color 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
 .bm-btn:hover {
   color: var(--brand);
@@ -305,6 +307,7 @@
   background: var(--brand);
   color: #fff;
   font-weight: 600;
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
 }
 .layer-btn {
   display: inline-flex;

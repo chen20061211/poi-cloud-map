@@ -820,6 +820,10 @@ const donutSegs = computed(() => {
 .state-bar[role="alert"] { border-color: var(--danger); color: var(--danger); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+@keyframes cardEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .stat-card {
   background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
   border: 1px solid var(--border);
@@ -827,7 +831,8 @@ const donutSegs = computed(() => {
   padding: 18px;
   box-shadow: var(--shadow-1);
   min-width: 0;
-  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+  animation: cardEnter 0.22s var(--ease-out) both;
+  transition: box-shadow 0.18s var(--ease-out), border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out);
 }
 .stat-card:hover {
   border-color: var(--border-strong);
@@ -1038,6 +1043,11 @@ const donutSegs = computed(() => {
   border-top: 2px solid rgba(37, 99, 235, 0.28);
   border-radius: var(--radius-sm);
   padding: 12px 8px;
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
   text-align: center;
   min-width: 0;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
@@ -1138,21 +1148,25 @@ const donutSegs = computed(() => {
 .insight-kpis {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 12px;
   margin-bottom: 14px;
 }
 .kpi-card {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   align-items: flex-start;
-  gap: 4px;
+  gap: 6px;
+  min-height: 96px;
   padding: 14px 16px;
   border-radius: var(--radius);
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-1);
   text-align: left;
-  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  animation: cardEnter 0.22s var(--ease-out) both;
+  transition: border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
 .kpi-card.clickable { cursor: pointer; }
 .kpi-card.clickable:hover {
@@ -1360,5 +1374,12 @@ const donutSegs = computed(() => {
   .metric-row, .loop-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric b { font-size: 16px; }
   .loop-detail { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-card,
+  .kpi-card {
+    animation: none;
+  }
 }
 </style>

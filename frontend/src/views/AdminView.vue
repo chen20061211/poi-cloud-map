@@ -1168,33 +1168,39 @@ function onAdminTokenSaved() {
 }
 .source-overview {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  align-items: stretch;
+  gap: 10px;
   margin-bottom: 12px;
 }
 .src-stat-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 82px;
+  padding: 10px 12px;
   text-align: left;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface);
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  background: var(--surface-grad, var(--surface));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.18s var(--ease-out), background 0.18s var(--ease-out), transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
   cursor: pointer;
 }
 .src-stat-card:hover {
   border-color: var(--brand);
   background: var(--brand-50);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-1);
 }
 .src-stat-card.active {
   border-color: var(--brand);
   background: var(--brand-50);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
 }
 .src-stat-card.muted {
-  opacity: 0.65;
+  opacity: 0.68;
   background: var(--surface-muted);
 }
 .ssc-top {
@@ -1227,7 +1233,8 @@ function onAdminTokenSaved() {
   gap: 4px;
 }
 .ssc-nums strong {
-  font-size: 16px;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
   color: var(--t1);
 }
 .ssc-unit {

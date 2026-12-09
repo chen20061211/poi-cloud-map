@@ -63,63 +63,6 @@
       </nav>
 
       <div class="top-right">
-        <div ref="guideWrapEl" class="guide-wrap">
-          <button
-            type="button"
-            class="top-pill guide-pill"
-            :class="{ on: guideOpen }"
-            :aria-expanded="guideOpen"
-            title="4 步体验完整业务闭环（选址评估 → 纠错 → AI 审核 → 多源采集）"
-            @click="guideOpen = !guideOpen; statusOpen = false"
-          >
-            <span class="pill-text">闭环指引</span><span class="pill-short">指引</span>
-          </button>
-          <div v-if="guideOpen" class="guide-pop" data-overlay role="region" aria-label="业务闭环体验指引">
-            <div class="gp-head">
-              <strong>4 步体验完整业务闭环</strong>
-              <button type="button" class="gp-close" aria-label="关闭指引" @click="guideOpen = false">×</button>
-            </div>
-            <p class="gp-sub">点击任意步骤即可直达对应界面，便于快速复现核心功能：</p>
-            <ol class="gp-list">
-              <li>
-                <button type="button" class="gp-step" @click="runGuideStep('map')">
-                  <span class="gp-num">1</span>
-                  <span class="gp-body">
-                    <b>空间探索与 AI 选址评估</b>
-                    <em>地图开图层 / 一句话查 / 选点测算与流式 AI 研报</em>
-                  </span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="gp-step" @click="runGuideStep('feedback')">
-                  <span class="gp-num">2</span>
-                  <span class="gp-body">
-                    <b>提交用户纠错与信息补充</b>
-                    <em>免口令提交网点或小区变更，进入闭环审核队列</em>
-                  </span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="gp-step" @click="runGuideStep('review')">
-                  <span class="gp-num">3</span>
-                  <span class="gp-body">
-                    <b>AI 辅助审核与版本留痕</b>
-                    <em>大模型/规则给审核建议，通过后按白名单回写主表</em>
-                  </span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="gp-step" @click="runGuideStep('crawl')">
-                  <span class="gp-num">4</span>
-                  <span class="gp-body">
-                    <b>多源合规爬虫实时更新</b>
-                    <em>高德 / 百度 / OSM / 合规网页 / 房价凭证多源采集</em>
-                  </span>
-                </button>
-              </li>
-            </ol>
-          </div>
-        </div>
         <button
           type="button"
           class="top-pill feedback-pill"
@@ -147,25 +90,27 @@
             class="status-btn"
             :aria-expanded="statusOpen"
             title="数据源状态与数据运营中心入口"
-            @click="statusOpen = !statusOpen; guideOpen = false"
+            @click="statusOpen = !statusOpen"
           >
             <span class="sys-dot" :class="{ off: healthy === false }"></span>
             <span class="status-text">{{ statusText }}</span>
           </button>
-          <div v-if="statusOpen" class="status-pop">
-            <p class="pop-title">数据源状态与合规链路</p>
-            <div v-for="p in dataSources" :key="p.key" class="platform-row">
-              <span class="p-dot" :style="{ '--pc': p.color }"></span>
-              <span class="p-name">{{ p.name }}</span>
-              <span class="p-state" :class="p.tone">{{ p.state }}</span>
+          <transition name="pop-fade">
+            <div v-if="statusOpen" class="status-pop">
+              <p class="pop-title">数据源状态与合规链路</p>
+              <div v-for="p in dataSources" :key="p.key" class="platform-row">
+                <span class="p-dot" :style="{ '--pc': p.color }"></span>
+                <span class="p-name">{{ p.name }}</span>
+                <span class="p-state" :class="p.tone">{{ p.state }}</span>
+              </div>
+              <div class="pop-admin-row">
+                <span class="pop-ver mono">v{{ version }}</span>
+                <button type="button" class="pop-admin-btn" @click="enterAdminFromStatus">
+                  数据运营中心 →
+                </button>
+              </div>
             </div>
-            <div class="pop-admin-row">
-              <span class="pop-ver mono">v{{ version }}</span>
-              <button type="button" class="pop-admin-btn" @click="enterAdminFromStatus">
-                数据运营中心 →
-              </button>
-            </div>
-          </div>
+          </transition>
         </div>
         <span class="date-chip">{{ today }}</span>
       </div>
@@ -244,9 +189,7 @@ const healthy = ref(null)
 const version = ref('1.0.0')
 const aiMode = ref('rules')
 const statusOpen = ref(false)
-const guideOpen = ref(false)
 const statusWrapEl = ref(null)
-const guideWrapEl = ref(null)
 const feedbackOpen = ref(false)
 const hasAdminToken = ref(!!getAdminToken())
 const listFilter = ref(null)
@@ -384,34 +327,12 @@ function onKeyDown(e) {
     statusOpen.value = false
     return
   }
-  if (guideOpen.value) {
-    guideOpen.value = false
-    return
-  }
   if (active.value !== 'map') active.value = 'map'
 }
 
 function onDocClick(e) {
-  if (guideOpen.value && guideWrapEl.value && !guideWrapEl.value.contains(e.target)) {
-    guideOpen.value = false
-  }
   if (statusOpen.value && statusWrapEl.value && !statusWrapEl.value.contains(e.target)) {
     statusOpen.value = false
-  }
-}
-
-function runGuideStep(step) {
-  guideOpen.value = false
-  if (step === 'map') {
-    active.value = 'map'
-  } else if (step === 'feedback') {
-    feedbackOpen.value = true
-  } else if (step === 'review') {
-    adminGroup.value = 'review'
-    active.value = 'admin'
-  } else if (step === 'crawl') {
-    adminGroup.value = 'crawl'
-    active.value = 'admin'
   }
 }
 
@@ -931,105 +852,15 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.guide-wrap {
-  position: relative;
+.pop-fade-enter-active,
+.pop-fade-leave-active {
+  transition: opacity 0.16s var(--ease-out), transform 0.16s var(--ease-out);
+  transform-origin: top right;
 }
-.guide-pill.on {
-  border-color: var(--brand);
-  color: var(--brand);
-  background: var(--brand-50);
-}
-.guide-pop {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(330px, calc(100vw - 24px));
-  padding: 12px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.98);
-  box-shadow: var(--shadow-2);
-  z-index: 60;
-}
-.gp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.gp-head strong {
-  font-size: 13px;
-  color: var(--t1);
-}
-.gp-close {
-  border: 0;
-  background: transparent;
-  color: var(--t4);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 4px;
-}
-.gp-close:hover { color: var(--t1); }
-.gp-sub {
-  margin: 4px 0 8px;
-  font-size: 11.5px;
-  color: var(--t3);
-  line-height: 1.45;
-}
-.gp-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.gp-step {
-  width: 100%;
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 8px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: #fff;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.gp-step:hover {
-  border-color: var(--brand);
-  background: var(--brand-50);
-}
-.gp-num {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 11.5px;
-  font-weight: 700;
-  background: var(--brand);
-  color: #fff;
-  margin-top: 1px;
-}
-.gp-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.gp-body b {
-  font-size: 12.5px;
-  color: var(--t1);
-}
-.gp-body em {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--t3);
-  line-height: 1.4;
+.pop-fade-enter-from,
+.pop-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
 }
 
 /* ============ 左侧抽屉 ============ */

@@ -1155,6 +1155,10 @@ async function submitFeedback() {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 15px 18px;
+  min-height: 112px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   box-shadow: var(--shadow-1);
   content-visibility: auto;
   contain-intrinsic-size: auto 136px;
@@ -1168,7 +1172,7 @@ async function submitFeedback() {
 }
 .card.bank:hover { border-color: rgba(37, 99, 235, 0.36); }
 .card.community:hover { border-color: rgba(13, 148, 136, 0.4); }
-.card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .c-name { font-size: 15px; font-weight: 600; word-break: break-word; min-width: 0; }
 .c-tag {
   font-size: 11px;
@@ -1227,7 +1231,8 @@ async function submitFeedback() {
 .c-fac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .c-fac .c-tag { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-meta { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--t2); flex-wrap: wrap; }
-.link-btn { background: none; color: var(--brand); font-size: 12px; padding: 0; }
+.link-btn { background: none; color: var(--brand); font-size: 12px; padding: 0; transition: color 0.15s ease, opacity 0.15s ease; }
+.link-btn:hover { color: var(--brand-600); text-decoration: underline; }
 
 /* 加载骨架 */
 .skeleton { display: flex; flex-direction: column; gap: 10px; }
