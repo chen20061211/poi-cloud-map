@@ -44,6 +44,7 @@ x-backend: &backend-common
     AMAP_KEY: ${AMAP_KEY:-}
     AMAP_CITY: ${AMAP_CITY:-深圳}
     BAIDU_MAP_AK: ${BAIDU_MAP_AK:-}
+    TIANDITU_TK: ${TIANDITU_TK:-}
     SCHEDULE_CRAWL_ENABLED: ${SCHEDULE_CRAWL_ENABLED:-true}
     SEED_CRAWL_MODE: ${SEED_CRAWL_MODE:-false}
     # 合规网页爬虫（默认走随仓库分发的离线演示镜像，零外网可演示）。

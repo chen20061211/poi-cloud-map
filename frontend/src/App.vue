@@ -63,7 +63,7 @@
       </nav>
 
       <div class="top-right">
-        <div class="guide-wrap">
+        <div ref="guideWrapEl" class="guide-wrap">
           <button
             type="button"
             class="top-pill guide-pill"
@@ -142,12 +142,12 @@
           <span class="auth-dot" :class="{ authed: hasAdminToken || healthInfo?.auth === 'demo' }" aria-hidden="true"></span>
           <span class="pill-text">数据运营中心</span><span class="pill-short">运营</span>
         </button>
-        <div class="status-wrap">
+        <div ref="statusWrapEl" class="status-wrap">
           <button
             class="status-btn"
             :aria-expanded="statusOpen"
             title="数据源状态与数据运营中心入口"
-            @click="statusOpen = !statusOpen"
+            @click="statusOpen = !statusOpen; guideOpen = false"
           >
             <span class="sys-dot" :class="{ off: healthy === false }"></span>
             <span class="status-text">{{ statusText }}</span>
@@ -186,7 +186,12 @@
           </button>
         </header>
         <div class="drawer-body">
-          <ListView v-if="active === 'list'" :initial-filter="listFilter" @filter-applied="listFilter = null" />
+          <ListView
+            v-if="active === 'list'"
+            :initial-filter="listFilter"
+            :auth-mode="healthInfo?.auth || 'token'"
+            @filter-applied="listFilter = null"
+          />
           <StatsView v-else-if="active === 'stats'" />
           <AdminView
             v-else-if="active === 'admin'"
@@ -240,6 +245,8 @@ const version = ref('1.0.0')
 const aiMode = ref('rules')
 const statusOpen = ref(false)
 const guideOpen = ref(false)
+const statusWrapEl = ref(null)
+const guideWrapEl = ref(null)
 const feedbackOpen = ref(false)
 const hasAdminToken = ref(!!getAdminToken())
 const listFilter = ref(null)
@@ -280,6 +287,11 @@ const dataSources = computed(() => {
       key: 'baidu', name: '百度地图开放平台 API', color: '#1d4ed8',
       state: crawl.baidu_enabled ? '已接入 · BD-09 纠偏' : '待配 AK',
       tone: on(crawl.baidu_enabled),
+    },
+    {
+      key: 'tianditu', name: '国家天地图官方 API', color: '#0369a1',
+      state: crawl.tianditu_enabled ? '已接入 · CGCS2000 纠偏' : '待配 TK',
+      tone: on(crawl.tianditu_enabled),
     },
     {
       key: 'osm', name: 'OpenStreetMap 开源采集', color: '#059669',
@@ -379,6 +391,15 @@ function onKeyDown(e) {
   if (active.value !== 'map') active.value = 'map'
 }
 
+function onDocClick(e) {
+  if (guideOpen.value && guideWrapEl.value && !guideWrapEl.value.contains(e.target)) {
+    guideOpen.value = false
+  }
+  if (statusOpen.value && statusWrapEl.value && !statusWrapEl.value.contains(e.target)) {
+    statusOpen.value = false
+  }
+}
+
 function runGuideStep(step) {
   guideOpen.value = false
   if (step === 'map') {
@@ -457,6 +478,7 @@ onMounted(() => {
   healthTimer = setInterval(probeHealth, HEALTH_INTERVAL)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('keydown', onKeyDown)
+  document.addEventListener('click', onDocClick)
   window.addEventListener('poi:goto-admin', onGotoAdmin)
   window.addEventListener('poi:goto-list', onGotoList)
   window.addEventListener('poi:assess-point', onAssessPoint)
@@ -470,6 +492,7 @@ onBeforeUnmount(() => {
   if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('keydown', onKeyDown)
+  document.removeEventListener('click', onDocClick)
   window.removeEventListener('poi:goto-admin', onGotoAdmin)
   window.removeEventListener('poi:goto-list', onGotoList)
   window.removeEventListener('poi:assess-point', onAssessPoint)

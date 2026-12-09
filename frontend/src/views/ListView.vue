@@ -41,7 +41,7 @@
           导出{{ district ? district : currentCity }}全部 CSV
         </a>
         <button
-          v-if="hasAdminToken || manageMode"
+          v-if="canManage"
           type="button"
           class="btn btn-ghost manage-toggle"
           :class="{ on: manageMode }"
@@ -114,6 +114,15 @@
           <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
           <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
         </template>
+        <select v-model="sourceFilter" class="inp sel" aria-label="按数据来源筛选" @change="applyFilters">
+          <option value="">全部来源</option>
+          <option value="amap">高德 API</option>
+          <option value="baidu">百度地图</option>
+          <option value="tianditu">国家天地图</option>
+          <option value="osm">OSM 开源</option>
+          <option value="web">合规网页爬虫</option>
+          <option value="manual">人工录入</option>
+        </select>
         <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
           <option value="">默认排序</option>
           <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
@@ -255,6 +264,12 @@
               />
             </label>
             <span class="c-name">{{ item.name }}</span>
+            <span
+              v-if="sourceBadgeLabel(item.source)"
+              class="c-src-badge"
+              :class="'src-' + (item.source || 'amap')"
+              :title="'数据来源：' + sourceBadgeLabel(item.source)"
+            >{{ sourceBadgeLabel(item.source) }}</span>
             <span v-if="type === 'bank' && item.bank_type" class="c-tag">{{ item.bank_type }}</span>
             <span v-else-if="type === 'community' && item.avg_price" class="c-price" :title="`均价 ${formatPrice(item.avg_price)}`">
               {{ formatWan(item.avg_price) }}<em>万/㎡</em>
@@ -445,6 +460,7 @@ import PoiImportDialog from '../components/PoiImportDialog.vue'
 
 const props = defineProps({
   initialFilter: { type: Object, default: null },
+  authMode: { type: String, default: '' },
 })
 const emit = defineEmits(['filter-applied'])
 
@@ -452,13 +468,14 @@ const emit = defineEmits(['filter-applied'])
 const listGate = createRequestGate()
 
 const type = ref('bank')
-// 已设置管理令牌时才展示管理编辑入口，普通访客默认干净查询视角
+// 已设置管理令牌或服务端处于匿名演示模式（auth=demo）时展示管理编辑入口
 const hasAdminToken = ref(!!getAdminToken())
 const manageMode = ref(hasAdminToken.value)
+const canManage = computed(() => hasAdminToken.value || props.authMode === 'demo' || manageMode.value)
 const moreFiltersOpen = ref(false)
 function syncAdminToken() {
   hasAdminToken.value = !!getAdminToken()
-  if (!hasAdminToken.value) manageMode.value = false
+  if (!hasAdminToken.value && props.authMode !== 'demo') manageMode.value = false
 }
 const items = ref([])
 const total = ref(0)
@@ -466,6 +483,7 @@ const page = ref(1)
 const pageSize = 20
 const keyword = ref('')
 const district = ref('')
+const sourceFilter = ref('')
 const bankType = ref('')
 const priceMin = ref('')
 const priceMax = ref('')
@@ -482,8 +500,8 @@ const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 const hasCommunityPrices = computed(() => !cityPriceRef.value || items.value.some((it) => it.avg_price != null))
 const activeMoreFilterCount = computed(() => {
   const vals = type.value === 'bank'
-    ? [bankType.value, sortBy.value]
-    : [priceMin.value, priceMax.value, yearMin.value, yearMax.value, sortBy.value]
+    ? [bankType.value, sourceFilter.value, sortBy.value]
+    : [priceMin.value, priceMax.value, yearMin.value, yearMax.value, sourceFilter.value, sortBy.value]
   return vals.filter((v) => String(v || '').trim() !== '').length
 })
 
@@ -501,6 +519,21 @@ function dismissFeatureTip() {
 
 function openPublicFeedback() {
   window.dispatchEvent(new CustomEvent('poi:open-feedback'))
+}
+
+const SOURCE_BADGE_MAP = {
+  amap: '高德',
+  baidu: '百度',
+  tianditu: '天地图',
+  osm: 'OSM',
+  web: '网页爬虫',
+  manual: '人工录入',
+  user_verified: '人工核实',
+  seed: '离线种子',
+}
+
+function sourceBadgeLabel(src) {
+  return SOURCE_BADGE_MAP[src] || ''
 }
 const {
   favorites, isFavorite, toggleFavorite, isComparing, toggleCompare,
@@ -734,6 +767,7 @@ function switchType(t) {
   page.value = 1
   keyword.value = ''
   district.value = ''
+  sourceFilter.value = ''
   bankType.value = ''
   onlyHasPhone.value = false
   onlyHasHours.value = false
@@ -809,6 +843,7 @@ function resetFilters() {
   onlyFavorites.value = false
   keyword.value = ''
   district.value = ''
+  sourceFilter.value = ''
   bankType.value = ''
   onlyHasPhone.value = false
   onlyHasHours.value = false
@@ -962,6 +997,7 @@ async function load() {
       city: currentCity.value || undefined,
       keyword: keyword.value || undefined,
       district: district.value || undefined,
+      source: sourceFilter.value || undefined,
       sort_by: sortBy.value || undefined,
       order: sortBy.value ? order.value : undefined,
     }
@@ -1158,6 +1194,24 @@ async function submitFeedback() {
   gap: 4px;
 }
 .c-price em { font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--t3); }
+.c-src-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  color: var(--t2);
+  background: var(--surface-muted);
+  white-space: nowrap;
+}
+.c-src-badge.src-amap { color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; }
+.c-src-badge.src-baidu { color: #1e40af; background: #eef2ff; border-color: #c7d2fe; }
+.c-src-badge.src-tianditu { color: #0369a1; background: #f0f9ff; border-color: #bae6fd; }
+.c-src-badge.src-osm { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+.c-src-badge.src-web { color: #0f766e; background: #f0fdfa; border-color: #99f6e4; }
+.c-src-badge.src-manual,
+.c-src-badge.src-user_verified { color: #15803d; background: #f0fdf4; border-color: #bbf7d0; }
+.c-src-badge.src-seed { color: #b45309; background: #fffbeb; border-color: #fde68a; }
 .c-band {
   font-size: 11px;
   font-weight: 500;

@@ -17,8 +17,9 @@ from app.api.poi_routes import router  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, get_db  # noqa: E402
 from app.core.geo import bd09_to_gcj02  # noqa: E402
+from app.core.redaction import redact_text  # noqa: E402
 from app.models.poi import Bank, Community, CrawlTask, PriceQuote  # noqa: E402
-from app.services.sources import baidu_map, registry  # noqa: E402
+from app.services.sources import baidu_map, registry, tianditu  # noqa: E402
 from app.services.sources.base import CrawlConfig  # noqa: E402
 
 
@@ -79,7 +80,8 @@ def test_crawl_baidu_pages_paginates_and_emits_pages(monkeypatch):
 
     def fake_fetch(_client, *, ak, query, region, page_num, page_size=20):
         assert ak == "test-ak-xyz"
-        assert region == "南山区"
+        assert region == "深圳市"
+        assert "南山区" in query
         if page_num == 0:
             return (
                 [
@@ -162,3 +164,85 @@ def test_crawl_source_stats_aggregates_all_sources(stats_client):
     assert by_key["price_web"]["total_records"] == 1
     # 至少 osm + web + price_web 三个无需 Key 即可用的合规数据源
     assert data["available_crawler_sources"] >= 3
+
+
+def test_tianditu_item_to_poi_converts_cgcs2000_to_gcj02():
+    raw = {
+        "hotPointID": "tdt-9001",
+        "name": "中国工商银行(深圳南山支行)",
+        "lonlat": "113.9300,22.5320",
+        "address": "南山区桃园路88号",
+        "phone": "0755-26660000",
+        "typeName": "金融;银行",
+    }
+    poi = tianditu.item_to_poi(raw, "bank", "深圳")
+    assert poi is not None
+    assert poi["id"] == "tianditu:tdt-9001"
+    assert poi["source"] == "tianditu"
+    assert poi["adname"] == "南山区"
+    lng_s, lat_s = poi["location"].split(",")
+    # CGCS2000/WGS-84 转 GCJ-02 在深圳有正向偏移
+    assert float(lng_s) > 113.9300
+    assert float(lat_s) < 22.5320
+
+
+def test_crawl_tianditu_pages_and_redaction(monkeypatch):
+    monkeypatch.setattr(settings, "TIANDITU_TK", "secret-tdt-tk-999")
+    assert registry.get_source("tianditu").available is True
+    assert registry.validate_source("tianditu") == "tianditu"
+
+    def fake_fetch(_client, *, tk, keyword, city, start, count=20):
+        assert tk == "secret-tdt-tk-999"
+        if start == 0:
+            return (
+                [
+                    {
+                        "hotPointID": "tdt-1",
+                        "name": "招商银行(科技园支行)",
+                        "lonlat": "113.9500 22.5400",
+                        "county": "南山区",
+                        "address": "科苑路1号",
+                    }
+                ],
+                1,
+                "",
+            )
+        return [], 1, ""
+
+    monkeypatch.setattr(tianditu, "_fetch_tianditu_page", fake_fetch)
+    pages = []
+    cfg = CrawlConfig(source="tianditu", category="bank", city="深圳", district="南山区", max_pages=2)
+    total, err = asyncio.run(tianditu.crawl_tianditu_pages(cfg, pages.append))
+    assert err == ""
+    assert total == 1
+    assert pages[0].pois[0]["id"] == "tianditu:tdt-1"
+
+    leaked = "GET https://api.tianditu.gov.cn/v2/search?tk=secret-tdt-tk-999 failed with secret-tdt-tk-999"
+    cleaned = redact_text(leaked)
+    assert "secret-tdt-tk-999" not in cleaned
+    assert "[TIANDITU_URL_REDACTED]" in cleaned
+
+
+def test_list_endpoints_filter_by_source(stats_client):
+    c, factory = stats_client
+    db = factory()
+    try:
+        db.add_all([
+            Bank(poi_id="a1", name="高德银行", city="深圳市", lng=114.0, lat=22.5, source="amap"),
+            Bank(poi_id="t1", name="天地图银行", city="深圳市", lng=114.01, lat=22.51, source="tianditu"),
+            Community(poi_id="b1", name="百度小区", city="深圳市", lng=114.02, lat=22.52, source="baidu"),
+            Community(poi_id="o1", name="OSM小区", city="深圳市", lng=114.03, lat=22.53, source="osm"),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    r_bank = c.get("/api/poi/banks", params={"source": "tianditu"})
+    assert r_bank.status_code == 200
+    assert r_bank.json()["total"] == 1
+    assert r_bank.json()["items"][0]["name"] == "天地图银行"
+
+    r_comm = c.get("/api/poi/communities", params={"source": "baidu"})
+    assert r_comm.status_code == 200
+    assert r_comm.json()["total"] == 1
+    assert r_comm.json()["items"][0]["name"] == "百度小区"

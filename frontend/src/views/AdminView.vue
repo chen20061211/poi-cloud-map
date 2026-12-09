@@ -805,6 +805,11 @@ function finishPolling(status, timeout = false, errMsg = '') {
   stopPolling()
   polling.value = false
   crawlProgress.value = ''
+  if (status === 'done' || status === 'cancelled') {
+    loadSourceStats()
+    versionPanelRef.value?.reload()
+    window.dispatchEvent(new CustomEvent('poi:crawl-changed'))
+  }
   if (errMsg) showToast('error', errMsg)
   else if (timeout) showToast('info', '任务仍在运行，可在任务列表继续查看进度')
   else if (status === 'done') showToast('success', '抓取任务已完成')

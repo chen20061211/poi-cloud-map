@@ -68,6 +68,7 @@ def get_banks(
     keyword: str | None = Query(None, max_length=100, description="按名称模糊搜索"),
     has_phone: bool = Query(False, description="仅看已登记联系电话的网点（外勤防跑空）"),
     has_hours: bool = Query(False, description="仅看已登记营业时间的网点（外勤防跑空）"),
+    source: str | None = Query(None, max_length=32, description="按数据来源筛选（amap/baidu/tianditu/osm/web/manual）"),
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/bank_type/created_at/updated_at"),
@@ -80,7 +81,7 @@ def get_banks(
     """
     return poi_service.list_banks(
         db, city, district, bank_type, keyword, page, page_size, sort_by, order,
-        has_phone=has_phone, has_hours=has_hours,
+        has_phone=has_phone, has_hours=has_hours, source=source,
     )
 
 
@@ -94,6 +95,7 @@ def get_communities(
     year_min: int | None = Query(None, ge=1900, le=2100),
     year_max: int | None = Query(None, ge=1900, le=2100),
     keyword: str | None = Query(None, max_length=100),
+    source: str | None = Query(None, max_length=32, description="按数据来源筛选（amap/baidu/tianditu/osm/web/manual）"),
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/built_year/avg_price/property_fee/created_at/updated_at"),
@@ -107,7 +109,7 @@ def get_communities(
         raise HTTPException(status_code=400, detail="year_min 不能大于 year_max")
     return poi_service.list_communities(
         db, city, district, price_min, price_max, year_min, year_max,
-        keyword, page, page_size, sort_by, order
+        keyword, page, page_size, sort_by, order, source=source,
     )
 
 

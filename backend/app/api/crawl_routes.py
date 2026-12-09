@@ -183,7 +183,7 @@ def trigger_crawl(
     city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
     district: str | None = Query(None, max_length=64, description="区县"),
     keyword: str | None = Query(None, max_length=100, description="搜索关键词，如「银行」"),
-    source: str = Query("web", description="数据源：amap=高德API / baidu=百度API / osm=OSM开源 / web=合规网页爬虫 / seed=离线种子"),
+    source: str = Query("web", description="数据源：amap=高德API / baidu=百度API / tianditu=国家天地图 / osm=OSM开源 / web=合规网页爬虫 / seed=离线种子"),
     max_pages: int = Query(20, ge=1, le=100, description="网页爬虫最大翻页数"),
     interval_ms: int = Query(1000, ge=500, le=60000,
                              description="网页爬虫页间最小间隔(ms)，服务端另有合规下限"),

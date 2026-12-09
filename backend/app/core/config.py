@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # ---- 百度地图开放平台（可选第三官方数据源；配置 AK 后自动启用）----
     # 调用 Place API v2（region 检索），入库前自动执行 BD-09 → GCJ-02 坐标纠偏
     BAIDU_MAP_AK: str = ""
+    # ---- 国家天地图官方 API（自然资源部国家地理信息公共服务平台；仅服务端调用）----
+    # 调用地名搜索 V2.0 接口，返回 CGCS2000 坐标，入库前自动执行 WGS-84 → GCJ-02 纠偏
+    TIANDITU_TK: str = ""
     # 定时自动抓取开关：个人开发者每月「基础搜索服务」减免额度有限
     # （15 元/月 ≈ 5000 次调用），额度紧张时关掉它，只保留手动触发。
     SCHEDULE_CRAWL_ENABLED: bool = True

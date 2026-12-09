@@ -349,7 +349,8 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
                bank_type: str | None = None, keyword: str | None = None,
                page: int = 1, page_size: int = 20, sort_by: str = "id",
                order: str = "asc", *, log_query: bool = True,
-               has_phone: bool = False, has_hours: bool = False) -> dict:
+               has_phone: bool = False, has_hours: bool = False,
+               source: str | None = None) -> dict:
     """银行列表查询。
 
     ``log_query=False`` 供「一句话查」复用：它自己写一条 query_type='ask' 的日志，
@@ -362,6 +363,8 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
         q = q.filter(Bank.district == district)
     if bank_type:
         q = q.filter(_like_contains(Bank.bank_type, bank_type))
+    if source and source.strip():
+        q = q.filter(Bank.source == source.strip())
     if has_phone:
         q = q.filter(Bank.phone.isnot(None), Bank.phone != "")
     if has_hours:
@@ -394,13 +397,16 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
                      year_min: int | None = None, year_max: int | None = None,
                      keyword: str | None = None, page: int = 1, page_size: int = 20,
                      sort_by: str = "id", order: str = "asc",
-                     *, log_query: bool = True) -> dict:
-    """小区列表查询，支持价格范围、建成年代筛选（``log_query`` 语义同 list_banks）。"""
+                     *, log_query: bool = True,
+                     source: str | None = None) -> dict:
+    """小区列表查询，支持价格范围、建成年代与数据来源筛选（``log_query`` 语义同 list_banks）。"""
     q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
     if district:
         q = q.filter(Community.district == district)
+    if source and source.strip():
+        q = q.filter(Community.source == source.strip())
     if price_min is not None:
         q = q.filter(Community.avg_price >= price_min)
     if price_max is not None:

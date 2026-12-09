@@ -14,15 +14,19 @@ from app.core.config import settings
 
 _REDACTED = "[REDACTED]"
 _AMAP_URL_REDACTED = "[AMAP_URL_REDACTED]"
+_BAIDU_URL_REDACTED = "[BAIDU_URL_REDACTED]"
+_TIANDITU_URL_REDACTED = "[TIANDITU_URL_REDACTED]"
 
-# 整段高德 Web 服务 URL（含 query string）统一替换，避免 URL 里的 key 泄露。
+# 整段高德 / 百度 / 天地图 Web 服务 URL（含 query string）统一替换，避免 key/ak/tk 泄露。
 # 匹配到空白或引号/尖括号等 URL 终止符为止。
 _AMAP_URL_RE = re.compile(r"https?://restapi\.amap\.com/[^\s\"'<>;)]*")
+_BAIDU_URL_RE = re.compile(r"https?://api\.map\.baidu\.com/[^\s\"'<>;)]*")
+_TIANDITU_URL_RE = re.compile(r"https?://api\.tianditu\.gov\.cn/[^\s\"'<>;)]*")
 
 # 敏感查询参数名（长名优先，避免 api_key 被 key 误匹配半截）。
 _PARAM_NAMES = (
     "access_token", "api_key", "apikey", "password", "secret",
-    "signature", "token", "key", "sig", "pwd",
+    "signature", "token", "key", "sig", "pwd", "ak", "tk",
 )
 _PARAM_ALT = "|".join(re.escape(n) for n in sorted(_PARAM_NAMES, key=len, reverse=True))
 # \b 保证参数名是独立词（不会把 monkey= 当成 key=）；值取到 & 或空白/引号为止。
@@ -48,12 +52,18 @@ def redact_text(value) -> str:
     text = value if isinstance(value, str) else str(value)
 
     def _apply(raw: str) -> str:
-        # 1) 整段高德 URL（里面的 key= 会随整段一起消失）
+        # 1) 整段高德 / 百度 / 天地图 URL（里面的 key=/ak=/tk= 会随整段一起消失）
         raw = _AMAP_URL_RE.sub(_AMAP_URL_REDACTED, raw)
-        # 2) settings.AMAP_KEY 字面值（空值不能替换，否则会把空串插满全文）
-        key_value = settings.AMAP_KEY
-        if key_value:
-            raw = raw.replace(key_value, _REDACTED)
+        raw = _BAIDU_URL_RE.sub(_BAIDU_URL_REDACTED, raw)
+        raw = _TIANDITU_URL_RE.sub(_TIANDITU_URL_REDACTED, raw)
+        # 2) settings.AMAP_KEY / BAIDU_MAP_AK / TIANDITU_TK 字面值
+        for secret_val in (
+            settings.AMAP_KEY,
+            getattr(settings, "BAIDU_MAP_AK", ""),
+            getattr(settings, "TIANDITU_TK", ""),
+        ):
+            if secret_val:
+                raw = raw.replace(secret_val, _REDACTED)
         # 3) 其它来源的 key=/token=/api_key= 等敏感参数值
         raw = _SENSITIVE_PARAM_RE.sub(_mask_param, raw)
         return raw

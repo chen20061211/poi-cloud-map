@@ -410,6 +410,7 @@ def _health_response() -> JSONResponse:
             "sources": list(SOURCE_KEYS),
             "amap_enabled": bool(settings.AMAP_KEY) or bool(settings.SEED_CRAWL_MODE),
             "baidu_enabled": bool(getattr(settings, "BAIDU_MAP_AK", "")),
+            "tianditu_enabled": bool(getattr(settings, "TIANDITU_TK", "")),
             "osm_enabled": True,
             "web_crawler_enabled": settings.WEB_CRAWL_ENABLED,
             "schedule_enabled": get_schedule_enabled(),

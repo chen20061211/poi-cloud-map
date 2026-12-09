@@ -9,12 +9,13 @@ from app.core.config import settings
 from app.services.sources.base import SourceInfo
 
 #: 允许出现在 POST /crawl 的 source 参数里的键
-SOURCE_KEYS = ("amap", "baidu", "osm", "web", "seed", "manual")
+SOURCE_KEYS = ("amap", "baidu", "tianditu", "osm", "web", "seed", "manual")
 
 
 def _source_definitions() -> list[SourceInfo]:
     amap_ready = bool(settings.AMAP_KEY) or bool(settings.SEED_CRAWL_MODE)
     baidu_ready = bool(getattr(settings, "BAIDU_MAP_AK", ""))
+    tianditu_ready = bool(getattr(settings, "TIANDITU_TK", ""))
     return [
         SourceInfo(
             key="amap",
@@ -49,6 +50,24 @@ def _source_definitions() -> list[SourceInfo]:
                 "按 baidu:uid 增量去重，复用跨源同名合并与人工核实字段保护",
             ],
             available=baidu_ready,
+            requires_key=True,
+            default=False,
+        ),
+        SourceInfo(
+            key="tianditu",
+            label="国家天地图官方 API",
+            kind="official_api",
+            description=(
+                "对接自然资源部国家地理信息公共服务平台（天地图）地名搜索 V2.0 接口（仅服务端调用），"
+                "按国标行政区划代码与关键词检索；入库前自动执行 CGCS2000 → GCJ-02 坐标纠偏。"
+            ),
+            compliance=[
+                "国家权威测绘公共服务平台官方接口，严格遵守服务端密钥（TK）不暴露给前端约束",
+                "自动执行 CGCS2000 / WGS-84 → GCJ-02 数学纠偏，确保多源叠加零偏移",
+                "单线程串行 + 页间限速 + 请求脱敏，不泄露 TK",
+                "按 tianditu:hotPointID 增量去重，复用跨源同名合并与人工核实字段保护",
+            ],
+            available=tianditu_ready,
             requires_key=True,
             default=False,
         ),
@@ -146,7 +165,10 @@ def validate_source(key: str) -> str:
                          "可改用 osm（开源采集）、web（网页爬虫）或 seed（离线种子）")
     if key == "baidu" and not getattr(settings, "BAIDU_MAP_AK", ""):
         raise ValueError("百度地图源不可用：未配置 BAIDU_MAP_AK；"
-                         "可改用 amap、osm（开源采集）或 web（网页爬虫）")
+                         "可改用 amap、tianditu、osm（开源采集）或 web（网页爬虫）")
+    if key == "tianditu" and not getattr(settings, "TIANDITU_TK", ""):
+        raise ValueError("国家天地图源不可用：未配置 TIANDITU_TK；"
+                         "可改用 amap、baidu、osm（开源采集）或 web（网页爬虫）")
     if key == "web" and not settings.WEB_CRAWL_ENABLED:
         raise ValueError("网页爬虫源已被 WEB_CRAWL_ENABLED=false 禁用")
     return key

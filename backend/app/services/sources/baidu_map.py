@@ -126,17 +126,19 @@ async def crawl_baidu_pages(
         return 0, "未配置百度地图 AK（请在 .env 中设置 BAIDU_MAP_AK）"
 
     city = normalize_city_name(cfg.city or settings.AMAP_CITY)
-    region = (cfg.district or "").strip() or (f"{city}市" if not city.endswith("市") else city)
+    dist_filter = (cfg.district or "").strip()
+    region = f"{city}市" if not city.endswith("市") else city
     default_kw = "银行" if cfg.category == "bank" else "住宅小区"
-    query = (cfg.keyword or "").strip() or default_kw
+    base_kw = (cfg.keyword or "").strip() or default_kw
+    query = f"{dist_filter}{base_kw}" if (dist_filter and dist_filter not in base_kw) else base_kw
     max_pages = max(1, min(int(cfg.max_pages or 10), BAIDU_MAX_PAGES))
     interval_sec = max(REQUEST_INTERVAL, float(cfg.interval_ms or 400) / 1000.0)
 
     if progress:
         progress({
             "progress": 8,
-            "step": f"正在从百度地图（{region}）检索「{query}」…",
-            "log": f"百度地图开放平台采集：region={region} query={query} max_pages={max_pages}（自动 BD-09 → GCJ-02 纠偏）",
+            "step": f"正在从百度地图（{dist_filter or region}）检索「{query}」…",
+            "log": f"百度地图开放平台采集：region={region} district={dist_filter or '全市'} query={query} max_pages={max_pages}（自动 BD-09 → GCJ-02 纠偏）",
         })
 
     total_collected = 0
@@ -162,6 +164,8 @@ async def crawl_baidu_pages(
             for raw in results:
                 poi = item_to_poi(raw, cfg.category, city)
                 if not poi or poi["id"] in seen_ids:
+                    continue
+                if dist_filter and dist_filter not in (poi.get("adname") or "") and dist_filter not in (poi.get("address") or ""):
                     continue
                 seen_ids.add(poi["id"])
                 pois.append(poi)
