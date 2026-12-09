@@ -182,6 +182,29 @@
       >
         {{ pickingSite ? '点击地图选点…' : '选点测算' }}
       </button>
+      <div class="basemap-seg" role="group" aria-label="底图风格切换" title="切换高德底图风格">
+        <button
+          type="button"
+          class="bm-btn"
+          :class="{ on: basemapStyle === 'normal' }"
+          :aria-pressed="basemapStyle === 'normal'"
+          @click="setBasemapStyle('normal')"
+        >标准</button>
+        <button
+          type="button"
+          class="bm-btn"
+          :class="{ on: basemapStyle === 'light' }"
+          :aria-pressed="basemapStyle === 'light'"
+          @click="setBasemapStyle('light')"
+        >浅色</button>
+        <button
+          type="button"
+          class="bm-btn"
+          :class="{ on: basemapStyle === 'satellite' }"
+          :aria-pressed="basemapStyle === 'satellite'"
+          @click="setBasemapStyle('satellite')"
+        >卫星</button>
+      </div>
     </div>
 
     <!-- 选点测算模式提示 -->
@@ -855,6 +878,8 @@ const {
   askStatusText,
   bandStyle,
   bandTitle,
+  basemapStyle,
+  setBasemapStyle,
   box,
   boxing,
   clearNearbyEmphasis,

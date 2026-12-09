@@ -408,6 +408,9 @@ def _health_response() -> JSONResponse:
         "crawl": {
             "mode": "seed" if settings.SEED_CRAWL_MODE else "amap",
             "sources": list(SOURCE_KEYS),
+            "amap_enabled": bool(settings.AMAP_KEY) or bool(settings.SEED_CRAWL_MODE),
+            "baidu_enabled": bool(getattr(settings, "BAIDU_MAP_AK", "")),
+            "osm_enabled": True,
             "web_crawler_enabled": settings.WEB_CRAWL_ENABLED,
             "schedule_enabled": get_schedule_enabled(),
             "price_crawler_enabled": bool(getattr(settings, "PRICE_CRAWL_ENABLED", True)),

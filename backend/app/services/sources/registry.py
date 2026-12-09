@@ -9,11 +9,12 @@ from app.core.config import settings
 from app.services.sources.base import SourceInfo
 
 #: 允许出现在 POST /crawl 的 source 参数里的键
-SOURCE_KEYS = ("amap", "osm", "web", "seed", "manual")
+SOURCE_KEYS = ("amap", "baidu", "osm", "web", "seed", "manual")
 
 
 def _source_definitions() -> list[SourceInfo]:
     amap_ready = bool(settings.AMAP_KEY) or bool(settings.SEED_CRAWL_MODE)
+    baidu_ready = bool(getattr(settings, "BAIDU_MAP_AK", ""))
     return [
         SourceInfo(
             key="amap",
@@ -30,6 +31,24 @@ def _source_definitions() -> list[SourceInfo]:
                 "按 poi_id 增量去重，人工核实字段不被覆盖",
             ],
             available=amap_ready,
+            requires_key=True,
+            default=False,
+        ),
+        SourceInfo(
+            key="baidu",
+            label="百度地图开放平台 API",
+            kind="official_api",
+            description=(
+                "调用百度地图开放平台官方 Place API v2（region 检索），按城市 / 区县 / "
+                "关键词拉取银行与小区 POI；入库前自动执行 BD-09 → GCJ-02 坐标纠偏。"
+            ),
+            compliance=[
+                "使用官方开放 API 与合法 AK，遵守服务商调用频次与日配额",
+                "自动执行 BD-09 → GCJ-02 数学纠偏，与高德底图坐标基准一致",
+                "单线程串行 + 页间限速 + 请求脱敏，不泄露 AK",
+                "按 baidu:uid 增量去重，复用跨源同名合并与人工核实字段保护",
+            ],
+            available=baidu_ready,
             requires_key=True,
             default=False,
         ),
@@ -124,7 +143,10 @@ def validate_source(key: str) -> str:
         raise ValueError(f"未知数据源：{key}（可选 {', '.join(SOURCE_KEYS)}）")
     if key == "amap" and not (settings.AMAP_KEY or settings.SEED_CRAWL_MODE):
         raise ValueError("高德源不可用：未配置 AMAP_KEY，且未开启 SEED_CRAWL_MODE；"
-                         "可改用 web（网页爬虫）或 seed（离线种子）")
+                         "可改用 osm（开源采集）、web（网页爬虫）或 seed（离线种子）")
+    if key == "baidu" and not getattr(settings, "BAIDU_MAP_AK", ""):
+        raise ValueError("百度地图源不可用：未配置 BAIDU_MAP_AK；"
+                         "可改用 amap、osm（开源采集）或 web（网页爬虫）")
     if key == "web" and not settings.WEB_CRAWL_ENABLED:
         raise ValueError("网页爬虫源已被 WEB_CRAWL_ENABLED=false 禁用")
     return key
@@ -145,7 +167,8 @@ def as_payload() -> dict:
         ],
         "default": "web",
         "note": (
-            "系统同时支持官方 API 采集、合规网页爬虫、离线演示种子与人工录入四类来源；"
+            "系统支持高德官方 API、百度地图开放平台 API、OpenStreetMap 开源采集、"
+            "合规网页爬虫（含独立房价凭证采集）、离线演示种子与人工录入多源融合；"
             "网页爬虫默认使用随仓库分发的离线镜像，切换真实公开页面需同时配置目标与域名白名单。"
         ),
     }

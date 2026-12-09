@@ -80,7 +80,42 @@
 
     <!-- 数据采集控制台：来源可配置 / 手动与自动触发 / 过程与内容可见 -->
     <div v-show="showSection('crawl')" class="panel" data-section="crawl">
-      <h4>数据采集控制台</h4>
+      <div class="crawl-panel-head">
+        <h4>数据采集控制台</h4>
+        <span v-if="availableCrawlerSources > 0" class="multi-src-pill" title="已接入并可用的合法合规数据采集链路数量">
+          多源合规 · {{ availableCrawlerSources }} 个可用采集源
+        </span>
+      </div>
+
+      <!-- 多源合规采集概览条：实时聚合各数据源入库量，点击卡片可快速切换数据源 -->
+      <div v-if="sourceStats.length" class="source-overview" role="list" aria-label="多源采集覆盖概览">
+        <button
+          v-for="st in sourceStats"
+          :key="st.key"
+          type="button"
+          class="src-stat-card"
+          :class="{
+            active: selectedSource === st.key,
+            muted: !st.available,
+            clickable: st.available && st.key !== 'price_web' && st.key !== 'manual',
+          }"
+          :title="st.available ? `${st.label}：已入库 ${st.total_records} 条${st.last_crawl_at ? '，最近采集 ' + fmtTime(st.last_crawl_at) : ''}` : `${st.label}：尚未配置密钥或已禁用`"
+          @click="pickSourceFromCard(st)"
+        >
+          <div class="ssc-top">
+            <span class="ssc-dot" :class="{ on: st.available }" aria-hidden="true"></span>
+            <span class="ssc-name">{{ st.label }}</span>
+          </div>
+          <div class="ssc-nums">
+            <strong class="mono">{{ st.total_records }}</strong>
+            <span class="ssc-unit">{{ st.key === 'price_web' ? '条凭证' : '条 POI' }}</span>
+          </div>
+          <div class="ssc-foot">
+            <span>{{ st.available ? (st.task_count > 0 ? `${st.task_count} 次任务` : '已就绪') : '待配置' }}</span>
+          </div>
+        </button>
+      </div>
+
       <div class="crawl-controls">
         <select v-model="selectedSource" class="inp sel" aria-label="数据源" @change="onSourceChange">
           <option v-for="s in sources" :key="s.key" :value="s.key" :disabled="!s.available">
@@ -261,7 +296,7 @@ import AdminEditsPanel from '../components/admin/AdminEditsPanel.vue'
 import AdminInactivePanel from '../components/admin/AdminInactivePanel.vue'
 import PriceCrawlPanel from './PriceCrawlPanel.vue'
 import {
-  triggerCrawl, listCrawlTasks, listCrawlSources, getCrawlTask,
+  triggerCrawl, listCrawlTasks, listCrawlSources, getCrawlSourceStats, getCrawlTask,
   getCrawlSchedule, setCrawlSchedule,
   setAdminToken, getAdminToken,
   retryCrawlTask, cancelCrawlTask, getCrawlItems,
@@ -271,6 +306,7 @@ import {
 const props = defineProps({
   initialGroup: { type: String, default: '' },
   initialSource: { type: String, default: '' },
+  authMode: { type: String, default: '' },
 })
 const emit = defineEmits(['token-changed'])
 
@@ -285,7 +321,8 @@ function showSection(sectionKey) {
 }
 
 // 部署端开启匿名演示（auth=demo）时不需要令牌，只读提示条不该出现
-const authMode = ref('')
+const authMode = ref(props.authMode || '')
+watch(() => props.authMode, (m) => { if (m) authMode.value = m })
 const showReadonlyBanner = computed(() => !tokenSaved.value && authMode.value !== 'demo')
 async function loadAuthMode() {
   try {
@@ -307,6 +344,8 @@ const inactivePanelRef = ref(null)
 const { currentCity } = useCity()
 const crawlCategory = ref('bank')
 const sources = ref([])
+const sourceStats = ref([])
+const availableCrawlerSources = ref(0)
 const selectedSource = ref(props.initialSource || 'web')
 watch(() => props.initialSource, (s) => { if (s) selectedSource.value = s })
 const crawlCity = ref('')
@@ -447,6 +486,7 @@ let destroyed = false
 onMounted(() => {
   loadAuthMode()
   loadSources()
+  loadSourceStats()
   loadSchedule()
   loadTasks()
   setupSectionSpy()
@@ -545,6 +585,35 @@ async function loadSources() {
   } catch (e) {
     showToast('error', '数据源清单加载失败：' + describeError(e))
   }
+}
+
+async function loadSourceStats() {
+  try {
+    const res = await getCrawlSourceStats()
+    sourceStats.value = Array.isArray(res?.items) ? res.items : []
+    availableCrawlerSources.value = Number(res?.available_crawler_sources || 0)
+  } catch {
+    sourceStats.value = []
+    availableCrawlerSources.value = 0
+  }
+}
+
+function pickSourceFromCard(item) {
+  if (!item) return
+  if (item.key === 'price_web') {
+    scrollToSection('prices')
+    return
+  }
+  if (item.key === 'manual') {
+    activeGroup.value = 'review'
+    return
+  }
+  if (!item.available) {
+    showToast('info', `${item.label} 暂不可用，请先在服务端 .env 配置对应密钥`)
+    return
+  }
+  selectedSource.value = item.key
+  onSourceChange()
 }
 
 async function loadSchedule() {
@@ -783,6 +852,7 @@ function saveAdminToken() {
 }
 
 function refreshAdminData() {
+  loadSourceStats()
   loadTasks()
   loadSchedule()
   globalCfgRef.value?.reload()
@@ -1067,6 +1137,101 @@ function onAdminTokenSaved() {
 .adv-crawl[open] > summary {
   margin-bottom: 10px;
   color: var(--brand);
+}
+
+.crawl-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.crawl-panel-head h4 {
+  margin: 0;
+}
+.multi-src-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+}
+.source-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.src-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+}
+.src-stat-card:hover {
+  border-color: var(--brand);
+  background: var(--brand-50);
+}
+.src-stat-card.active {
+  border-color: var(--brand);
+  background: var(--brand-50);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+.src-stat-card.muted {
+  opacity: 0.65;
+  background: var(--surface-muted);
+}
+.ssc-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ssc-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+.ssc-dot.on {
+  background: #10b981;
+}
+.ssc-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssc-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.ssc-nums strong {
+  font-size: 16px;
+  color: var(--t1);
+}
+.ssc-unit {
+  font-size: 11px;
+  color: var(--t3);
+}
+.ssc-foot {
+  font-size: 11px;
+  color: var(--t3);
 }
 
 @media (max-width: 768px) {

@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 
 _PI = math.pi
+_X_PI = math.pi * 3000.0 / 180.0
 _A = 6378245.0              # Krasovsky 1940 长半轴
 _EE = 0.00669342162296594323  # 偏心率平方
 
@@ -66,3 +67,20 @@ def wgs84_to_gcj02(lng: float, lat: float) -> tuple[float, float]:
     dlat = (dlat * 180.0) / ((_A * (1.0 - _EE)) / (magic * sqrtmagic) * _PI)
     dlng = (dlng * 180.0) / (_A / sqrtmagic * math.cos(radlat) * _PI)
     return round(lng + dlng, 6), round(lat + dlat, 6)
+
+
+def bd09_to_gcj02(lng: float, lat: float) -> tuple[float, float]:
+    """将百度地图 BD-09 经纬度转换为高德底图使用的 GCJ-02 经纬度。
+
+    百度地图开放平台 Place API v2 默认返回 BD-09 坐标，入库前统一转为 GCJ-02，
+    与高德 API 及经纠偏后的 OSM 坐标保持同一基准，避免多源点位叠加漂移。
+    """
+    if out_of_china(lng, lat):
+        return round(lng, 6), round(lat, 6)
+    x = lng - 0.0065
+    y = lat - 0.006
+    z = math.sqrt(x * x + y * y) - 0.00002 * math.sin(y * _X_PI)
+    theta = math.atan2(y, x) - 0.000003 * math.cos(x * _X_PI)
+    gcj_lng = z * math.cos(theta)
+    gcj_lat = z * math.sin(theta)
+    return round(gcj_lng, 6), round(gcj_lat, 6)

@@ -86,7 +86,7 @@ def test_sources_endpoint_declares_four_sources_and_compliance(client):
     resp = c.get("/api/poi/crawl/sources")
     assert resp.status_code == 200
     data = resp.json()
-    assert [x["key"] for x in data["items"]] == ["amap", "osm", "web", "seed", "manual"]
+    assert [x["key"] for x in data["items"]] == ["amap", "baidu", "osm", "web", "seed", "manual"]
     assert data["default"] == "web"
     web = next(x for x in data["items"] if x["key"] == "web")
     assert web["kind"] == "web_crawler"

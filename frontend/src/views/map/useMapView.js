@@ -94,6 +94,39 @@ let searchTimer = null
 // 图层默认关闭：首屏不加载任何点位，避免一进页面就渲染大量 Marker 卡顿，
 // 用户按需点开「银行」「小区」按钮才加载对应图层。
 const layers = reactive({ bank: false, community: false })
+// 底图风格：normal（标准高德）/ light（浅色选址底图，突出热力与网点）/ satellite（卫星影像+路网）
+const basemapStyle = ref('normal')
+let satelliteLayers = null
+
+function clearSatelliteLayers() {
+  if (!map || !satelliteLayers) return
+  try {
+    if (typeof map.remove === 'function') map.remove(satelliteLayers)
+  } catch { /* ignore */ }
+  satelliteLayers = null
+}
+
+function setBasemapStyle(mode) {
+  const next = ['normal', 'light', 'satellite'].includes(mode) ? mode : 'normal'
+  basemapStyle.value = next
+  if (!map) return
+  if (next === 'satellite') {
+    if (!satelliteLayers && window.AMap?.TileLayer?.Satellite) {
+      const sat = new window.AMap.TileLayer.Satellite()
+      const list = [sat]
+      if (window.AMap?.TileLayer?.RoadNet) {
+        list.push(new window.AMap.TileLayer.RoadNet())
+      }
+      satelliteLayers = list
+      if (typeof map.add === 'function') map.add(satelliteLayers)
+    }
+    return
+  }
+  clearSatelliteLayers()
+  if (typeof map.setMapStyle === 'function') {
+    map.setMapStyle(next === 'light' ? 'amap://styles/whitesmoke' : 'amap://styles/normal')
+  }
+}
 // anchor='panel' 表示这张卡是从周边列表点开的（贴在面板旁、不随图钉坐标漂移）
 const popup = reactive({ visible: false, type: 'bank', data: {}, style: {}, anchor: 'point' })
 let popupOpenedAt = 0 // 打开时间戳：忽略 AMap 图钉点击冒泡到 document 的那一次 click
@@ -1428,6 +1461,8 @@ function retry() {
     toggleBoxSelect,
     toggleHeatmap,
     toggleLayer,
+    basemapStyle,
+    setBasemapStyle,
     updateHeatmap,
     updating,
     view,

@@ -79,7 +79,7 @@ from app.services.crawl_normalizer import (
     normalize_bank,
     normalize_community,
 )
-from app.services.sources import osm_overpass, web_crawler
+from app.services.sources import baidu_map, osm_overpass, web_crawler
 from app.services.sources.base import CrawlConfig
 from app.services.sources.registry import get_source
 
@@ -733,6 +733,63 @@ async def _crawl_osm(db: Session, cfg: CrawlConfig,
     return total, new, err
 
 
+async def _crawl_baidu(db: Session, cfg: CrawlConfig,
+                       prog: CrawlProgress) -> tuple[int, int, str]:
+    """百度地图开放平台 Place v2 采集：拉取 → BD-09→GCJ-02 纠偏 → 统一清洗入库。"""
+    total = 0
+    new = 0
+    seen_ids: set[str] = set()
+    protected_fields = _resolve_protected_fields(db, cfg.category)
+    task_id = _current_task_id()
+
+    def on_page(page):
+        nonlocal total, new
+        if task_id is not None and is_cancelled(task_id):
+            page.pois = []
+            return
+        for poi in page.pois:
+            item = (_normalize_bank(poi) if cfg.category == "bank"
+                    else _normalize_community(poi))
+            pid = item["poi_id"]
+            if not pid:
+                result = {"action": "invalid", "changes": [],
+                          "reason": "缺少 poi_id，清洗后无法识别该条目"}
+                _item_stats()["invalid"] += 1
+                _write_crawl_item(db, task_id, page, cfg, poi, item, result)
+                continue
+            if pid in seen_ids:
+                result = {"action": "skipped", "changes": [],
+                          "reason": "同批次内 poi_id 重复，已跳过"}
+                _item_stats()["skipped"] += 1
+                _write_crawl_item(db, task_id, page, cfg, poi, item, result)
+                continue
+            seen_ids.add(pid)
+            result = _merge_item(db, item, cfg.category, protected_fields)
+            if result["action"] == "inserted":
+                new += 1
+            _write_crawl_item(db, task_id, page, cfg, poi, item, result)
+        total += len(page.pois)
+        try:
+            db.commit()
+        except IntegrityError as e:  # noqa: BLE001
+            db.rollback()
+            logger.warning("百度地图抓取本页写入冲突，已跳过: %s", e)
+
+    def progress(payload):
+        prog.update(
+            progress=payload.get("progress"),
+            step=payload.get("step"),
+            items=payload.get("items"),
+            log=payload.get("log"),
+            total=total, new=new,
+        )
+
+    _, err = await baidu_map.crawl_baidu_pages(cfg, on_page, progress)
+    if protected_fields is PROTECTION_UNAVAILABLE:
+        err = (err + " | " if err else "") + PROTECTION_UNAVAILABLE_REASON
+    return total, new, err
+
+
 def run_crawl(category: str, city: str | None = None, district: str | None = None,
               keyword: str | None = None, trigger_type: str = "manual",
               source: str = "amap", max_pages: int = 20,
@@ -849,6 +906,14 @@ def run_crawl(category: str, city: str | None = None, district: str | None = Non
                     if osm_err:
                         errors.append(osm_err)
                     labels = [f"osm:{city}:{cfg.category}"]
+                elif cfg.source == "baidu":
+                    # 百度地图开放平台 Place v2 采集：自动 BD-09 → GCJ-02 纠偏
+                    prog.update(step=f"正在从百度地图开放平台采集 {city}…",
+                                log=f"开始百度地图采集：city={city} category={cfg.category}")
+                    total, new, baidu_err = asyncio.run(_crawl_baidu(_db, cfg, prog))
+                    if baidu_err:
+                        errors.append(baidu_err)
+                    labels = [f"baidu:{city}:{cfg.category}"]
                 else:
                     # 官方 API / 离线种子：原有抓取计划，保持零回归
                     # - 指定 keyword（反馈触发）→ 单次定向抓取

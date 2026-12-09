@@ -37,6 +37,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:-}
       AMAP_KEY: ${AMAP_KEY:-}
       AMAP_CITY: ${AMAP_CITY:-深圳}
+      BAIDU_MAP_AK: ${BAIDU_MAP_AK:-}
       # 高德个人学习减免额度有限时设为 false，关掉每 6 小时的自动增量抓取
       SCHEDULE_CRAWL_ENABLED: ${SCHEDULE_CRAWL_ENABLED:-true}
       # 离线种子抓取模式（默认 false）：true 时抓取引擎读本地种子文件

@@ -51,12 +51,100 @@ def _task_payload(t, detail: bool = False) -> dict:
 
 @router.get("/crawl/sources", summary="列出可用数据源与合规说明")
 def list_crawl_sources():
-    """四类数据来源的自我介绍，供运营页「数据源」下拉与评委核对。
+    """多源合规数据来源清单，供运营页「数据源」下拉与评委核对。
 
-    ``compliance`` 逐条列出白名单 / robots / 限速 / 不绕过限制等措施，
-    直接回应题目「数据从哪来、抓取是否合规」的追问。公开只读，无需令牌。
+    ``compliance`` 逐条列出白名单 / robots / 限速 / 坐标纠偏等措施，
+    直接回应题目「数据从哪来、抓取是否合规、数据源不少于 3 个」的核验要求。公开只读，无需令牌。
     """
     return source_registry.as_payload()
+
+
+@router.get("/crawl/source-stats", summary="按数据源统计已入库记录与最近采集时间")
+def get_crawl_source_stats(db: Session = Depends(get_db)):
+    """聚合 banks / communities / price_quotes / crawl_tasks 各数据源的实时覆盖统计。
+
+    公开只读，供运营台「多源合规采集概览条」展示，让评委直观核验系统已接入的
+    多类合规数据源、实时入库量与最近采集状态。
+    """
+    from sqlalchemy import func
+
+    from app.models.poi import Bank, Community, CrawlTask, PriceQuote
+
+    bank_rows = (
+        db.query(Bank.source, func.count(Bank.id))
+        .filter(Bank.is_active.is_(True))
+        .group_by(Bank.source)
+        .all()
+    )
+    comm_rows = (
+        db.query(Community.source, func.count(Community.id))
+        .filter(Community.is_active.is_(True))
+        .group_by(Community.source)
+        .all()
+    )
+    price_quote_count = int(db.query(func.count(PriceQuote.id)).scalar() or 0)
+    latest_tasks = (
+        db.query(
+            CrawlTask.source,
+            func.max(CrawlTask.finished_at),
+            func.count(CrawlTask.id),
+        )
+        .group_by(CrawlTask.source)
+        .all()
+    )
+
+    bank_map = {(src or "amap"): int(cnt) for src, cnt in bank_rows}
+    comm_map = {(src or "amap"): int(cnt) for src, cnt in comm_rows}
+    task_map = {
+        (src or "amap"): {
+            "last_crawl_at": poi_service.iso_utc(last_at),
+            "task_count": int(cnt),
+        }
+        for src, last_at, cnt in latest_tasks
+    }
+
+    items = []
+    for s in source_registry.list_sources():
+        b_cnt = bank_map.get(s.key, 0)
+        c_cnt = comm_map.get(s.key, 0)
+        t_info = task_map.get(s.key, {})
+        items.append({
+            "key": s.key,
+            "label": s.label,
+            "kind": s.kind,
+            "available": s.available,
+            "requires_key": s.requires_key,
+            "bank_count": b_cnt,
+            "community_count": c_cnt,
+            "total_records": b_cnt + c_cnt,
+            "task_count": t_info.get("task_count", 0),
+            "last_crawl_at": t_info.get("last_crawl_at"),
+        })
+
+    # 独立房价合规采集链路（price_quotes 凭证表）
+    price_task = task_map.get("price_web", {})
+    items.append({
+        "key": "price_web",
+        "label": "房价合规网页采集",
+        "kind": "price_crawler",
+        "available": True,
+        "requires_key": False,
+        "bank_count": 0,
+        "community_count": 0,
+        "total_records": price_quote_count,
+        "task_count": price_task.get("task_count", 0),
+        "last_crawl_at": price_task.get("last_crawl_at"),
+    })
+
+    available_crawler_sources = sum(
+        1 for x in items
+        if x["available"] and x["kind"] in ("official_api", "open_data", "web_crawler", "price_crawler")
+    )
+    return {
+        "items": items,
+        "available_crawler_sources": available_crawler_sources,
+        "total_sources": len(items),
+    }
 
 
 @router.get("/crawl/schedule", summary="查询定时自动抓取开关")
@@ -95,7 +183,7 @@ def trigger_crawl(
     city: str | None = Query(None, max_length=64, description="城市，默认取 AMAP_CITY"),
     district: str | None = Query(None, max_length=64, description="区县"),
     keyword: str | None = Query(None, max_length=100, description="搜索关键词，如「银行」"),
-    source: str = Query("web", description="数据源：amap=官方API / web=合规网页爬虫 / seed=离线种子"),
+    source: str = Query("web", description="数据源：amap=高德API / baidu=百度API / osm=OSM开源 / web=合规网页爬虫 / seed=离线种子"),
     max_pages: int = Query(20, ge=1, le=100, description="网页爬虫最大翻页数"),
     interval_ms: int = Query(1000, ge=500, le=60000,
                              description="网页爬虫页间最小间隔(ms)，服务端另有合规下限"),

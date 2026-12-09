@@ -147,9 +147,14 @@ export function listCrawlTasks() {
   return http.get('/poi/crawl/tasks').then((r) => r.data)
 }
 
-// 四类数据来源清单 + 逐条合规说明（公开只读，界面「数据源」下拉）
+// 多源合规数据来源清单 + 逐条合规说明（公开只读，界面「数据源」下拉）
 export function listCrawlSources() {
   return http.get('/poi/crawl/sources').then((r) => r.data)
+}
+
+// 按数据源聚合的实时入库量与最近采集时间（公开只读，供运营台多源概览条展示）
+export function getCrawlSourceStats() {
+  return http.get('/poi/crawl/source-stats').then((r) => r.data)
 }
 
 // 单个任务的实时进度、当前步骤、抓到的 POI 名称、逐页合规日志与本次配置。
