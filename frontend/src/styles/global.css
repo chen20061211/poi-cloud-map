@@ -238,6 +238,22 @@ table {
   border-radius: 4px;
 }
 
+/* 共用加载转圈 */
+.spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--brand);
+  animation: spin 0.8s linear infinite;
+  vertical-align: -2px;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 /* 自定义滚动条：纤细克制，贴合桌面 GIS 浮层气质 */
 ::-webkit-scrollbar {
   width: 6px;

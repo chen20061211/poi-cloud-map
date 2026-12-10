@@ -191,29 +191,6 @@
       >
         {{ pickingSite ? '点击地图选点…' : '选点测算' }}
       </button>
-      <div class="basemap-seg" role="group" aria-label="底图风格切换" title="切换高德底图风格">
-        <button
-          type="button"
-          class="bm-btn"
-          :class="{ on: basemapStyle === 'normal' }"
-          :aria-pressed="basemapStyle === 'normal'"
-          @click="setBasemapStyle('normal')"
-        >标准</button>
-        <button
-          type="button"
-          class="bm-btn"
-          :class="{ on: basemapStyle === 'light' }"
-          :aria-pressed="basemapStyle === 'light'"
-          @click="setBasemapStyle('light')"
-        >浅色</button>
-        <button
-          type="button"
-          class="bm-btn"
-          :class="{ on: basemapStyle === 'satellite' }"
-          :aria-pressed="basemapStyle === 'satellite'"
-          @click="setBasemapStyle('satellite')"
-        >卫星</button>
-      </div>
     </div>
 
     <!-- 选点测算模式提示 -->
@@ -226,8 +203,9 @@
       拖动鼠标框选片区，松开即生成选址快评（按 Esc 或再次点击「框选评估」取消）
     </div>
 
-    <!-- 热力图图例（支持切换：小区均价热力 ↔ 银行网点密度热力） -->
-    <div v-if="showHeatmap" class="heatmap-legend">
+    <!-- 热力图图例（支持切换：小区均价热力 ↔ 银行网点密度热力，200ms 淡入淡出） -->
+    <Transition name="hm-fade">
+      <div v-if="showHeatmap" class="heatmap-legend">
       <div class="hm-tabs" role="group" aria-label="热力图维度切换">
         <button
           type="button"
@@ -256,7 +234,8 @@
         <span>高</span>
       </div>
       <div class="legend-unit">{{ heatmapMode === 'bank' ? '口径：网点空间聚集度' : '单位：万元/㎡' }}</div>
-    </div>
+      </div>
+    </Transition>
 
     <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
     <div v-if="mapHint && !pageError && !loading" class="map-hint" role="status">
@@ -826,6 +805,54 @@
       <span v-if="lodThinned" class="lod-chip">代表点 · 放大看全量</span>
     </div>
 
+    <!-- 右下角底图风格切换器：折叠胶囊 + 向上展开菜单，紧邻缩放滑块 -->
+    <div ref="basemapEl" class="basemap-dock">
+      <div
+        v-if="basemapMenuOpen"
+        class="basemap-pop"
+        role="group"
+        aria-label="底图风格切换"
+      >
+        <div class="bm-pop-title">底图风格</div>
+        <button
+          v-for="opt in BASEMAP_OPTIONS"
+          :key="opt.key"
+          type="button"
+          class="bm-opt"
+          :class="{ on: basemapStyle === opt.key }"
+          :aria-pressed="basemapStyle === opt.key"
+          @click="pickBasemapStyle(opt.key)"
+        >
+          <span class="bm-swatch" :class="'sw-' + opt.key" aria-hidden="true"></span>
+          <span class="bm-opt-text">
+            <strong>{{ opt.label }}</strong>
+            <small>{{ opt.desc }}</small>
+          </span>
+          <svg v-if="basemapStyle === opt.key" class="bm-check" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="basemap-trigger"
+        :class="{ open: basemapMenuOpen }"
+        :aria-expanded="basemapMenuOpen"
+        aria-haspopup="true"
+        aria-label="切换底图风格"
+        title="切换地图底图风格（浅色 / 标准 / 卫星）"
+        @click.stop="basemapMenuOpen = !basemapMenuOpen"
+      >
+        <svg class="bm-ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3 3 8l9 5 9-5-9-5ZM3 13l9 5 9-5M3 17.5l9 5 9-5" />
+        </svg>
+        <span class="bm-cur">{{ currentBasemapLabel }}</span>
+        <svg class="bm-caret" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 7.5 6 4.5l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </div>
+
     <!-- 右侧可拖动缩放滑块：拖动滑块实时缩放，滚轮/双击缩放时滑块反向跟随 -->
     <div class="zoom-slider" role="group" aria-label="缩放控制">
       <button class="zs-btn" title="放大" aria-label="放大" @click="zoomBy(1)">+</button>
@@ -971,6 +998,20 @@ const edit = ref({ open: false, targetType: 'bank', item: {} })
 const hasAdminToken = ref(!!getAdminToken())
 const quickOpen = ref(false)
 const searchInpEl = ref(null)
+const BASEMAP_OPTIONS = [
+  { key: 'light', label: '浅色', desc: '素雅底图 · 突出点位热力' },
+  { key: 'normal', label: '标准', desc: '高德常规 · 完整路网地标' },
+  { key: 'satellite', label: '卫星', desc: '航拍影像 · 叠加路网标注' },
+]
+const basemapMenuOpen = ref(false)
+const basemapEl = ref(null)
+const currentBasemapLabel = computed(
+  () => BASEMAP_OPTIONS.find((o) => o.key === basemapStyle.value)?.label || '浅色',
+)
+function pickBasemapStyle(mode) {
+  setBasemapStyle(mode)
+  basemapMenuOpen.value = false
+}
 const { currentCity, currentDistricts, currentCityMeta } = useCity()
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 // 评分基准来自统计接口的真实全市聚合值；取不到时评分区自动按可用因子重分配权重，不编数据。
@@ -1253,6 +1294,10 @@ async function onCopyPopup(targetType, item) {
 }
 
 function onGlobalSlashKey(e) {
+  if (e.key === 'Escape' && basemapMenuOpen.value) {
+    basemapMenuOpen.value = false
+    return
+  }
   if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
   const tag = (e.target && e.target.tagName) || ''
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
@@ -1263,6 +1308,9 @@ function onGlobalSlashKey(e) {
 function onDocClickCloseQuick(e) {
   if (quickOpen.value && searchEl.value && !searchEl.value.contains(e.target)) {
     quickOpen.value = false
+  }
+  if (basemapMenuOpen.value && basemapEl.value && !basemapEl.value.contains(e.target)) {
+    basemapMenuOpen.value = false
   }
 }
 
