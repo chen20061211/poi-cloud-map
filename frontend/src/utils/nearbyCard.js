@@ -53,3 +53,28 @@ export function panelPopupPosition(container, panel, cardWidth = 300, cardHeight
     top: Math.round(clamp(top, edge, maxTop)),
   }
 }
+
+/**
+ * 图钉点开的信息卡摆位（F3）：按卡片实测尺寸钳制，而非固定 300×150。
+ *
+ * 旧实现按 `w-300 / h-150` 钳制，但小区卡实际可达 344px 宽、350–450px 高，
+ * 近底边点位的卡片底部按钮会被推出视口且无法滚动到。
+ * 调用方传入卡片的 offsetWidth/offsetHeight（未量到时用 CSS 上限 344 与
+ * 经验高度 400 兜底）；卡片默认摆在图钉右下方（+16, -24），再整体钳制进容器。
+ * 卡片比容器还高时 top 取 8，卡片自身的 max-height + overflow-y:auto 接管滚动。
+ */
+export function clampPopupPosition(point, container, card = {}) {
+  const edge = 8
+  const cardWidth = Number.isFinite(card.width) && card.width > 0 ? card.width : 344
+  const cardHeight = Number.isFinite(card.height) && card.height > 0 ? card.height : 400
+  const w = container?.width || 0
+  const h = container?.height || 0
+  if (!w || !h) return { left: edge, top: edge }
+  const maxLeft = Math.max(w - cardWidth - edge, edge)
+  const maxTop = Math.max(h - cardHeight - edge, edge)
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(hi, lo)))
+  return {
+    left: Math.round(clamp(point.x + 16, edge, maxLeft)),
+    top: Math.round(clamp(point.y - 24, edge, maxTop)),
+  }
+}

@@ -2,14 +2,16 @@
   <div class="list-view">
     <!-- 筛选栏 -->
     <div class="filter-bar">
-      <div class="tabs" role="tablist" aria-label="数据类型切换">
-        <button class="tab" :class="{ on: type === 'bank' }" :aria-pressed="type === 'bank'" role="tab" @click="switchType('bank')">银行网点</button>
-        <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" @click="switchType('community')">小区</button>
+      <div class="tabs" role="tablist" aria-label="数据类型切换" @keydown="onTabsKeydown">
+        <button class="tab" :class="{ on: type === 'bank' }" :aria-pressed="type === 'bank'" role="tab" aria-controls="list-panel" @click="switchType('bank')">银行网点</button>
+        <button class="tab" :class="{ on: type === 'community' }" :aria-pressed="type === 'community'" role="tab" aria-controls="list-panel" @click="switchType('community')">小区</button>
         <button
           type="button"
           class="tab fav-filter-tab"
           :class="{ on: onlyFavorites }"
           :aria-pressed="onlyFavorites"
+          role="tab"
+          aria-controls="list-panel"
           title="只查看已收藏的候选网点或小区"
           @click="onlyFavorites = !onlyFavorites"
         >
@@ -40,6 +42,8 @@
         >
           导出{{ district ? district : currentCity }}全部 CSV
         </a>
+        <!-- G16：导出范围只写在 title 里不够，页面上直接写明是全量导出 -->
+        <span class="export-note">按城市/区县全量导出，非仅当前筛选结果</span>
         <button
           v-if="canManage"
           type="button"
@@ -131,6 +135,8 @@
           {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
         </button>
       </div>
+      <!-- G8：数字筛选校验失败的行内提示（不发请求） -->
+      <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
     </div>
 
     <!-- 首次使用一次性引导条（介绍候选收藏与横向对比，点「知道了」后持久化关闭） -->
@@ -146,6 +152,8 @@
       <span class="guide-tag">{{ manageMode ? '管理模式' : '快捷提示' }}</span>
       <span v-if="!manageMode">可按区县、价格、年代筛选排序；点击卡片「在地图上查看」可直达定位，发现信息有误可直接点「纠错 / 补充」。</span>
       <span v-else>已展开管理操作：支持勾选多条<strong>批量停用</strong>或<strong>导出选中</strong>，以及单条<strong>直接编辑</strong>（逐字段留痕）与 CSV 批量导入。</span>
+      <!-- G7：收藏态下说明筛选条件同样生效 -->
+      <span v-if="favFilterActive">收藏模式：仅显示本地收藏，已按上方筛选条件过滤。</span>
     </div>
 
     <!-- 批量操作条：仅管理编辑模式展开，减少普通用户的视觉噪音 -->
@@ -191,7 +199,7 @@
     </div>
 
     <!-- 列表 -->
-    <div class="card-list" role="list" :aria-label="type === 'bank' ? '银行网点列表' : '小区列表'">
+    <div id="list-panel" class="card-list" role="list" :aria-label="type === 'bank' ? '银行网点列表' : '小区列表'">
       <!-- 加载骨架 -->
       <template v-if="loading">
         <div v-for="n in 3" :key="n" class="card skeleton" aria-hidden="true">
@@ -406,7 +414,7 @@
 
     <!-- 反馈弹窗 -->
     <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
-      <div class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`">
+      <div ref="feedbackDialogEl" class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`" tabindex="-1">
         <h4>纠错 / 补充：{{ feedback.item.name }}</h4>
         <label>字段</label>
         <select v-model="feedback.field" class="inp" aria-label="纠错字段">
@@ -434,7 +442,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   fetchBanks, fetchCommunities, submitCorrection, exportUrl, setPoiActive, getAdminToken,
 } from '../api/poi.js'
@@ -444,6 +452,8 @@ import { useToast } from '../composables/useToast.js'
 import { useCity } from '../composables/useCity.js'
 import { useFavorites } from '../composables/useFavorites.js'
 import { toCsv, downloadCsv } from '../utils/csvExport.js'
+import { validateNumberFilters, filterFavoriteItems } from '../utils/listFilters.js'
+import { getFocusable, nextFocusIndex } from '../utils/focusTrap.js'
 import {
   chunk, summarizeBatch, batchErrorText, progressLabel, DEFAULT_BATCH_SIZE,
 } from '../utils/batchOps.js'
@@ -479,6 +489,10 @@ function syncAdminToken() {
 }
 const items = ref([])
 const total = ref(0)
+// P2：同筛选翻页时总数不变，不必每页都让后端 COUNT(*) 一次。
+// 记录上次「算过总数」的那组筛选；只有第 1 页或筛选变了才传 with_total=true，
+// 其余翻页传 false，后端回 total=-1，前端沿用上次的总数。
+let lastListFilterKey = ''
 const page = ref(1)
 const pageSize = 20
 const keyword = ref('')
@@ -489,6 +503,7 @@ const priceMin = ref('')
 const priceMax = ref('')
 const yearMin = ref('')
 const yearMax = ref('')
+const filterError = ref('') // G8：数字筛选校验失败时的行内提示（不发请求）
 const sortBy = ref('')
 const order = ref('asc')
 
@@ -496,8 +511,11 @@ const { currentCity, currentCityMeta, currentDistricts: DISTRICTS, selectCity } 
 
 // 城市级参考均价（仅非深圳等已登记城市有）：明确标「城市口径」，不给单个小区标价。
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
-// 非深圳城市若当前页小区均无逐小区价格，置灰价格区间筛选，避免用户填了条件查出空结果
-const hasCommunityPrices = computed(() => !cityPriceRef.value || items.value.some((it) => it.avg_price != null))
+// G9：不要再按「当前页 20 条」抽样决定价格输入是否禁用——第一页恰好无价
+// 时输入会被禁用，即使后页有价；翻页/改排序还会改变禁用状态。
+// 没有廉价的「全城有价」数据源时，价格输入一律可用：无价城市填了条件
+// 也只是查出空结果，不会误导；title/placeholder 已说明城市参考口径。
+const hasCommunityPrices = computed(() => true)
 const activeMoreFilterCount = computed(() => {
   const vals = type.value === 'bank'
     ? [bankType.value, sourceFilter.value, sortBy.value]
@@ -569,10 +587,25 @@ function toggleHasHours() {
 const favCountForType = computed(() => favorites.value.filter((f) => f.type === type.value).length)
 // 修复跨页收藏 Bug：开启「我的收藏」时直接渲染本地持久化的全量收藏快照，
 // 即使收藏的点位在第 5 页或其他城市也能立刻看到、定位、对比或导航。
+// G7：收藏模式同样按筛选条件过滤（关键词 / 区县 / 价格 / 年份 / 银行类型），
+// 以前筛选栏在收藏态下可输入但完全不生效，且无任何说明。
 const displayItems = computed(() => (
   onlyFavorites.value
-    ? favorites.value.filter((f) => f.type === type.value)
+    ? filterFavoriteItems(
+      favorites.value.filter((f) => f.type === type.value),
+      {
+        type: type.value, keyword: keyword.value, district: district.value,
+        bankType: bankType.value, priceMin: priceMin.value, priceMax: priceMax.value,
+        yearMin: yearMin.value, yearMax: yearMax.value,
+      },
+    )
     : items.value
+))
+// 收藏态下是否有筛选条件在生效（用于提示条）
+const favFilterActive = computed(() => onlyFavorites.value && Boolean(
+  keyword.value.trim() || district.value || bankType.value
+  || priceMin.value.trim() || priceMax.value.trim()
+  || yearMin.value.trim() || yearMax.value.trim(),
 ))
 
 async function copyAddress(item) {
@@ -645,6 +678,54 @@ function showToast(type, text) {
 }
 
 const feedback = ref({ visible: false, item: {}, targetType: '', field: 'name', newValue: '', note: '' })
+
+// G6：台账内联纠错弹窗的焦点管理（复用 PoiEditDrawer 同款 focusTrap）。
+// 弹窗是 role="dialog" aria-modal="true"，却没有初始焦点、没有焦点陷阱，
+// Esc 还会被 App 层当成「关抽屉」。
+const feedbackDialogEl = ref(null)
+let feedbackLastFocusedEl = null
+
+async function focusIntoFeedback() {
+  await nextTick()
+  const list = getFocusable(feedbackDialogEl.value)
+  // 优先聚焦「新值」输入框（主操作字段），读屏先播报标题再进表单
+  const input = feedbackDialogEl.value?.querySelector('input[aria-label="新值"]')
+  const target = input || list[0] || feedbackDialogEl.value
+  try { target?.focus() } catch { /* ignore */ }
+}
+
+function onFeedbackKeyDown(e) {
+  if (!feedback.value.visible) return
+  if (e.key === 'Escape') {
+    // 捕获阶段 + stopPropagation：只关本弹窗，不让 App 的 Esc 关掉整个抽屉
+    e.stopPropagation()
+    feedback.value.visible = false
+    return
+  }
+  if (e.key !== 'Tab') return
+  const list = getFocusable(feedbackDialogEl.value)
+  if (!list.length) {
+    e.preventDefault()
+    feedbackDialogEl.value?.focus()
+    return
+  }
+  const next = nextFocusIndex(list.indexOf(document.activeElement), list.length, e.shiftKey)
+  if (next < 0) return
+  e.preventDefault()
+  list[next].focus()
+}
+
+watch(() => feedback.value.visible, (visible) => {
+  if (visible) {
+    feedbackLastFocusedEl = document.activeElement
+    document.addEventListener('keydown', onFeedbackKeyDown, true)
+    focusIntoFeedback()
+  } else {
+    document.removeEventListener('keydown', onFeedbackKeyDown, true)
+    try { feedbackLastFocusedEl?.focus?.() } catch { /* ignore */ }
+    feedbackLastFocusedEl = null
+  }
+})
 
 // 人工录入 / 直接编辑抽屉。targetType 在打开时快照，抽屉开着时切换列表
 // 的「银行 / 小区」标签也不会把一次编辑写到另一张表。
@@ -754,6 +835,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearTimeout(hoverTimer)
+  document.removeEventListener('keydown', onFeedbackKeyDown, true)
   window.dispatchEvent(new CustomEvent('poi:hover-poi', { detail: null }))
   document.removeEventListener('visibilitychange', refreshOnFocus)
   window.removeEventListener('poi:token-changed', syncAdminToken)
@@ -761,6 +843,18 @@ onBeforeUnmount(() => {
   // 卸载后让在途的 load 响应失效，避免回写已销毁组件的状态
   listGate.invalidate()
 })
+
+// G14：数据类型 tab 方向键漫游（只移焦点，不自动切换——收藏是开关态，
+// 方向键误触会把列表切走；Enter/Space 仍由按钮原生行为激活）
+function onTabsKeydown(e) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+  const tabs = Array.from(e.currentTarget.querySelectorAll('.tab'))
+  const idx = tabs.indexOf(document.activeElement)
+  if (idx < 0) return
+  e.preventDefault()
+  const dir = e.key === 'ArrowRight' ? 1 : -1
+  tabs[(idx + dir + tabs.length) % tabs.length]?.focus()
+}
 
 function switchType(t) {
   type.value = t
@@ -777,6 +871,7 @@ function switchType(t) {
   yearMax.value = ''
   sortBy.value = ''
   order.value = 'asc'
+  filterError.value = ''
   // 切换数据类别后上一批的失败明细不再适用，一并收起
   batchReport.value = null
   load()
@@ -791,7 +886,13 @@ function toggleOrder() {
 
 // 条件变化（文本回车 / 查询按钮 / select 变更）统一回到第 1 页再查询；
 // 分页按钮不调用它，只改 page，不重置页码。
+// G8：先校验数字区间（非法文本 / min > max），失败时行内提示、不发请求。
 function applyFilters() {
+  filterError.value = validateNumberFilters({
+    priceMin: priceMin.value, priceMax: priceMax.value,
+    yearMin: yearMin.value, yearMax: yearMax.value,
+  })
+  if (filterError.value) return
   page.value = 1
   load()
 }
@@ -853,6 +954,7 @@ function resetFilters() {
   yearMax.value = ''
   sortBy.value = ''
   order.value = 'asc'
+  filterError.value = ''
   page.value = 1
   load()
 }
@@ -1001,27 +1103,57 @@ async function load() {
       sort_by: sortBy.value || undefined,
       order: sortBy.value ? order.value : undefined,
     }
-    let res
     if (type.value === 'bank') {
       params.bank_type = bankType.value || undefined
       if (onlyHasPhone.value) params.has_phone = true
       if (onlyHasHours.value) params.has_hours = true
-      res = await fetchBanks(params)
     } else {
       params.price_min = priceMin.value || undefined
       params.price_max = priceMax.value || undefined
       params.year_min = yearMin.value || undefined
       params.year_max = yearMax.value || undefined
+    }
+    // P2：COUNT(*) 只在「第 1 页 / 筛选变化」时算；同筛选翻页传 with_total=false。
+    // 指纹在全部筛选拼好后算，不含 page/page_size（翻页不改变总数），
+    // 含排序（保守：排序变化也重算一次）。
+    const filterKey = JSON.stringify({
+      type: type.value,
+      city: params.city,
+      keyword: params.keyword,
+      district: params.district,
+      source: params.source,
+      sort_by: params.sort_by,
+      order: params.order,
+      bank_type: params.bank_type,
+      has_phone: params.has_phone,
+      has_hours: params.has_hours,
+      price_min: params.price_min,
+      price_max: params.price_max,
+      year_min: params.year_min,
+      year_max: params.year_max,
+    })
+    params.with_total = page.value === 1 || filterKey !== lastListFilterKey
+    let res
+    if (type.value === 'bank') {
+      res = await fetchBanks(params)
+    } else {
       res = await fetchCommunities(params)
     }
     if (!listGate.isCurrent(listRequestSeq)) return
     items.value = res.items || []
-    total.value = res.total || 0
+    // P2：total=-1 表示后端本页跳过了 COUNT(*)，沿用同筛选上次的总数；
+    // 只有带回了真实总数（>=0）才更新 total 与筛选指纹。
+    if (res.total != null && res.total >= 0) {
+      total.value = res.total
+      lastListFilterKey = filterKey
+    }
   } catch (e) {
     if (!listGate.isCurrent(listRequestSeq)) return
     error.value = '列表加载失败：' + describeError(e)
     items.value = []
     total.value = 0
+    // 总数已清零：下次加载必须重算（否则同筛选翻页会沿用 0）。
+    lastListFilterKey = ''
   } finally {
     if (listGate.isCurrent(listRequestSeq)) loading.value = false
   }
@@ -1094,6 +1226,23 @@ async function submitFeedback() {
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.35);
 }
 .filters { display: flex; gap: 10px; flex-wrap: wrap; }
+/* G8：数字筛选校验失败的行内提示（不发请求） */
+.filter-error {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  color: var(--danger);
+  font-size: 12.5px;
+}
+/* G16：导出范围的可见说明（不只藏在 title 里） */
+.export-note {
+  align-self: center;
+  font-size: 11px;
+  color: var(--t3);
+  white-space: nowrap;
+}
 /* 列表式查询 / 编辑入口说明：直接回应「编辑入口在哪里」的追问 */
 .list-guide {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;

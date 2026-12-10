@@ -74,3 +74,14 @@ test('列支持字符串简写与 format 派生列', () => {
 test('downloadCsv 在无 DOM 环境返回 false，不抛异常', () => {
   assert.equal(downloadCsv('x.csv', 'a,b'), false)
 })
+
+test('公式注入：前导空白不能绕过防护（Excel 会忽略前导空格）', () => {
+  assert.equal(escapeCsvField(' =1+1'), "' =1+1")
+  // 含双引号的字段还会整体加引号（RFC 4180），单引号前缀保留在引号内
+  assert.equal(escapeCsvField('   =HYPERLINK("http://x")'), '"\'   =HYPERLINK(""http://x"")"')
+  assert.equal(escapeCsvField('\t=1+1'), "'\t=1+1")
+  assert.equal(escapeCsvField('  +86'), "'  +86")
+  // 前导空白 + 普通文本不是公式，不加引号
+  assert.equal(escapeCsvField('  正常名称'), '  正常名称')
+  assert.equal(escapeCsvField(' 123'), ' 123')
+})

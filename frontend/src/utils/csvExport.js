@@ -28,7 +28,11 @@ const NEEDS_QUOTE = /[",\r\n]/
 export function escapeCsvField(value) {
   if (value === null || value === undefined) return ''
   let text = String(value)
-  if (FORMULA_LEAD.test(text)) text = `'${text}`
+  // 与后端 _csv_cell 同口径：先剥前导空白再判公式字符——Excel 会忽略前导
+  // 空格，" =1+1" 仍会被当公式执行，只看 text[0] 会被绕过。
+  const lead = text.replace(/^\s+/, '')
+  // 制表符/回车打头的单元格保持旧版行为（同样前置单引号），与后端一致。
+  if (/^[\t\r]/.test(text) || FORMULA_LEAD.test(lead)) text = `'${text}`
   if (NEEDS_QUOTE.test(text)) return `"${text.replace(/"/g, '""')}"`
   return text
 }

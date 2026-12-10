@@ -15,6 +15,21 @@
 const MAX_CHIPS = 8
 const MAX_NOTES = 3
 
+/** 后端 AskIn.q 的 max_length=120：超长输入直接发会吃裸 422。 */
+export const ASK_MAX_LENGTH = 120
+
+/**
+ * 一句话查输入截断（与后端 max_length=120 对齐）：
+ * 超长时只发前 120 字并返回 truncated=true，调用方必须在界面上
+ * 明确提示用户（MapView 的 ask 释义区），不能静默截断。
+ * 用 [...q] 按码点切，避免把 astral 字符的代理对切成两半。
+ */
+export function truncateAskQuery(q, limit = ASK_MAX_LENGTH) {
+  const text = String(q ?? '')
+  if ([...text].length <= limit) return { q: text, truncated: false }
+  return { q: [...text].slice(0, limit).join(''), truncated: true }
+}
+
 /** 结构化的条件标签，最多 8 个（面板宽度有限，多了一行也看不清）。 */
 export function askChips(payload) {
   const chips = payload?.interpreted?.chips

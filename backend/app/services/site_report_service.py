@@ -94,6 +94,60 @@ def build_cache_key(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def recompute_plan_facts(db, plans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """服务端复核研报事实（P1-5）。
+
+    有坐标的方案按坐标重算 ``bank_count / brand_count / community_count /
+    avg_price``（复用 ``poi_service.assess_site_point`` / ``points_in_bounds``，
+    与地图选点测算同一口径），覆盖客户端上报的数字，并置
+    ``facts_verified=True``；无坐标的方案保留客户端上报值，置
+    ``facts_verified=False``，提示词与缓存键都会如实标注该状态。
+
+    潜力综合分服务端没有计算公式，始终保留客户端上报值，提示词明确
+    标注“未复核”，不冒充系统测算。单方案复核失败（异常坐标、库异常）
+    时只记日志、保留上报值继续，不让一次研报整体 500。
+    复核结果进 ``plans``，因此 ``build_cache_key`` 的缓存键天然包含
+    服务端事实——伪造研报无法复用已复核方案的缓存。
+    """
+    from app.services import poi_service
+
+    out: list[dict[str, Any]] = []
+    for p in plans:
+        p = dict(p)
+        verified = False
+        try:
+            if p.get("kind") == "point" and p.get("lng") is not None and p.get("lat") is not None:
+                res = poi_service.assess_site_point(
+                    db, float(p["lng"]), float(p["lat"]),
+                    int(p.get("radius") or 1000))
+                banks, comms = res.get("banks", []), res.get("communities", [])
+                _apply_recomputed(p, banks, comms)
+                verified = True
+            elif (p.get("kind") == "box"
+                    and all(p.get(k) is not None for k in
+                            ("min_lng", "min_lat", "max_lng", "max_lat"))):
+                res = poi_service.points_in_bounds(
+                    db, float(p["min_lng"]), float(p["min_lat"]),
+                    float(p["max_lng"]), float(p["max_lat"]))
+                _apply_recomputed(p, res.get("banks", []), res.get("communities", []))
+                verified = True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("选址研报事实复核失败（保留客户端上报值）: %s", e)
+        p["facts_verified"] = verified
+        out.append(p)
+    return out
+
+
+def _apply_recomputed(p: dict[str, Any], banks: list[dict], comms: list[dict]) -> None:
+    """把重算出的银行 / 小区 / 均价写回方案（brand 以 bank_type 去重近似）。"""
+    p["bank_count"] = len(banks)
+    p["brand_count"] = len({(b.get("bank_type") or "").strip()
+                            for b in banks if (b.get("bank_type") or "").strip()})
+    p["community_count"] = len(comms)
+    prices = [float(c["avg_price"]) for c in comms if c.get("avg_price")]
+    p["avg_price"] = round(sum(prices) / len(prices), 2) if prices else None
+
+
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -111,6 +165,15 @@ def _format_facts_prompt(mode: str, city: str, plans: list[dict[str, Any]]) -> s
         f"候选方案数：{len(plans)}",
         "",
     ]
+    # P1-5：复核状态必须进提示词——未复核的数字是客户端上报的，LLM 不得
+    # 把它表述为服务端实测数据；潜力分服务端无计算公式，始终是客户端上报。
+    if any(not p.get("facts_verified") for p in plans):
+        lines.append(
+            "注意：以下标记“未经服务端复核”的数字由客户端上报、未经服务端"
+            "核对，研报中不得将其表述为服务端实测数据，只能写“客户端上报”；"
+            "潜力综合分服务端无计算公式，始终为客户端上报分，不得表述为系统测算分。"
+        )
+        lines.append("")
     for idx, p in enumerate(plans, 1):
         kind_text = (
             f"选点测算（半径 {p.get('radius') or 1000}m）"
@@ -118,11 +181,14 @@ def _format_facts_prompt(mode: str, city: str, plans: list[dict[str, Any]]) -> s
             else "地图框选片区"
         )
         factors = p.get("factors") or {}
+        verified_text = ("服务端已按坐标重算" if p.get("facts_verified")
+                         else "未经服务端复核（客户端上报）")
         lines.extend([
             f"【方案 {idx}】{p.get('label') or f'候选区域 {idx}'}",
             f"- 评估方式：{kind_text}",
+            f"- 事实来源：{verified_text}",
             f"- 系统诊断：{p.get('diagnosis_label') or '常规片区'}",
-            f"- 潜力综合分：{p.get('potential_score') if p.get('potential_score') is not None else '暂无'}/100",
+            f"- 潜力综合分：{p.get('potential_score') if p.get('potential_score') is not None else '暂无'}/100（客户端上报，未复核）",
             f"- 三因子拆解：供给={factors.get('supply', '—')} / 消费力={factors.get('price', '权重重分配')} / 竞对={factors.get('competition', '—')}",
             f"- 银行网点：{p.get('bank_count', 0)} 家（覆盖 {p.get('brand_count', 0)} 个品牌）",
             f"- 住宅小区：{p.get('community_count', 0)} 个",
@@ -356,7 +422,21 @@ async def stream_site_report(
                 })
                 meta_sent = True
 
-                async for raw_line in resp.aiter_lines():
+                # P-F6 心跳：上游思考链 / 首 token 慢时，两次 chunk 之间可能
+                # 超过 HA nginx 的 proxy_read_timeout（15s），连接会被静默掐断。
+                # 每行最多等 10s，超时就先发一条 SSE 注释帧（`: ping`，按 SSE
+                # 规范属注释，前端解析器会忽略），让反代看到持续流量；真正的
+                # 超时仍由 httpx.Timeout 兜底（read 25s/45s），不会无限等下去。
+                line_iter = resp.aiter_lines()
+                while True:
+                    try:
+                        raw_line = await asyncio.wait_for(
+                            line_iter.__anext__(), timeout=10.0)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+                        continue
+                    except StopAsyncIteration:
+                        break
                     line = raw_line.strip()
                     if not line or line.startswith(":"):
                         continue

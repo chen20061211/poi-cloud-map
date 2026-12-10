@@ -81,3 +81,31 @@ test('残缺字段被容错过滤，不会渲染出空条目或 undefined', () =
   assert.deepEqual(r.caveats, ['有效边界'])
   assert.equal(r.factor, '')
 })
+
+test('P2：staleness 透传——过期时带警告与下期刷新日，未过期时 stale 为 false', () => {
+  const stale = formatPriceSource({
+    baseline_id: 'x',
+    staleness: {
+      as_of: '2026-10', age_days: 62, stale: true, stale_after_days: 45,
+      next_refresh_due: '2026-12-15',
+      warning: '最新公开锚点为 2026-10，已过期 62 天（超过 45 天阈值），估算仍用旧锚点校准，请按月度刷新制度换数。',
+      refresh_schedule: '每月 5 日前刷新',
+    },
+  })
+  assert.equal(stale.staleness.stale, true)
+  assert.equal(stale.staleness.ageDays, 62)
+  assert.equal(stale.staleness.nextRefreshDue, '2026-12-15')
+  assert.match(stale.staleness.warning, /已过期 62 天/)
+
+  const fresh = formatPriceSource({
+    baseline_id: 'x',
+    staleness: { as_of: '2026-10', age_days: 40, stale: false, warning: '' },
+  })
+  assert.equal(fresh.staleness.stale, false)
+  assert.equal(fresh.staleness.warning, '')
+
+  // 老接口无 staleness 字段时不抛错，默认不过期
+  const legacy = formatPriceSource({ baseline_id: 'x' })
+  assert.equal(legacy.staleness.stale, false)
+  assert.equal(legacy.staleness.ageDays, null)
+})

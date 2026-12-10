@@ -223,6 +223,58 @@ class ComplianceGuard:
         self.timeout = max(0.5, min(dep_timeout, ov_timeout, 60.0))
         self.allow_local = bool(settings.WEB_CRAWL_ALLOW_LOCAL)
         self._robots_cache: dict[str, tuple[RobotFileParser | None, str]] = {}
+        # SSRF DNS 钉选：check() 里解析到的全部 IP（见 _resolve_ips）。
+        # fetch()/robots() 发请求前会重新解析并与该集合比对，不一致直接
+        # 拒绝——挡住「预检时是白名单公网 IP、发请求时被重绑到内网」的
+        # DNS TOCTOU。残余窗口：httpx 连接时仍会自己再做一次 DNS 解析，
+        # 本模块只能把两次解析都约束在同一白名单判定内，做不到把 socket
+        # 钉死到某个 IP（那需要自定义 transport + Host/SNI，改动面过大）。
+        self._pinned: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def _resolve_ips(self, host: str, port: int) -> tuple[str, ...]:
+        """解析全部 A/AAAA 记录；解析失败一律 fail-closed（抛 ComplianceError）。"""
+        try:
+            infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        except OSError as e:
+            raise ComplianceError(
+                f"DNS 解析失败（{type(e).__name__}），按 fail-closed 拒绝") from e
+        ips: list[str] = []
+        for info in infos:
+            try:
+                ips.append(str(ipaddress.ip_address(info[4][0])))
+            except ValueError as e:
+                raise ComplianceError("DNS 返回非法地址，已拒绝") from e
+        if not ips:
+            raise ComplianceError("DNS 未返回任何地址，已拒绝")
+        return tuple(sorted(set(ips)))
+
+    def _revalidate(self, url: str) -> None:
+        """发请求前的二次解析校验：与 check() 钉选的 IP 集合比对。
+
+        无钉选记录时（fetch/robots 被直接调用、没走 check）先跑完整
+        check()；有记录时只比对 IP 集合——不一致说明 DNS 在预检后被改写，
+        fail-closed 拒绝。``allow_local`` 打开的本地调试同样要比对，
+        防止白名单域名被重绑到另一个内网地址。
+        """
+        parts = urlsplit(url)
+        if parts.scheme.lower() == "file":
+            return
+        host = parts.hostname or ""
+        try:
+            port = parts.port
+        except ValueError as e:
+            raise ComplianceError("URL 端口非法，已拒绝") from e
+        effective_port = port or (443 if parts.scheme.lower() == "https" else 80)
+        key = (host.lower(), effective_port)
+        pinned = self._pinned.get(key)
+        if pinned is None:
+            self.check(url)
+            return
+        current = self._resolve_ips(host, effective_port)
+        if current != pinned:
+            raise ComplianceError(
+                f"目标 {host} 二次解析地址 {list(current)} 与预检时 "
+                f"{list(pinned)} 不一致（疑似 DNS 重绑），已按 SSRF 防护拒绝")
 
     def check(self, url: str) -> str:
         """预检 URL，返回 ``file`` 或 ``http``；不合规直接抛 ComplianceError。"""
@@ -261,20 +313,15 @@ class ComplianceGuard:
             raise ComplianceError(f"目标 {host} 为内网/环回地址，已按 SSRF 防护拒绝")
         # 解析全部 A/AAAA 记录逐个判内网：挡住「白名单域名被 DNS 重绑到
         # 127.0.0.1 / 169.254.169.254」的 SSRF。解析失败一律 fail-closed 拒绝。
-        try:
-            infos = socket.getaddrinfo(host, effective_port, proto=socket.IPPROTO_TCP)
-        except OSError as e:
-            raise ComplianceError(
-                f"DNS 解析失败（{type(e).__name__}），按 fail-closed 拒绝") from e
-        for info in infos:
-            try:
-                ip = ipaddress.ip_address(info[4][0])
-            except ValueError as e:
-                raise ComplianceError("DNS 返回非法地址，已拒绝") from e
+        # 通过的地址集合钉选在 self._pinned 里，供 fetch()/robots() 二次比对。
+        ips = self._resolve_ips(host, effective_port)
+        for ip_text in ips:
+            ip = ipaddress.ip_address(ip_text)
             if (ip.is_private or ip.is_loopback or ip.is_link_local
                     or ip.is_reserved or ip.is_multicast) and not self.allow_local:
                 raise ComplianceError(
-                    f"目标 {host} 解析到内网地址 {info[4][0]}，已按 SSRF 防护拒绝")
+                    f"目标 {host} 解析到内网地址 {ip_text}，已按 SSRF 防护拒绝")
+        self._pinned[(host.lower(), effective_port)] = ips
         return "http"
 
     async def robots(self, url: str, client: httpx.AsyncClient) -> tuple[bool, float, str]:
@@ -302,6 +349,8 @@ class ComplianceGuard:
                 robots_url = f"{key}/robots.txt"
                 rp: RobotFileParser | None = None
                 try:
+                    # robots.txt 同样走真实 HTTP：先二次解析比对，防 DNS TOCTOU。
+                    self._revalidate(robots_url)
                     resp = await client.get(
                         robots_url, headers={"User-Agent": self.user_agent},
                         timeout=min(self.timeout, 5.0),
@@ -346,6 +395,9 @@ class ComplianceGuard:
             if len(raw) > self.max_bytes:
                 raise ComplianceError(f"页面超过 {self.max_bytes} 字节上限，已跳过")
             return raw.decode("utf-8", errors="replace")
+        # 二次解析比对（DNS TOCTOU）：check() 与 fetch() 之间 DNS 若被改写，
+        # 这里直接拒绝，不发请求。httpx 连接时仍会自行解析一次，见 _pinned 注释。
+        self._revalidate(url)
         resp = await client.get(
             url, headers={"User-Agent": self.user_agent, "Accept": "text/html"},
             timeout=self.timeout,

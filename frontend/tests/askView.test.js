@@ -88,3 +88,17 @@ test('回归护栏：地图页必须真的接了一句话查，理解结果要�
   assert.match(watcher, /if \(ask\.enabled\) return/)
   assert.doesNotMatch(watcher, /setTimeout\(\(\) => doAsk/)
 })
+
+test('truncateAskQuery：120 字内原样通过，超长截断并标记', async () => {
+  const { truncateAskQuery, ASK_MAX_LENGTH } = await import('../src/utils/askView.js')
+  assert.equal(ASK_MAX_LENGTH, 120)
+  assert.deepEqual(truncateAskQuery('南山区的小区'), { q: '南山区的小区', truncated: false })
+  assert.deepEqual(truncateAskQuery('a'.repeat(120)), { q: 'a'.repeat(120), truncated: false })
+  const over = truncateAskQuery('a'.repeat(121))
+  assert.equal(over.q, 'a'.repeat(120))
+  assert.equal(over.truncated, true)
+  // astral 字符按码点切，不把代理对切成两半
+  const emoji = truncateAskQuery('😀'.repeat(121))
+  assert.equal([...emoji.q].length, 120)
+  assert.equal(emoji.truncated, true)
+})

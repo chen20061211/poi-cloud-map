@@ -33,7 +33,7 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import String, and_, case, func, or_, select
+from sqlalchemy import String, and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.poi import (
@@ -53,6 +53,27 @@ COMMUNITY_FIELDS = ("address", "built_year", "avg_price", "property_fee")
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+#: SQL 侧名称归一化要剥掉的字符（与 core.text 的括号/标点清洗对应）
+_SQL_NORM_STRIP_CHARS = (
+    " ", "　", "·", "・", "-", "—", "_", "、", ",", "，", "。", ".", ":",
+    "：", "'", '"', "“", "”", "（", "(", "[", "【", "）", ")", "]", "】",
+)
+
+
+def _sql_norm_name(column):
+    """SQL 侧近似 ``core.text.normalize_poi_name``：去括号/标点/空白 + 小写。
+
+    供 ``detect_anomalies`` 的疑似重复分组用：PostgreSQL 与 SQLite 的
+    ``replace()`` / ``lower()`` 语义一致。NFKC 全角字母转半角在 SQL 里
+    表达不了，该类差异仍可能漏检；最终判定仍以 Python 侧严格归一化 +
+    50m 距离为准，只漏检、不误报。
+    """
+    expr = func.lower(column)
+    for ch in _SQL_NORM_STRIP_CHARS:
+        expr = func.replace(expr, ch, "")
+    return expr
 
 
 def _expected_districts(city: str | None = None) -> tuple[str, ...]:
@@ -383,20 +404,35 @@ def _attach_priority(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda x: (-x["priority"], -x["record_count"], x["district"]))
 
 
-def _trend(db: Session, now: datetime) -> list[dict]:
-    """近 14 天更新趋势：只统计真实发生的事件，不插值、不拟合。"""
+def _trend(db: Session, now: datetime, city: str | None = None) -> list[dict]:
+    """近 14 天更新趋势：只统计真实发生的事件，不插值、不拟合。
+
+    P2-6：此前不按 ``city`` 过滤，但 ``freshness_snapshot`` 的
+    ``summary.city`` 照写传入城市，趋势与摘要口径不一致；传入 ``city``
+    时按 ``DataVersion.city`` 收口，不传时为全库（定义文案如实标注）。
+    P2-2：演示预热样本（``detail.tag == "[demo-seed]"`` 或
+    ``keyword == "demo_seed"``）不是真实抓取，从趋势里排除。
+    """
+    from app.services.poi_service import _city_names
+
     days = [(now - timedelta(days=TREND_DAYS - 1 - i)).date() for i in range(TREND_DAYS)]
     buckets = {d: {"date": d.isoformat(), "success_crawls": 0,
                    "new_records": 0, "approved_corrections": 0} for d in days}
     try:
-        versions = db.query(DataVersion).filter(
-            DataVersion.created_at >= now - timedelta(days=TREND_DAYS)
-        ).all()
+        q = db.query(DataVersion).filter(
+            DataVersion.created_at >= now - timedelta(days=TREND_DAYS))
+        city_names = _city_names(city) if city else ()
+        if city_names:
+            q = q.filter(DataVersion.city.in_(city_names))
+        versions = q.all()
     except Exception as e:  # noqa: BLE001 - 趋势是附加信息，失败不应拖垮主指标
         logger.warning("读取更新趋势失败: %s", e)
         versions = []
     for v in versions:
         if not v.created_at:
+            continue
+        detail = v.detail or {}
+        if detail.get("tag") == "[demo-seed]" or (v.keyword or "") == "demo_seed":
             continue
         bucket = buckets.get(v.created_at.date())
         if bucket is None:
@@ -477,14 +513,19 @@ def freshness_snapshot(db: Session, city: str | None = None,
     return {
         "summary": summary,
         "districts": rows,
-        "trend": _trend(db, now),
+        "trend": _trend(db, now, city=city),
         "definitions": {
             "freshness_score": "近 7 天内被成功抓取覆盖过的 POI 记录占比（按区县记录数加权）",
             "coverage_ratio": "有 POI 记录的期望区县数 / 期望区县数",
             "completeness": "关键字段已填充数 / (记录数 × 关键字段数)，不代表准确率",
-            "estimated_price_ratio": "有均价的小区中来源非 user_verified 的占比",
+            # P2-6：旧文案“有均价的小区中来源非 user_verified 的占比”与实现
+            # 不符——实现是 estimated = priced - verified - crawled，分母
+            # 为有均价小区数，分子还要再排除合规实采价。文案改为与实现一致。
+            "estimated_price_ratio": "有均价的小区中既非人工核实、也非合规实采（即估算兜底）的占比",
             "priority": "0.7 × min(过期天数/7, 2) + 0.3 × 归一化查询热度；stale 优先于热点",
-            "trend": "按 data_versions 全库近 14 天真实事件逐日分桶，无数据日为 0，不做插值",
+            "trend": ("按 data_versions 近 14 天真实事件逐日分桶，无数据日为 0，不做插值；"
+                      + ("已按城市过滤" if city else "未传城市时为全库口径")
+                      + "；演示预热样本已排除"),
         },
     }
 
@@ -494,20 +535,34 @@ def closed_loop_metrics(db: Session, now: datetime | None = None,
     """闭环三数：纠错采纳率、平均审核时长、真实值占比 + 查询驱动抓取证据。
 
     传入 ``city`` 时，小区真实值占比、定向抓取任务、查询日志与热点区县均按该城市收口；
-    ``corrections`` 与 ``data_versions`` 无 city 字段，保持全库口径。
+    ``corrections`` 无 city 字段，保持全库口径（``scope`` 如实标注，不再
+    写死“全库（当前部署仅一个城市）”）；``data_versions`` 有 city 字段，
+    传 city 时按城市过滤（P2-7）。
     """
     now = now or _utcnow()
     city_names = _city_names(city) if city else ()
-    corrections = db.query(Correction).all()
-    status = Counter((c.status or "pending").lower() for c in corrections)
+    # P-F4：纠错表此前 ``.all()`` 全量取行只为数状态 + 算审核时长。
+    # 状态计数下推为 GROUP BY；时长只取已审核行的两列时间戳（仍在 Python
+    # 里算差值，口径与原来逐行判定完全一致：仅 status 精确为
+    # approved/rejected 且 reviewed_at >= created_at 的行计入）。
+    # Correction 表无 city 列，传 city 也无法过滤，仍为全库口径（见 scope）。
+    status_rows = db.query(
+        func.lower(Correction.status), func.count(Correction.id),
+    ).group_by(func.lower(Correction.status)).all()
+    status = Counter({(s or "pending"): int(n) for s, n in status_rows})
+    corrections_total = sum(status.values())
     approved, rejected = status.get("approved", 0), status.get("rejected", 0)
     reviewed = approved + rejected
     durations = []
-    for c in corrections:
-        if (c.status or "") not in ("approved", "rejected"):
-            continue
-        if c.created_at and c.reviewed_at and c.reviewed_at >= c.created_at:
-            durations.append((c.reviewed_at - c.created_at).total_seconds() / 60)
+    for created_at, reviewed_at in db.query(
+        Correction.created_at, Correction.reviewed_at,
+    ).filter(
+        Correction.status.in_(["approved", "rejected"]),
+        Correction.created_at.isnot(None),
+        Correction.reviewed_at.isnot(None),
+    ).all():
+        if reviewed_at >= created_at:
+            durations.append((reviewed_at - created_at).total_seconds() / 60)
 
     # 小区总量 + 价格三层来源计数：一条聚合，不再 .all() 全量取行
     priced = Community.avg_price.isnot(None)
@@ -540,8 +595,11 @@ def closed_loop_metrics(db: Session, now: datetime | None = None,
     )
     if city and city_names:
         qlog_cond = _query_log_city_cond(db, city, city_names)
-        version_count, query_count, hot_count = db.query(
-            select(func.count(DataVersion.id)).scalar_subquery(),
+        # P2-7：data_versions 有 city 列，传 city 时按城市过滤；corrections
+        # 无 city 列，仍为全库（见 scope 文案）。
+        version_count = (db.query(func.count(DataVersion.id))
+                         .filter(DataVersion.city.in_(city_names)).scalar() or 0)
+        query_count, hot_count = db.query(
             select(func.count(QueryLog.id)).where(qlog_cond).scalar_subquery(),
             select(func.count(func.distinct(QueryLog.district)))
             .where(and_(QueryLog.district != "", qlog_cond)).scalar_subquery(),
@@ -555,20 +613,42 @@ def closed_loop_metrics(db: Session, now: datetime | None = None,
             .where(QueryLog.district != "").scalar_subquery(),
         ).one()
 
+    sorted_durations = sorted(durations)
+    n_dur = len(sorted_durations)
+    # P2-7：中位数此前取上中位数 sorted[len//2]；偶数个时取中间两值均值。
+    median_minutes = (
+        round(sorted_durations[n_dur // 2], 2) if n_dur % 2 == 1
+        else round((sorted_durations[n_dur // 2 - 1] + sorted_durations[n_dur // 2]) / 2, 2)
+    ) if n_dur else None
+    scope = ("全库" if not city else
+             f"{city}口径（小区价格 / 抓取 / 查询按城市过滤；"
+             "纠错记录无城市字段，仍为全库）")
+    # S5：单根 scope 字符串容易被前端只取一半误读，另给逐字段口径表。
+    # corrections 的 Correction 表无 city 列（模型见 models/poi.py），
+    # 传 city 也无法过滤，只能如实标全库；其余字段有 city 列，传 city
+    # 时已按城市过滤，不传时为全库。
+    city_scope = f"{city}口径" if city else "全库"
+    scope_detail = {
+        "corrections": "全库（纠错表无城市字段，无法按城市过滤）",
+        "data_versions": city_scope + "（版本表有 city 列）",
+        "community_price": city_scope,
+        "feedback_loop": city_scope,
+    }
     return {
         "generated_at": iso_utc(now),
         # 闭环三数按全库统计；当前部署只有深圳一个城市，与按 city 过滤的
         # 新鲜度卡片口径一致。将来扩城市时这里需同步加 city 维度。
-        "scope": "全库（当前部署仅一个城市）",
+        "scope": scope,
+        "scope_detail": scope_detail,
         "corrections": {
-            "total": len(corrections),
+            "total": corrections_total,
             "pending": status.get("pending", 0),
             "approved": approved,
             "rejected": rejected,
             "review_acceptance_rate": round(approved / reviewed, 4) if reviewed else 0.0,
-            "adoption_rate": round(approved / len(corrections), 4) if corrections else 0.0,
+            "adoption_rate": round(approved / corrections_total, 4) if corrections_total else 0.0,
             "avg_review_minutes": round(sum(durations) / len(durations), 2) if durations else None,
-            "median_review_minutes": round(sorted(durations)[len(durations) // 2], 2) if durations else None,
+            "median_review_minutes": median_minutes,
             "timed_count": len(durations),
         },
         "data": {
@@ -620,6 +700,13 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
     公开只读，用于支撑「发现问题 → 人工编辑 / 停用 / 定向重抓」的数据治理闭环。
     疑似重复判定采用严格档 ``normalize_poi_name``（保留括号内支行/期数信息，避免把
     同区县不同支行误判为重复）+ 坐标接近（< 50m，任一侧无有效坐标时退化为仅按名称）。
+
+    P1-7：此前两张表全量 ``.all()`` 再逐行判定。现把坐标 / 缺失 / 均价三类
+    异常下推为 SQL 过滤（计数与取行都在库内完成），疑似重复只取
+    ``(district, SQL 归一化名)`` 分组计数 >1 的候选行。注意口径变化：
+    SQL 归一化近似 Python 的 ``normalize_poi_name``（去括号/标点/空白 +
+    小写），NFKC 全角字母等极少数差异表达不了，可能漏检；三类单行异常
+    与重复最终判定的口径与此前完全一致。
     """
     from app.core.text import normalize_poi_name
     from app.services.poi_service import _city_names, _haversine, _visible
@@ -635,6 +722,20 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
 
     def _add(kind: str, target_type: str, row, reason: str) -> None:
         summary[kind] += 1
+        if len(items) < limit:
+            items.append({
+                "kind": kind,
+                "target_type": target_type,
+                "id": row.id,
+                "name": row.name or "",
+                "district": row.district or "",
+                "source": row.source or "",
+                "reason": reason,
+            })
+
+    def _push_item(kind: str, target_type: str, row, reason: str) -> None:
+        """只往 items 里追加一条展示用明细，不动 summary——三类单行异常的
+        汇总数已由 SQL 计数给出，这里再 _add 会把同一条重复计两次。"""
         if len(items) < limit:
             items.append({
                 "kind": kind,
@@ -663,27 +764,70 @@ def detect_anomalies(db: Session, city: str | None = None, limit: int = 50) -> d
         return dist < threshold_m, dist
 
     for target_type, model in (("bank", Bank), ("community", Community)):
-        q = _visible(db.query(model).filter(model.is_active.is_(True)), model)
+        base = _visible(db.query(model).filter(model.is_active.is_(True)), model)
         if city_names:
-            q = q.filter(model.city.in_(city_names))
-        rows = q.order_by(model.id.asc()).all()
+            base = base.filter(model.city.in_(city_names))
 
-        seen_names: dict[tuple[str, str], list[object]] = {}
-        for row in rows:
+        # --- 三类单行异常：SQL 过滤后计数 + 按 limit 取行（不再全表实例化）---
+        coord_cond = or_(
+            and_(model.lng == 0, model.lat == 0),
+            or_(model.lng < 73.0, model.lng > 135.0,
+                model.lat < 3.0, model.lat > 54.0),
+        )
+        if target_type == "bank":
+            missing_cond = and_(or_(model.address.is_(None), model.address == ""),
+                                or_(model.phone.is_(None), model.phone == ""))
+            price_cond = None
+        else:
+            missing_cond = or_(model.address.is_(None), model.address == "")
+            price_cond = and_(model.avg_price.isnot(None),
+                              or_(model.avg_price < 1000.0, model.avg_price > 300000.0))
+        summary["invalid_coord"] += int(
+            base.with_entities(func.count(model.id)).filter(coord_cond).scalar() or 0)
+        summary["missing_fields"] += int(
+            base.with_entities(func.count(model.id)).filter(missing_cond).scalar() or 0)
+        if price_cond is not None:
+            summary["abnormal_price"] += int(
+                base.with_entities(func.count(model.id)).filter(price_cond).scalar() or 0)
+
+        anomaly_conds = [coord_cond, missing_cond]
+        if price_cond is not None:
+            anomaly_conds.append(price_cond)
+        anomaly_rows = (base.filter(or_(*anomaly_conds))
+                        .order_by(model.id.asc()).limit(max(limit, 1)).all())
+        for row in anomaly_rows:
             if _coord_invalid(row.lng, row.lat):
-                _add("invalid_coord", target_type, row,
-                     f"经纬度缺失或越界（lng={row.lng}, lat={row.lat}）")
+                _push_item("invalid_coord", target_type, row,
+                           f"经纬度缺失或越界（lng={row.lng}, lat={row.lat}）")
 
             if target_type == "bank":
                 if not (row.address or "").strip() and not (row.phone or "").strip():
-                    _add("missing_fields", target_type, row, "银行地址与电话均为空")
+                    _push_item("missing_fields", target_type, row, "银行地址与电话均为空")
             else:
                 if row.avg_price is not None and not (1000.0 <= float(row.avg_price) <= 300_000.0):
-                    _add("abnormal_price", target_type, row,
-                         f"小区均价 {row.avg_price} 超出合理范围（1000~300000 元/㎡）")
+                    _push_item("abnormal_price", target_type, row,
+                               f"小区均价 {row.avg_price} 超出合理范围（1000~300000 元/㎡）")
                 if not (row.address or "").strip():
-                    _add("missing_fields", target_type, row, "小区地址为空")
+                    _push_item("missing_fields", target_type, row, "小区地址为空")
 
+        # --- 疑似重复：只取 (district, 归一化名) 分组计数 >1 的候选行再做判定 ---
+        # 归一化键用 SQL 的 replace 链近似 Python 的 normalize_poi_name
+        # （去括号/标点/空白 + 小写），因此“中国银行(西乡支行)”与全角括号版
+        # 能分到同一组；最终判定仍走 Python 侧严格归一化 + 50m 距离，语义不变。
+        norm_expr = _sql_norm_name(model.name)
+        dup_pairs = (base.with_entities(model.district, norm_expr,
+                                        func.count(model.id))
+                     .group_by(model.district, norm_expr)
+                     .having(func.count(model.id) > 1)
+                     .order_by(func.count(model.id).desc())
+                     .limit(200).all())
+        dup_rows: list = []
+        if dup_pairs:
+            dup_rows = (base.filter(tuple_(model.district, norm_expr).in_(
+                [(d or "", n or "") for d, n, _ in dup_pairs]))
+                .order_by(model.id.asc()).limit(500).all())
+        seen_names: dict[tuple[str, str], list[object]] = {}
+        for row in dup_rows:
             norm = normalize_poi_name(row.name)
             dist = (row.district or "").strip()
             if norm:

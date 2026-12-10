@@ -141,7 +141,7 @@ class MapCommunityRow(_Row):
 class BankPageOut(BaseModel):
     """``/poi/banks`` 的分页响应。"""
 
-    total: int = Field(..., description="满足条件的总条数")
+    total: int = Field(..., description="满足条件的总条数；with_total=false 时为 -1（沿用调用方同筛选上次的总数）")
     page: int = Field(..., description="当前页，从 1 开始")
     page_size: int = Field(..., description="每页条数")
     items: list[BankRow] = Field(default_factory=list)
@@ -150,7 +150,7 @@ class BankPageOut(BaseModel):
 class CommunityPageOut(BaseModel):
     """``/poi/communities`` 的分页响应。"""
 
-    total: int = Field(..., description="满足条件的总条数")
+    total: int = Field(..., description="满足条件的总条数；with_total=false 时为 -1（沿用调用方同筛选上次的总数）")
     page: int = Field(..., description="当前页，从 1 开始")
     page_size: int = Field(..., description="每页条数")
     items: list[CommunityRow] = Field(default_factory=list)

@@ -67,8 +67,30 @@ logger = logging.getLogger("main")
 
 
 # 启动时自动建表 + 幂等迁移（生产环境建议用 alembic）
-Base.metadata.create_all(bind=engine)
+# P2：建表在模块导入时同步执行，DB 不可达（db 容器还在起、网络未通）时
+# 原先直接抛错、进程退出、compose 重启后又撞上同一个错，形成 crash-loop，
+# 且日志里只有一条裸 traceback，看不出是「DB 没起来」还是「DDL 写错了」。
+# 现在带退避重试：3 次（间隔 2s / 4s，覆盖 db 容器常规启动窗口）；3 次都
+# 失败也不再抛错阻断导入——进程继续启动，/health 的 ``schema_ok=false``
+# 与这条 ERROR 会明确告诉你「库没连上、表没建好」，DB 恢复后重启即恢复；
+# DB 健康时行为与原来完全一致（首次即成功，零延迟）。
 _schema_ok = True
+for _attempt in range(3):
+    try:
+        Base.metadata.create_all(bind=engine)
+        break
+    except Exception as e:  # noqa: BLE001
+        if _attempt < 2:
+            logger.warning(
+                "启动建表失败（第 %d/3 次，疑似数据库未就绪，%ds 后重试）: %s",
+                _attempt + 1, 2 * (_attempt + 1), e)
+            time.sleep(2 * (_attempt + 1))
+        else:
+            logger.error(
+                "启动建表 3 次重试均失败：数据库不可达或 DDL 被拒，"
+                "本次启动不建表（schema_ok=false，写接口可能 500）；"
+                "请检查 db 容器与 DATABASE_URL，确认后重启本服务。最后一次错误: %s", e)
+            _schema_ok = False
 # 顺序有讲究：先补列（写接口依赖新列），再补索引（只影响性能），最后才是
 # 扩展类迁移（pg_trgm / PostGIS，失败即降级）。ensure_indexes 只影响查询性能，
 # 返回值不参与 schema_ok，避免「索引没建成」被误判成「写接口会 500」。
@@ -105,8 +127,18 @@ except Exception as e:  # noqa: BLE001
     logger.warning("启动恢复配额冷却失败（不阻断启动）: %s", e)
 
 
-def _run_scheduled_crawl_once() -> None:
-    """同步执行一轮定时抓取调度（在工作线程中调用，避免阻塞事件循环）。"""
+def _run_scheduled_crawl_once() -> dict:
+    """同步执行一轮定时抓取调度（在工作线程中调用，避免阻塞事件循环）。
+
+    返回 ``{"attempted": 尝试的区县数, "queued": 成功排队的区县数,
+    "busy": 因槽位满被跳过的区县数}``，供调度循环判断“本轮是否真的跑了”。
+
+    P0-1：此前 3 区县 × 2 类 = 6 次 ``run_crawl`` 连续触发，第 3 次即撞满
+    2 槽位抛 ``CrawlBusy``，外层 catch 只记日志、整轮结束，后 2 个区县整轮
+    丢弃且 ``last_run`` 已置位、下一轮要等满一个周期。现在每个区县的两次
+    触发各自包 ``try/except CrawlBusy``（及其它异常），跳过该区县后继续
+    下一区县，整轮不再因单个区县中断；每区县的排队结果逐条记日志。
+    """
     from app.core.database import SessionLocal
     from app.services import crawler, feedback_service, quality_service
 
@@ -126,18 +158,58 @@ def _run_scheduled_crawl_once() -> None:
     finally:
         db.close()
 
+    queued = 0
+    busy = 0
+    attempted = 0
     if priority:
         for region in priority:
+            attempted += 1
             logger.info("定时抓取（%s；priority=%s；%s）",
                         region["district"], region["priority"], region["reason"])
-            crawler.run_crawl("bank", city=settings.AMAP_CITY,
-                              district=region["district"], trigger_type="scheduled")
-            crawler.run_crawl("community", city=settings.AMAP_CITY,
-                              district=region["district"], trigger_type="scheduled")
+            district_queued = 0
+            for category in ("bank", "community"):
+                try:
+                    crawler.run_crawl(category, city=settings.AMAP_CITY,
+                                      district=region["district"],
+                                      trigger_type="scheduled")
+                    district_queued += 1
+                except crawler.CrawlBusy as e:
+                    # 槽位满：只跳过本区县的剩余触发，继续下一区县；
+                    # 不能让一个区县的排队失败丢掉整轮其它区县。
+                    logger.info("定时抓取跳过 %s/%s（抓取槽位已满）: %s",
+                                region["district"], category, e)
+                    busy += 1
+                    break
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("定时抓取 %s/%s 触发失败，继续下一区县: %s",
+                                   region["district"], category, e)
+                    break
+            if district_queued:
+                queued += 1
+                logger.info("定时抓取已排队 %s（bank/community 已触发 %s/2 类）",
+                            region["district"], district_queued)
+            else:
+                logger.info("定时抓取未排队 %s（两类均未触发）", region["district"])
     else:
         logger.info("定时抓取（各区县均新鲜且无查询热点，走常规全城增量）")
-        crawler.run_crawl("bank", city=settings.AMAP_CITY, trigger_type="scheduled")
-        crawler.run_crawl("community", city=settings.AMAP_CITY, trigger_type="scheduled")
+        attempted = 1
+        full_queued = 0
+        for category in ("bank", "community"):
+            try:
+                crawler.run_crawl(category, city=settings.AMAP_CITY,
+                                  trigger_type="scheduled")
+                full_queued += 1
+            except crawler.CrawlBusy as e:
+                logger.info("定时抓取跳过全城增量 %s（抓取槽位已满）: %s", category, e)
+                busy += 1
+                break
+            except Exception as e:  # noqa: BLE001
+                logger.warning("定时抓取全城增量 %s 触发失败: %s", category, e)
+                break
+        queued = 1 if full_queued else 0
+    logger.info("定时抓取本轮排队完成：尝试 %s 个区县/全城，成功排队 %s 个，"
+                "槽位满跳过 %s 次", attempted, queued, busy)
+    return {"attempted": attempted, "queued": queued, "busy": busy}
 
 
 async def _scheduled_crawl_loop():
@@ -178,12 +250,18 @@ async def _scheduled_crawl_loop():
             if last_run is not None and (time.monotonic() - last_run) < interval_seconds:
                 await asyncio.sleep(60)
                 continue
-            last_run = time.monotonic()
             logger.info("定时抓取启动（周期 %s 小时，下一轮预计 %s）",
                         round(interval_seconds / 3600, 2),
                         time.strftime("%Y-%m-%d %H:%M",
                                       time.localtime(time.time() + interval_seconds)))
-            await asyncio.to_thread(_run_scheduled_crawl_once)
+            # P0-1：只有至少一个区县成功排队才计入周期。整轮都因槽位满
+            # 未排队时不置 last_run，60 秒后即重试——否则“3 区县全忙”
+            # 会被误记为“本轮已抓完”，下一轮要等满一个周期。
+            result = await asyncio.to_thread(_run_scheduled_crawl_once)
+            if isinstance(result, dict) and result.get("queued"):
+                last_run = time.monotonic()
+            else:
+                logger.info("定时抓取本轮未排队任何区县，不计入周期（60 秒后重试）")
         except crawler.CrawlBusy as e:  # noqa: BLE001
             # 抓取槽位已满只记录并忽略，不能影响定时调度主流程
             logger.info("定时抓取跳过（已有任务占用抓取槽位）: %s", e)
@@ -309,8 +387,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# gzip 响应压缩：/poi/map 全量点位（约 3900 点、1MB JSON）压缩后约 200KB，
-# 首屏加载提速数倍。>=1000 字节才压缩，小响应不浪费 CPU。
+# gzip 响应压缩：/poi/map 全量点位（4599 点 = 银行 2423 + 小区 2176，
+# 2026-12-07 深圳实测快照，见 docs/决赛/构建/metrics.json；约 1MB JSON）
+# 压缩后约 200KB，首屏加载提速数倍。>=1000 字节才压缩，小响应不浪费 CPU。
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 

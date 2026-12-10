@@ -14,7 +14,7 @@
 | 源码仓库 | `https://gitee.com/chenjiaxing061211/message-hub`（Gitee `main`，**已公开**，2026-11-08 起可匿名 clone；公开前已完成全历史密钥扫描） |
 | 线上演示 | `http://47.120.71.87`；接口文档 `http://47.120.71.87/api/docs` |
 | 部署状态 | 阿里云 ECS 2 核 4G / Ubuntu 22.04 / 公网 IP `47.120.71.87`，三容器一键部署，已完成端到端线上验收 |
-| 测试 | 后端 `pytest` **582 项全部通过**（含采集配置校验、SSRF 防护、反代限流、房价护栏与凭证指纹、配额冷却作用域、索引自动对齐、连接池参数、名称归一化两档、地图 ETag 指纹、槽位泄漏、请求追踪、保留期清理专项用例）+ `ruff check app tests` 全清；前端 `eslint` 通过、`vite build` 成功、`node --test` **151 项通过**；详见 `docs/改进工作进度.md` §22 |
+| 测试 | 后端 `pytest` **710 项全部通过**（含采集配置校验、SSRF 防护、反代限流、房价护栏与凭证指纹、配额冷却作用域、索引自动对齐、连接池参数、名称归一化两档、地图 ETag 指纹、槽位泄漏、请求追踪、保留期清理专项用例）+ `ruff check app tests` 全清；前端 `eslint` 通过、`vite build` 成功、`node --test` **211 项通过**；详见 `docs/改进工作进度.md` §22 |
 
 ---
 
@@ -55,7 +55,7 @@
 
 ### 初赛提交材料（按 2026-11-14 版《初赛提交资料要求》重做，当前唯一提交件）
 
-官方 11-14 更新了初赛资料要求（五份 Word + 一份 Excel 清单），据此在 `初赛重做/` 目录重建了一套提交件，**与当前代码逐条对齐**（10 张表 / 51 条路由 · 57 个操作 / 582 项后端回归 / 真实运行截图）：
+官方 11-14 更新了初赛资料要求（五份 Word + 一份 Excel 清单），据此在 `初赛重做/` 目录重建了一套提交件，**与当前代码逐条对齐**（10 张表 / 51 条路由 · 57 个操作 / 710 项后端回归 / 真实运行截图）：
 
 | # | 官方要求 | 提交件（`初赛重做/`） |
 |---|---------|----------------------|
@@ -288,6 +288,6 @@ docker compose exec backend python scripts/purge_seed.py --yes    # 清理（写
 | CORS | 通配来源时自动关闭 `allow_credentials`，避免浏览器拒绝响应 |
 | 数据合规 | 四源采集（高德官方 API + 合规网页爬虫 + 离线镜像 + 人工录入），爬虫严格走 robots/Crawl-delay/域名白名单/SSRF 防护/串行限速；房价以 `price_quotes` 原始凭证追溯，三层优先级 `user_verified > crawled > estimated`；无公开基准的城市/区县走可解释合规预估（50 板块公开价格带，2026-10 锚点校准系数 0.8952 / 结构期 2024，仅 `user_verified` 启用 IDW）+ 用户纠错，无公开基准不估价 |
 | AI 降级 | 无 Key / 超时 / 异常 → 本地规则引擎，主流程不中断；调用位置见 `docs/项目文档.md` §3.6 |
-| 高可用 | 三服务 `restart: unless-stopped`；db / backend 分层 `healthcheck`（frontend 为 nginx 静态服务，无 healthcheck）、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
+| 高可用 | 三服务 `restart: unless-stopped`；db / backend / frontend 分层 `healthcheck`、按健康状态依赖启动、数据卷持久化、幂等 schema 迁移 |
 | 优雅降级 | PostGIS 不可用→Haversine、pg_trgm 不可用→纯 ILIKE、LLM 不可用→规则引擎，三条降级路径均不影响主流程 |
-| 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复，可挂 crontab |
+| 容灾 | `./scripts/backup.sh` 压缩备份并保留最近 7 份；`./scripts/restore.sh` 校验后恢复；定时备份挂 crontab：`0 3 * * * cd /root/message-hub && ./scripts/backup.sh >> backups/backup.log 2>&1`（deploy.sh 部署成功后也会打印这条；恢复演练 `bash scripts/pg-backup-restore.sh`）|

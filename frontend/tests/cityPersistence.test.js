@@ -34,3 +34,15 @@ describe('useCity：城市切换与持久化', () => {
     assert.equal(currentCity.value, '北京')
   })
 })
+
+describe('useCity：默认城市以后端 default 字段为准', () => {
+  it('后端给了已登记的 default 就认它，不给 / 未登记才回深圳', async () => {
+    const { resolveDefaultCity } = await import('../src/composables/useCity.js')
+    const items = [{ name: '深圳' }, { name: '广州' }]
+    assert.equal(resolveDefaultCity({ default: '广州', items }), '广州')
+    assert.equal(resolveDefaultCity({ default: '', items }), '深圳')
+    assert.equal(resolveDefaultCity({ items }), '深圳')
+    assert.equal(resolveDefaultCity({ default: '杭州', items }), '深圳')
+    assert.equal(resolveDefaultCity({ default: '杭州', items: [{ name: '杭州' }] }), '杭州')
+  })
+})

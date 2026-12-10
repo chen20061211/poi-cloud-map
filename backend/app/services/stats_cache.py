@@ -6,6 +6,14 @@
   数据有任何写入（抓取 / 审核 / 预估 / 编辑）版本号递增即自动失效，且
   ``map_cache.invalidate_map_cache()`` 会同步清空本缓存；
 - 纳入 ``engine_id`` 确保单测中多个独立内存库互不串用。
+
+失效（P-F3，两道防线，与 map_cache 同理）：
+1. 版本号防线（主）：键含 data_versions 最新 id，写操作后新版本必然 miss
+   旧键；多 worker / HA 双副本下各进程缓存互不相通，但版本号同库，跨进程
+   也能靠版本号失效，只剩各自 TTL（120s）内的旧版本命中窗口。
+2. 主动失效（辅）：任何写路径调 ``map_cache.invalidate_map_cache()`` 时
+   级联清空本缓存（见 map_cache.invalidate_map_cache）；也可以直接调
+   ``invalidate_stats_cache()``。只读统计接口本身不调失效——它们不写库。
 """
 import threading
 import time

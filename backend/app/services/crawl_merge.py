@@ -3,6 +3,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.redaction import redact_text
@@ -60,15 +61,31 @@ def _approved_bank_fields(db) -> dict:
 
 
 def _find_cross_source(db, model, item: dict):
-    """跨源同名去重：归一化名相同 + 区县相同 + 坐标<100m（坐标缺失时仅名称+区县）。"""
+    """跨源同名去重：归一化名相同 + 区县相同 + 坐标<100m（坐标缺失时仅名称+区县）。
+
+    P1-6：此前每条新 POI 都把整个区县 ``.all()`` 拉回内存逐行比对，
+    抓取呈 O(N²)。现在先在 DB 侧按「区县 + 名称子串」预过滤：归一化名
+    的前 3 字在原始名称里几乎总是连续出现（名称开头的 3 字极少被标点
+    隔断），再叠加「名称完全相等」的兜底分支，保证精确命中不丢；随后
+    仍用 Python 侧的归一化名全等 + 100m 距离做最终判定，语义不变。
+    候选集另设 200 条上限，避免异常名称（如空串核心）拉回整区县。
+    """
+    from app.services.poi_service import _like_contains
+
     name = _normalize_name(item.get("name"))
     if not name:
         return None
     district = (item.get("district") or "").strip()
     try:
         query = db.query(model)
-        candidates = (query.filter(model.district == district).all()
-                      if district else query.all())
+        if district:
+            query = query.filter(model.district == district)
+        core = name[:3]
+        conds = [model.name == (item.get("name") or "").strip()]
+        if core:
+            conds.append(_like_contains(model.name, core))
+        query = query.filter(or_(*conds)).limit(200)
+        candidates = query.all()
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(candidates, (list, tuple)):

@@ -444,6 +444,24 @@ export function openPrintableReport(summary, banks, communities, opts = {}) {
   win.document.write(html)
   win.document.close()
   win.focus()
-  setTimeout(() => win.print(), 250)
+  // G16：旧实现 250ms 后无条件 print()，内容大时打印抢跑（空白/半截）。
+  // 改为等新窗口文档就绪再打印，load 事件 + 1000ms 兜底双保险，只打一次。
+  let printed = false
+  const doPrint = () => {
+    if (printed || win.closed) return
+    printed = true
+    try { win.print() } catch { /* 打印窗口已关 */ }
+  }
+  if (win.document.readyState === 'complete') {
+    // document.close() 后通常已 complete；仍留一帧让渲染落定
+    if (typeof win.requestAnimationFrame === 'function') {
+      win.requestAnimationFrame(() => win.requestAnimationFrame(doPrint))
+    } else {
+      setTimeout(doPrint, 100)
+    }
+  } else {
+    win.addEventListener('load', doPrint, { once: true })
+    setTimeout(doPrint, 1000)
+  }
   return true
 }

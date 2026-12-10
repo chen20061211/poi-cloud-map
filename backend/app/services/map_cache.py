@@ -12,6 +12,19 @@
   (data_versions 最新 id, city, tuple(sorted(layers))) 组合。版本号保证抓取、
   审核、房产预估等写操作后缓存自动失效；city 与 layers 保证不同查询维度互不串用，
   无需在每个写入点埋失效 hook。
+
+失效（P-F3，两道防线，缺一不可）：
+1. 版本号防线（主）：缓存键含 data_versions 最新 id；任何写路径入库后都
+   写一条新版本记录，新版本 id 必然 miss 旧键——即使某处漏调了失效函数，
+   数据也不会长期串用。这是跨进程也成立的防线：多 worker / HA 双副本下，
+   各进程的内存缓存互不相通，但版本号来自同一个库，新版本一到，各进程
+   的旧键自然失效，只剩各自 TTL（300s）内的旧版本命中窗口。
+2. 主动失效（辅）：写路径完成后调 ``invalidate_map_cache()``，立刻清空
+   本进程的全部地图缓存，并级联清空统计缓存与 AI 研报缓存（见函数内）。
+   调用点：抓取入库（crawler）、人工编辑（edit_service）、房产预估
+   （estate_service）、纠错审核回写（feedback_service）、房价采集
+   （price_crawl_service）。新增写路径必须二选一：要么写 data_versions
+   并调本函数，要么在评审里说明为什么不需要。
 """
 import threading
 import time

@@ -151,11 +151,16 @@ def _as_int(value: str) -> int | None:
     return int(f) if f is not None and f.is_integer() else None
 
 
-def clean_quote(row: dict) -> tuple[dict | None, str]:
+def clean_quote(row: dict, source_key: str = "") -> tuple[dict | None, str]:
     """清洗一条原始记录；返回 (可用记录, 剔除原因)。纯函数，便于单测。
 
     校验项：名称、单价区间、低高价关系、挂牌套数、建成年代、数据期格式。
     通过者补上数值化字段与去重签名 ``signature``。
+
+    P1-3：签名必须含 ``source_key``——政府参考价与挂牌价同月同价时，
+    旧签名 ``name|city|district|price|as_of|kind`` 完全相同，后到的源
+    会被当成重复丢弃，``source=all`` 的多源交叉印证只剩单源。``source_key``
+    为空时（直接调用 / 旧数据）保持旧签名不变，向后兼容。
     """
     name = (row.get("name") or "").strip()
     if not name or len(name) > 100:
@@ -196,7 +201,12 @@ def clean_quote(row: dict) -> tuple[dict | None, str]:
     district = (row.get("district") or "").strip()
     city = (row.get("city") or "").strip()
     site = (row.get("site") or "").strip()
-    sig_raw = "|".join([name, city, district, f"{price:.0f}", as_of, kind])
+    sig_parts = [name, city, district, f"{price:.0f}", as_of, kind]
+    source_key = (source_key or "").strip()
+    if source_key:
+        # P1-3：同价同月多源并存——签名含来源键，后到的源不再被判重丢弃。
+        sig_parts.append(source_key)
+    sig_raw = "|".join(sig_parts)
     signature = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:32]
     # 原始片段：解析阶段由 PriceHtmlParser 回填；手工构造 row 的调用方没有这段
     # 也不影响清洗结果，凭证表里该列为空即可（不伪造原文）。
@@ -221,7 +231,7 @@ def clean_quote(row: dict) -> tuple[dict | None, str]:
     }, ""
 
 
-def parse_price_page(html_text: str, base_url: str) -> PricePage:
+def parse_price_page(html_text: str, base_url: str, source_key: str = "") -> PricePage:
     """解析一页 HTML 为 PricePage（纯函数，便于单测）。"""
     parser = PriceHtmlParser()
     parser.feed(html_text)
@@ -229,7 +239,7 @@ def parse_price_page(html_text: str, base_url: str) -> PricePage:
     quotes: list[dict] = []
     rejected: list[dict] = []
     for row in parser.rows:
-        item, reason = clean_quote(row)
+        item, reason = clean_quote(row, source_key=source_key)
         if item:
             quotes.append(item)
         else:
@@ -403,7 +413,7 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
                     # 的双重可核对性（复核时抓同一页即可验指纹是否一致）。
                     page_sha = hashlib.sha256(
                         html_text.encode("utf-8", errors="replace")).hexdigest()
-                    page = parse_price_page(html_text, url)
+                    page = parse_price_page(html_text, url, source_key=src_key)
                     page.page_no = pages
                     meta = {
                         "target_index": ti, "target_total": len(target_pairs),
@@ -452,7 +462,12 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
 def price_sources_payload() -> dict:
     """房价数据来源与合规说明（供 GET /prices/sources 与运营页展示）。"""
     enabled = bool(getattr(settings, "PRICE_CRAWL_ENABLED", True))
-    demo_only = not (getattr(settings, "PRICE_CRAWL_TARGETS", "") or "").strip()
+    # P2-3：mode 不能只看 PRICE_CRAWL_TARGETS——只配了 gov/assoc 目标时
+    # 同样是“已配置真实目标”，此前仍报 offline_demo。任一目标非空即视为已配置。
+    demo_only = not any(
+        (getattr(settings, name, "") or "").strip()
+        for name in ("PRICE_CRAWL_TARGETS", "PRICE_GOV_TARGETS", "PRICE_ASSOC_TARGETS")
+    )
     shared_compliance = [
         "域名白名单：未列入 PRICE_CRAWL_ALLOWED_DOMAINS 的域名一律拒绝",
         "遵守 robots.txt 的 Disallow 与 Crawl-delay（RFC 9309）",

@@ -623,15 +623,24 @@ def test_search_pois_pinyin_mode_drops_unrelated_rows():
     ban_q = MagicMock()
     ban_q.filter.return_value = ban_q
     ban_q.limit.return_value = ban_q
+    # P-F2 两段式：候选阶段只取 (id, name, address, 拼音两列, lng, lat) 7 列元组，
+    # 入选后按 id 批量补整行（第三次 db.query），序列化仍走整行。
+    ban_q.with_entities.return_value = ban_q
     ban_q.all.return_value = [
-        Bank(id=1, poi_id="B1", name="招商银行", lng=114.0, lat=22.5, tags=[]),
-        Bank(id=2, poi_id="B2", name="平安银行", lng=114.2, lat=22.6, tags=[]),
+        (1, "招商银行", "", "zsyh", "zhaoshangyinhang", 114.0, 22.5),
+        (2, "平安银行", "", "payh", "pinganyinhang", 114.2, 22.6),
     ]
     com_q = MagicMock()
     com_q.filter.return_value = com_q
     com_q.limit.return_value = com_q
+    com_q.with_entities.return_value = com_q
     com_q.all.return_value = []
-    db.query.side_effect = [ban_q, com_q]
+    ban_fetch_q = MagicMock()
+    ban_fetch_q.filter.return_value = ban_fetch_q
+    ban_fetch_q.all.return_value = [
+        Bank(id=1, poi_id="B1", name="招商银行", lng=114.0, lat=22.5, tags=[]),
+    ]
+    db.query.side_effect = [ban_q, com_q, ban_fetch_q]
 
     result = search_service.search_pois(db, "zs", limit=5)
     assert [i["name"] for i in result["items"]] == ["招商银行"]
@@ -864,6 +873,9 @@ class TestForceReestimation:
         community_q = MagicMock()
         community_q.filter.return_value = community_q
         community_q.limit.return_value = community_q
+        # P-F4：run_estimation 改走 with_entities 列裁剪，mock 也要把该方法
+        # 接回同一条链，否则 .all() 的 side_effect 排布会被打乱。
+        community_q.with_entities.return_value = community_q
         # 调用序：priced_candidates(all) -> total(count) -> targets(all)
         community_q.all.side_effect = [priced_all, targets]
         community_q.count.return_value = len(priced_all) + len(targets)
@@ -1796,6 +1808,8 @@ class TestPriceBaselineGovernance:
         q = MagicMock()
         q.filter.return_value = q
         q.limit.return_value = q
+        # P-F4：同上，列裁剪的 with_entities 也接回同一条链。
+        q.with_entities.return_value = q
         q.all.side_effect = [[], targets]
         q.count.return_value = len(targets)
 

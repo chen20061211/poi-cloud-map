@@ -2,23 +2,31 @@
   <div class="stats-view">
     <!-- 视角切换：默认 B 端「片区供需洞察」，一键切「数据治理与合规」（运营/审计视角） -->
     <div class="mode-bar" role="tablist" aria-label="统计视角切换">
-      <div class="mode-tabs">
+      <div class="mode-tabs" @keydown="onModeTabKeydown">
         <button
+          id="stats-tab-public"
+          ref="modeTabPublic"
           type="button"
           class="mode-tab"
           :class="{ on: viewMode === 'public' }"
           role="tab"
           :aria-selected="viewMode === 'public'"
+          aria-controls="stats-panel-public"
+          :tabindex="viewMode === 'public' ? 0 : -1"
           @click="viewMode = 'public'"
         >
           片区供需洞察
         </button>
         <button
+          id="stats-tab-pro"
+          ref="modeTabPro"
           type="button"
           class="mode-tab"
           :class="{ on: viewMode === 'pro' }"
           role="tab"
           :aria-selected="viewMode === 'pro'"
+          aria-controls="stats-panel-pro"
+          :tabindex="viewMode === 'pro' ? 0 : -1"
           @click="viewMode = 'pro'"
         >
           数据治理与合规
@@ -85,9 +93,14 @@
     </div>
 
     <div class="stats-grid">
+      <!-- G14：两个视角各包一层 tabpanel（display:contents，不改 grid 布局） -->
+      <div id="stats-panel-public" class="stats-group" role="tabpanel" aria-labelledby="stats-tab-public" v-show="viewMode === 'public'">
       <!-- B 端核心交叉表：各区县银行-社区供需比（选址空白识别） -->
       <div v-show="viewMode === 'public'" class="stat-card quality-card supply-card" role="region" aria-label="各区县银行与社区供需比分析">
         <h4>各区县银行-社区供需比（选址空白识别）</h4>
+        <p v-if="!loading && chartErrors.supply" class="chart-error" role="alert">
+          {{ chartErrors.supply }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
         <div class="chart-sum" v-if="!loading && supplySummary">
           <span>全市 <b>{{ supplySummary.total_banks }}</b> 银行 / <b>{{ supplySummary.total_communities }}</b> 小区</span>
           <span v-if="supplySummary.city_community_per_bank != null" class="chip">
@@ -133,6 +146,9 @@
       <!-- 算法主动推荐：O(N) 空间哈希网格 + 3×3 邻域，找出社区密集/均价较高/网点极少的真实空白微片区 -->
       <div v-show="viewMode === 'public'" class="stat-card quality-card" role="region" aria-label="空白微片区算法推荐">
         <h4>优先关注片区 · 空网格算法推荐 <span class="algo-badge">O(N) 网格</span></h4>
+        <p v-if="!loading && chartErrors.blank" class="chart-error" role="alert">
+          {{ chartErrors.blank }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
         <p class="hint" style="margin: 2px 0 10px;">按 1km 网格线性扫描全库真实点位，统计每格 3×3 邻域（约 1.5km）的小区数、均价与银行数，自动筛出高潜空白点。点击卡片飞到地图并自动画圈测算。</p>
         <div v-if="blankAreas?.items?.length" class="blank-area-list" role="list">
           <button
@@ -163,6 +179,9 @@
 
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">
         <h4>银行网点密度（按区县）</h4>
+        <p v-if="!loading && chartErrors.bankDensity" class="chart-error" role="alert">
+          {{ chartErrors.bankDensity }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
         <div class="chart-sum" v-if="!loading && bankDensity.length">
           <span>合计 <b>{{ total(bankDensity) }}</b> 家</span>
           <span class="chip">最高 {{ top(bankDensity).label }} · {{ top(bankDensity).count }}</span>
@@ -205,6 +224,9 @@
       <!-- 小区价格分布：SVG 环图 + 联动图例 -->
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="小区价格分布">
         <h4>小区价格分布</h4>
+        <p v-if="!loading && chartErrors.priceDist" class="chart-error" role="alert">
+          {{ chartErrors.priceDist }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
         <div class="chart-sum" v-if="!loading && priceDist.length">
           <span>合计 <b>{{ total(priceDist) }}</b> 个小区</span>
           <span class="chip">最多价位 {{ top(priceDist).label }} · {{ top(priceDist).count }}</span>
@@ -274,6 +296,9 @@
       <!-- 查询热点区域：名次徽章 + 进度条 -->
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="查询热点区域">
         <h4>查询热点区域</h4>
+        <p v-if="!loading && chartErrors.hotRegions" class="chart-error" role="alert">
+          {{ chartErrors.hotRegions }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
         <div class="chart-sum" v-if="!loading && hotRegions.length">
           <span>合计 <b>{{ total(hotRegions) }}</b> 次查询</span>
           <span class="chip">最热 {{ top(hotRegions).label }} · {{ top(hotRegions).count }}</span>
@@ -318,8 +343,10 @@
         </div>
         <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域与过期时长共同决定下一轮抓取顺序（stale 优先，其次热点）</p>
       </div>
+      </div>
 
       <!-- 数据质量与新鲜度：四维指标 + 14 天真实事件趋势 + 区县明细 -->
+      <div id="stats-panel-pro" class="stats-group" role="tabpanel" aria-labelledby="stats-tab-pro" v-show="viewMode === 'pro'">
       <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
         <h4>数据质量与新鲜度</h4>
         <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算数据质量指标…</div>
@@ -401,6 +428,10 @@
             <div><span>查询驱动的定向抓取</span><b class="mono">{{ loop.feedback_loop.scheduled_district_crawl_count }} 次</b></div>
             <div><span>数据版本留痕</span><b class="mono">{{ loop.provenance.data_version_count }} 条</b></div>
           </div>
+          <!-- S5 口径：纠错表无城市字段，传 city 也仍是全库；其余字段按城市过滤。
+               后端 closed_loop_metrics 的 scope / scope_detail 如实分字段标注，
+               这里原样展示，不把全库数冒充成当前城市数。 -->
+          <p v-if="loop.scope" class="hint">口径：{{ loop.scope }}</p>
           <p class="hint">采纳率 = 通过 / 全部提交；真实值占比指用户核实均价的小区比例，<strong>字段准确率另由真实用户抽样证明</strong>，本页不冒充。定向抓取次数证明查询热点确实改变了下一轮采集区域。</p>
         </template>
         <p v-else class="empty">闭环指标暂不可用（需新版后端）</p>
@@ -488,12 +519,13 @@
           <p v-else class="hint">当前城市未检出异常记录，数据健康度良好。</p>
         </template>
       </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch, onMounted } from 'vue'
+import { computed, ref, watch, nextTick, onMounted } from 'vue'
 import { useCity } from '../composables/useCity.js'
 import {
   fetchBankDensity, fetchDistrictSupplyDemand, fetchBlankMicroAreas, fetchPriceDistribution, fetchHotRegions,
@@ -505,10 +537,32 @@ import {
   priorityText as priorityLabel, parsePriceRange,
 } from '../utils/qualityFormat.js'
 import { describeError } from '../utils/apiError.js'
+import { createRequestGate } from '../utils/requestGate.js'
+
+// F6：各路统计请求各自的门闩——快速切城时旧城市响应后到直接丢弃，
+// 不再覆盖新城市的数据（ListView/MapView 同款模式）。
+const statsGate = createRequestGate()
+const qualityGate = createRequestGate()
+const priceMetaGate = createRequestGate()
+const anomalyGate = createRequestGate()
 
 const { currentCity, currentCityMeta } = useCity()
 const cityPriceRef = computed(() => currentCityMeta.value?.price_ref || null)
 const viewMode = ref('public') // 'public' = 片区供需洞察 | 'pro' = 数据治理与合规
+const modeTabPublic = ref(null)
+const modeTabPro = ref(null)
+
+// G14：tablist 方向键漫游（自动激活）：左右键切换视角并把焦点移到新 tab。
+function onModeTabKeydown(e) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+  e.preventDefault()
+  const next = viewMode.value === 'public' ? 'pro' : 'public'
+  viewMode.value = next
+  nextTick(() => {
+    const el = next === 'public' ? modeTabPublic.value : modeTabPro.value
+    el?.focus?.()
+  })
+}
 const bankDensity = ref([])
 const supplyDemand = ref(null)
 const blankAreas = ref(null) // 空白微片区算法推荐（失败时保持 null，不阻塞其他统计）
@@ -516,6 +570,9 @@ const priceDist = ref([])
 const hotRegions = ref([])
 const loading = ref(false)
 const error = ref('')
+// F6：图表级失败文案（只影响对应图表）。任一主图表失败不再整页清空，
+// 旧数据保留、图表下方给重试；五路全失败才亮全局错误条。
+const chartErrors = ref({ bankDensity: '', priceDist: '', hotRegions: '', supply: '', blank: '' })
 
 const supplySummary = computed(() => supplyDemand.value?.summary || null)
 const supplyRows = computed(() => supplyDemand.value?.items || [])
@@ -581,15 +638,18 @@ function jumpFixAnomaly(row) {
 }
 
 async function loadAnomalies() {
+  const seq = anomalyGate.next()
   anomalyLoading.value = true
   anomalyError.value = ''
   try {
     anomalies.value = await fetchAnomalies(currentCity.value || '深圳', 20)
+    if (!anomalyGate.isCurrent(seq)) return
   } catch (e) {
+    if (!anomalyGate.isCurrent(seq)) return
     anomalyError.value = '异常巡检加载失败：' + describeError(e)
     anomalies.value = null
   } finally {
-    anomalyLoading.value = false
+    if (anomalyGate.isCurrent(seq)) anomalyLoading.value = false
   }
 }
 
@@ -612,6 +672,7 @@ const coverageBars = computed(() => {
 })
 
 async function loadPriceMeta() {
+  const seq = priceMetaGate.next()
   priceMetaLoading.value = true
   priceMetaError.value = ''
   try {
@@ -619,14 +680,16 @@ async function loadPriceMeta() {
     const [coverage, trendData] = await Promise.all([
       fetchPriceCoverage(city), fetchPriceTrend(city),
     ])
+    if (!priceMetaGate.isCurrent(seq)) return
     priceCoverage.value = coverage
     priceTrendRows.value = trendData.items || []
   } catch (e) {
+    if (!priceMetaGate.isCurrent(seq)) return
     priceMetaError.value = '房价来源统计加载失败：' + describeError(e)
     priceCoverage.value = null
     priceTrendRows.value = []
   } finally {
-    priceMetaLoading.value = false
+    if (priceMetaGate.isCurrent(seq)) priceMetaLoading.value = false
   }
 }
 
@@ -661,32 +724,40 @@ watch(currentCity, () => {
 })
 
 async function loadAll() {
+  const seq = statsGate.next()
   loading.value = true
   error.value = ''
-  try {
-    const city = currentCity.value || '深圳'
-    const [d1, d2, d3, sd, ba] = await Promise.all([
-      fetchBankDensity(city),
-      fetchPriceDistribution(city),
-      fetchHotRegions(city),
-      fetchDistrictSupplyDemand(city).catch(() => null),
-      fetchBlankMicroAreas(city).catch(() => null),
-    ])
-    bankDensity.value = d1.items || []
-    priceDist.value = d2.items || []
-    hotRegions.value = d3.items || []
-    supplyDemand.value = sd
-    blankAreas.value = ba
-  } catch (e) {
-    error.value = '统计数据加载失败：' + describeError(e)
-    bankDensity.value = []
-    priceDist.value = []
-    hotRegions.value = []
-    supplyDemand.value = null
-    blankAreas.value = null
-  } finally {
-    loading.value = false
+  const city = currentCity.value || '深圳'
+  // F6：五路各自 .catch(()=>null)——一路 500/超时只让本图降级，
+  // 不再像旧 Promise.all 那样整页报错清空其余四张已成功的图。
+  const [d1, d2, d3, sd, ba] = await Promise.all([
+    fetchBankDensity(city).catch(() => null),
+    fetchPriceDistribution(city).catch(() => null),
+    fetchHotRegions(city).catch(() => null),
+    fetchDistrictSupplyDemand(city).catch(() => null),
+    fetchBlankMicroAreas(city).catch(() => null),
+  ])
+  if (!statsGate.isCurrent(seq)) return // 快速切城：旧城市响应直接丢弃
+  // 失败的图保留旧数据（不清空），只记图表级错误；成功的图正常更新。
+  chartErrors.value = {
+    bankDensity: d1 ? '' : '银行密度加载失败，已保留上次数据',
+    priceDist: d2 ? '' : '价格分布加载失败，已保留上次数据',
+    hotRegions: d3 ? '' : '热点区域加载失败，已保留上次数据',
+    supply: sd ? '' : '供需比加载失败，已保留上次数据',
+    blank: ba ? '' : '空白片区推荐加载失败，已保留上次数据',
   }
+  if (d1) bankDensity.value = d1.items || []
+  if (d2) priceDist.value = d2.items || []
+  if (d3) hotRegions.value = d3.items || []
+  if (sd) supplyDemand.value = sd
+  if (ba) blankAreas.value = ba
+  // 五路全失败（且此前无任何数据）才亮全局错误条，给整页重试入口
+  if (!d1 && !d2 && !d3 && !sd && !ba
+    && !bankDensity.value.length && !priceDist.value.length && !hotRegions.value.length
+    && !supplyDemand.value && !blankAreas.value) {
+    error.value = '统计数据加载失败：请检查网络后重试'
+  }
+  loading.value = false
 }
 
 // 闭环接口可能因后端版本 / 局部降级少返回子对象。模板里的指标是 v-show 常驻的，
@@ -710,19 +781,22 @@ function normalizeLoop(raw) {
 }
 
 async function loadQuality() {
+  const seq = qualityGate.next()
   qualityLoading.value = true
   qualityError.value = ''
   try {
     const city = currentCity.value || '深圳'
     const [f, c] = await Promise.all([fetchFreshness(city), fetchClosedLoop(city)])
+    if (!qualityGate.isCurrent(seq)) return
     freshness.value = f
     loop.value = normalizeLoop(c)
   } catch (e) {
+    if (!qualityGate.isCurrent(seq)) return
     qualityError.value = '数据质量指标加载失败：' + describeError(e)
     freshness.value = null
     loop.value = null
   } finally {
-    qualityLoading.value = false
+    if (qualityGate.isCurrent(seq)) qualityLoading.value = false
   }
 }
 
@@ -820,6 +894,8 @@ const donutSegs = computed(() => {
 .state-bar[role="alert"] { border-color: var(--danger); color: var(--danger); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+/* G14：视角 tabpanel 包裹层——display:contents 让卡片仍是 grid 的直接子项，布局不变 */
+.stats-group { display: contents; }
 @keyframes cardEnter {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -961,6 +1037,20 @@ const donutSegs = computed(() => {
 }
 .bar-val em { font-style: normal; font-size: 10.5px; color: var(--t3); }
 .empty { text-align: center; color: var(--t3); padding: 20px; font-size: 13px; }
+/* F6：图表级失败提示（只影响本图，旧数据保留）：琥珀底 + 就地重试 */
+.chart-error {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.1);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #92400e;
+  font-size: 12px;
+}
+.chart-error .link-btn {
+  color: var(--brand);
+  font-weight: 600;
+}
 .hint { font-size: 12px; color: var(--t3); margin-top: 12px; }
 /* 行内小图标 */
 .ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; stroke: var(--t3); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }

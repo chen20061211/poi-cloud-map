@@ -503,7 +503,8 @@ def _normalize(plan: AskPlan, notes: list[str], *, has_coord: bool = True) -> As
     规则解析也可能被奇怪的句子带偏。所有非法值只做「剔除 + 说明」，从不抛异常，
     因为对用户来说「少一个条件」永远比「整个查询失败」好。
     """
-    # ---- 城市：单城系统，深圳 / 深圳市 / adcode 等价于「不限城市」
+    # ---- 城市：多城市注册表（见 app/data/cities.py）；深圳是默认城市，
+    #      显式提及深圳等价于“不限城市”，故归一为 None；其它城市保留原值。
     if plan.city:
         c = plan.city.strip()
         plan.city = None if c in ("深圳", "深圳市", "440300", "深圳市市") else c[:32]
@@ -670,7 +671,15 @@ def _has_condition(plan: AskPlan) -> bool:
 
 # ============ 复用现有查询（不另起 SQL）============
 def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
-    """把校验后的条件喂给已有的列表查询，不再自己拼查询语句；支持按坐标距离过滤/排序。"""
+    """把校验后的条件喂给已有的列表查询，不再自己拼查询语句；支持按坐标距离过滤/排序。
+
+    ``total`` 口径（P2-8）：非空间模式为“满足筛选条件的全量记录数”
+    （``list_*`` 的 ``total``，不受 ``limit`` 截断）；空间模式为“半径
+    过滤后、候选池（500 条）内的命中数”，因为距离过滤发生在取回候选
+    池之后，全量半径内数量无法在不拉全表的情况下得知。两者定义不同，
+    故空间模式额外返回 ``total_is_lower_bound``：候选池取满 500 条且
+    列表侧仍有更多匹配时为 True（此时 total 是下界，不是全量）。
+    """
     has_coord = lng is not None and lat is not None
     spatial_mode = has_coord and (plan.radius_m is not None or plan.sort_by == "distance")
     # 空间筛选/排序模式下扩大候选池，确保按距离过滤与排序后结果完整准确
@@ -680,12 +689,15 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
     sql_sort = "id" if plan.sort_by == "distance" else (plan.sort_by or "id")
     items: list[dict] = []
     total = 0
+    pool_exhausted = False
     if plan.intent in ("bank", "both"):
         res = poi_service.list_banks(
             db, plan.city, plan.district, plan.bank_type, plan.keyword,
             1, fetch_limit, sql_sort, plan.order, log_query=False,
         )
         total += int(res["total"])
+        if len(res["items"]) >= fetch_limit and int(res["total"]) > fetch_limit:
+            pool_exhausted = True
         items += [{**x, "type": "bank"} for x in res["items"]]
     if plan.intent in ("community", "both"):
         res = poi_service.list_communities(
@@ -694,6 +706,8 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
             plan.keyword, 1, fetch_limit, sql_sort, plan.order, log_query=False,
         )
         total += int(res["total"])
+        if len(res["items"]) >= fetch_limit and int(res["total"]) > fetch_limit:
+            pool_exhausted = True
         items += [{**x, "type": "community"} for x in res["items"]]
 
     if spatial_mode:
@@ -708,7 +722,8 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
             enriched.append({**item, "distance": dist})
         if plan.sort_by == "distance" or plan.sort_by is None:
             enriched.sort(key=lambda x: x["distance"], reverse=(plan.order == "desc"))
-        return {"total": len(enriched), "items": enriched[:plan.limit]}
+        return {"total": len(enriched), "items": enriched[:plan.limit],
+                "total_is_lower_bound": bool(pool_exhausted)}
 
     return {"total": total, "items": items[:plan.limit]}
 

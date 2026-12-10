@@ -41,6 +41,11 @@
         <div class="ps-body">
           <p class="ps-headline">{{ info.headline }}</p>
           <p v-if="!info.loaded" class="ps-warn">未读到后端来源登记，此处不展示任何未经登记的数值。</p>
+          <!-- P2：锚点过期警告（账龄自锚点所在月月末起算，超过 45 天即过期；
+               未过期时不显示，避免常驻噪音；文案与下期刷新日均来自后端登记） -->
+          <p v-if="info.staleness.stale" class="ps-warn">
+            {{ info.staleness.warning }}下期刷新应在 {{ info.staleness.nextRefreshDue }} 前完成。
+          </p>
 
           <template v-if="info.loaded">
             <section v-if="info.anchors.length">

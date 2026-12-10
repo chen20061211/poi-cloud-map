@@ -10,6 +10,10 @@ const http = axios.create({
 // ============ 管理端令牌（仅本次会话） ============
 // 令牌只存 sessionStorage 的 poiAdminToken：关掉标签页即失效，避免长期明文留存。
 // 兼容旧的 localStorage.adminToken：读到后迁移到 sessionStorage 并清除旧键。
+// S3：不要改成 localStorage——localStorage 会跨会话长期留存明文令牌，失窃窗口
+// 远大于“本次标签页”；sessionStorage 与令牌的单会话语义一致，且 XSS 下两者
+// 暴露面相同，换存储并不能防 XSS，只能缩短留存期。轮换期间后端接受新旧两个
+// 令牌（ADMIN_TOKEN 逗号分隔），前端只需在令牌框里换填新值，无需改代码。
 const TOKEN_KEY = 'poiAdminToken'
 const LEGACY_TOKEN_KEY = 'adminToken'
 

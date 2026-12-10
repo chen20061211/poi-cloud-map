@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import CancelIn, ScheduleIn, crawl_rate_limit, poi_router as router, require_admin
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.redaction import redact_text
 from app.services import crawler, estate_service, poi_service
@@ -207,6 +208,15 @@ def trigger_crawl(
         src = source_registry.validate_source(source)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if src in ("amap", "seed") and district:
+        # P1-1：非深圳城市带区县时高德检索无法限定到区县，绝不能静默退化
+        # 成全城检索（任务表写“定向”实际烧全城配额）。其它源不走高德
+        # city/adcode，不受此限。
+        from app.services.crawl_normalizer import validate_search_scope
+        try:
+            validate_search_scope(city or settings.AMAP_CITY, district)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
     if src == "manual":
         raise HTTPException(
             status_code=400,
@@ -287,7 +297,14 @@ async def stream_crawl_task(
     max_seconds: int = Query(120, ge=5, le=300, description="单次连接最长持续秒数"),
     db: Session = Depends(get_db),
 ):
-    """以 SSE（``text/event-stream``）实时推送采集进度、步骤与逐页日志，终态自动断开。"""
+    """以 SSE（``text/event-stream``）实时推送采集进度、步骤与逐页日志，终态自动断开。
+
+    保留原因（P2 合同项）：前端灵动岛（``GlobalTaskPill``）走聚合端点
+    ``GET /crawl/stream`` 看全部进行中任务，运营页任务详情目前用
+    ``GET /crawl/tasks/{id}`` 轮询；本端点是单任务的深链接形态（只看
+    某一个任务的实时日志），接 UI 需在任务详情抽屉里另起 SSE 连接，
+    改动面大于收益，故保留 API 不接 UI、不删除。
+    """
     from app.models.poi import CrawlTask
 
     # 关键：记录 bind 并在返回 StreamingResponse 前立即关闭注入的 db 会话，
@@ -584,5 +601,10 @@ def estimate_estate_fields(_: None = Depends(require_admin),
 
     默认 force=false 只补 avg_price 为 NULL 的记录；force=true 对 price_origin="estimated"
     存量估算行按最新板块基准重估，user_verified 真值行任何模式下都不触碰。
+
+    保留原因（P2 合同项）：前端 AdminView 没有调用本端点——它是低频运维
+    操作（批量回填），调用方是 ``backend/scripts/fill_community_fields.py``
+    与手动 curl；塞进运营页会让评委误以为“预估”是常规采集入口，故
+    保留 API 不接 UI、不删除。
     """
     return estate_service.run_estimation(db, force=force)

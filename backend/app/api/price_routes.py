@@ -18,7 +18,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.poi_routes import (crawl_rate_limit, require_admin, _task_payload)
+from app.api.poi_routes import (crawl_rate_limit, export_rate_limit,
+                                public_read_rate_limit, require_admin,
+                                _task_payload)
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.poi import Bank, Community, CrawlTask, PriceQuote
@@ -46,11 +48,18 @@ def get_price_schedule():
 
     ``deploy_gate`` 为部署级硬闸门（HA 备副本为 false），为 false 时界面
     开关不会让该副本执行定时采集，避免双副本重复抓取。
+
+    ``interval_hours`` 与调度器同源（``crawl_config_service
+    .get_price_schedule_interval_hours()``，读库内覆盖值，异常回退部署
+    默认值）：此前路由取 ``settings.PRICE_SCHEDULE_INTERVAL_HOURS`` 并
+    ``int()`` 截断，运营页改完周期后这里仍显示部署默认值，与实际调度
+    行为不一致（P1-4）。
     """
+    from app.services import crawl_config_service
     return {
         "enabled": price_service.get_price_schedule_enabled(),
         "deploy_gate": bool(getattr(settings, "PRICE_SCHEDULE_ENABLED", False)),
-        "interval_hours": int(getattr(settings, "PRICE_SCHEDULE_INTERVAL_HOURS", 24)),
+        "interval_hours": crawl_config_service.get_price_schedule_interval_hours(),
         "note": "定时调度每 24 小时按运营页配置采集一次公开汇总页；"
                 "开关可在运营页即时切换，与手动触发共用同一套合规护栏。",
     }
@@ -65,10 +74,11 @@ class PriceScheduleIn(BaseModel):
 @router.put("/prices/schedule", summary="开启或关闭定时自动房价采集")
 def update_price_schedule(body: PriceScheduleIn, _: None = Depends(require_admin)):
     """把手动 / 自动两种触发方式都做成界面可控，而非写死在环境变量里。"""
+    from app.services import crawl_config_service
     return {
         "enabled": price_service.set_price_schedule_enabled(body.enabled),
         "deploy_gate": bool(getattr(settings, "PRICE_SCHEDULE_ENABLED", False)),
-        "interval_hours": int(getattr(settings, "PRICE_SCHEDULE_INTERVAL_HOURS", 24)),
+        "interval_hours": crawl_config_service.get_price_schedule_interval_hours(),
     }
 
 
@@ -159,6 +169,7 @@ def community_price_trace(community_id: int, db: Session = Depends(get_db)):
 # ============ 统计 ============
 @router.get("/stats/price-coverage", summary="房价三层来源覆盖率")
 def price_coverage(city: str | None = Query(None, max_length=64),
+                   __rl: None = Depends(public_read_rate_limit),
                    db: Session = Depends(get_db)):
     """实采 / 人工核实 / 估算 / 未定价的分布与真实价占比。"""
     return price_service.price_coverage(db, city)
@@ -166,6 +177,7 @@ def price_coverage(city: str | None = Query(None, max_length=64),
 
 @router.get("/stats/price-trend", summary="按数据期的实采均价趋势")
 def price_trend(city: str | None = Query(None, max_length=64),
+                __rl: None = Depends(public_read_rate_limit),
                 db: Session = Depends(get_db)):
     """按公开汇总页登记的数据期聚合，含环比；非官方成交指数。"""
     return price_service.price_trend(db, city)
@@ -173,9 +185,17 @@ def price_trend(city: str | None = Query(None, max_length=64),
 
 # ============ CSV 导出（补「数据可带走」能力）============
 def _csv_cell(value) -> str:
-    """CSV 注入防护：公式前缀加单引号，避免 Excel 打开时执行。"""
+    """CSV 注入防护：公式前缀加单引号，避免 Excel 打开时执行。
+
+    先剥掉前导空白再判断：Excel 打开 CSV 时会忽略前导空格，``" =2+2"``
+    仍会被当作公式执行，旧版只看 ``s[0]`` 会被该写法绕过。命中时在
+    原值前加单引号（保留原始空白，不改写数据本身）。
+    """
     s = "" if value is None else str(value)
-    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+    stripped = s.lstrip(" \t\r\n")
+    if s and s[0] in ("\t", "\r"):
+        return "'" + s
+    if stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + s
     return s
 
@@ -212,6 +232,7 @@ def export_communities(
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
     source: str | None = Query(None, max_length=64, description="按 price_origin 过滤"),
+    __rl: None = Depends(export_rate_limit),
     db: Session = Depends(get_db),
 ):
     from app.services.poi_service import _city_names, _visible
@@ -243,6 +264,7 @@ def export_communities(
 def export_banks(
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
+    __rl: None = Depends(export_rate_limit),
     db: Session = Depends(get_db),
 ):
     from app.services.poi_service import _city_names, _visible
@@ -268,6 +290,7 @@ def export_price_quotes(
     as_of: str | None = Query(None, max_length=32),
     city: str | None = Query(None, max_length=64),
     district: str | None = Query(None, max_length=64),
+    __rl: None = Depends(export_rate_limit),
     db: Session = Depends(get_db),
 ):
     from app.services.poi_service import _city_names

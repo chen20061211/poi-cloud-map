@@ -53,6 +53,14 @@ export function useMapHeatmap({ getMap, layers, getCommunities, getBanks, loadPo
     }
 
     const isBankMode = heatmapMode.value === 'bank'
+    // F2：热力数据只取对应图层开启时的数据。图层被关掉后即使 showHeatmap
+    // 仍为 true（例如先有关闭路径漏关），这里也不再用缓存画热力。
+    const needLayer = isBankMode ? 'bank' : 'community'
+    if (!layers[needLayer]) {
+      clearHeatmap()
+      showHeatmap.value = false
+      return
+    }
     const heatmapData = isBankMode
       ? (typeof getBanks === 'function' ? getBanks() : [])
           .filter((b) => b.lng && b.lat)
@@ -62,7 +70,10 @@ export function useMapHeatmap({ getMap, layers, getCommunities, getBanks, loadPo
           .map((c) => ({ lng: c.lng, lat: c.lat, count: c.avg_price / 10000 }))
 
     if (heatmapData.length === 0) {
+      // G3：无数据时只清热力不够，图例（v-if="showHeatmap"）会空挂在
+      // 地图上。直接关掉 showHeatmap，让图例一起消失。
       clearHeatmap()
+      showHeatmap.value = false
       return
     }
 

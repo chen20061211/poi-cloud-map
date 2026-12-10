@@ -32,9 +32,20 @@
     同时完整保留 2024 人工整理的板块相对结构。结构表原文不改，
     校准过程可复算、可回退，未生成任何区级 / 板块级 2026 实测数字。
 
+月度刷新制度（2026-12-10 补登记，P2）：
+    每月 5 日前，用上月公开月报（同机构、同口径的全市二手住宅成交均价）
+    刷新最新期锚点并重算校准系数；锚点账龄从所在月月末起算，超过 45 天
+    即过期，前端价格来源徽章出警告（见 anchor_staleness / staleness 字段）。
+    无可溯源公开点值时不编造数值，宁可过期告警。换数流程见
+    ``docs/房价数据口径与来源登记.md`` §五。
+
 完整规则、双期锚点、交叉校核与换数流程见
 ``docs/房价数据口径与来源登记.md``。
 """
+from __future__ import annotations
+
+import calendar
+from datetime import date
 
 from app.data.price_calibration import (
     ANCHOR_BASE_PERIOD,
@@ -187,6 +198,63 @@ def has_price_baseline(city: str | None, district: str | None) -> bool:
     return normalize_district(d) in SUPPORTED_DISTRICTS
 
 
+# ------------------------------------------------------------------
+# 锚点月度刷新制度（P2）：此前锚点只在 2026-11-09 人工刷新过一次，之后
+# 没有任何「什么时候该换数」的约定，全市均价又是一个月一变的量，旧锚点
+# 会悄悄过期。制度：每月 5 日前，用上月公开月报（同机构、同口径的全市
+# 二手住宅成交均价）刷新最新期锚点并重算校准系数，同步更新 BASELINE_ID /
+# BASELINE_AS_OF / BASELINE_COMPILED_ON，换数流程走
+# docs/房价数据口径与来源登记.md §五（登记 → 校准 → 回归 → 留痕）。
+# 新数值绝不凭空编造：没有可溯源的公开月报点值时宁可让锚点过期告警，
+# 也不写一个没来源的数字。
+# ------------------------------------------------------------------
+# 锚点过期阈值（天）：从锚点所在月月末起算。月报一般次月 1 日发布，
+# 5 日内应完成刷新；45 天≈「上上个月的数据还在用」，必须告警。
+ANCHOR_STALE_AFTER_DAYS = 45
+REFRESH_SCHEDULE = (
+    "每月 5 日前刷新：以上月公开月报（同机构、同口径全市二手住宅成交均价）"
+    "更新最新期锚点并重算校准系数；无可溯源公开点值时不编造数值，改为过期告警。"
+)
+
+
+def anchor_staleness(today: date | None = None) -> dict:
+    """最新公开锚点的新鲜度（纯函数，便于单测）。
+
+    以锚点所在月月末起算账龄：``2026-10`` 锚点到 2026-12-10 为 40 天，
+    未过期（45 天阈值，到期日 2026-12-15）；超过 45 天即 ``stale=True``，
+    前端价格来源徽章据此出警告。``today`` 可注入，便于测试过期分支。
+    """
+    today = today or date.today()
+    try:
+        year, month = (int(p) for p in str(ANCHOR_LATEST_PERIOD).split("-")[:2])
+        month_end = date(year, month, calendar.monthrange(year, month)[1])
+    except (ValueError, TypeError):
+        return {
+            "as_of": ANCHOR_LATEST_PERIOD, "age_days": None, "stale": True,
+            "stale_after_days": ANCHOR_STALE_AFTER_DAYS,
+            "next_refresh_due": None,
+            "refresh_schedule": REFRESH_SCHEDULE,
+            "warning": "锚点数据期无法解析，请检查 ANCHOR_LATEST_PERIOD 登记。",
+        }
+    age_days = (today - month_end).days
+    stale = age_days > ANCHOR_STALE_AFTER_DAYS
+    due = month_end.fromordinal(month_end.toordinal() + ANCHOR_STALE_AFTER_DAYS)
+    return {
+        "as_of": ANCHOR_LATEST_PERIOD,
+        "age_days": age_days,
+        "stale": stale,
+        "stale_after_days": ANCHOR_STALE_AFTER_DAYS,
+        "next_refresh_due": due.isoformat(),
+        "refresh_schedule": REFRESH_SCHEDULE,
+        "warning": (
+            f"最新公开锚点为 {ANCHOR_LATEST_PERIOD}，已过期 {age_days} 天"
+            f"（超过 {ANCHOR_STALE_AFTER_DAYS} 天阈值），估算仍用旧锚点校准，"
+            "请按月度刷新制度换数。"
+            if stale else ""
+        ),
+    }
+
+
 def baseline_label() -> str:
     """写进每条估算值 ``source`` 的短标签，保证前端也能追溯到数据期。"""
     return (f"基准来源: {BASELINE_ID}(锚点 {BASELINE_AS_OF} 校准, "
@@ -288,5 +356,8 @@ def price_source_view() -> dict:
             "住建部门月报不发布逐板块均价区间；板块级为公开报道人工整理相对结构，"
             "经最新公开锚点整体校准"
         ),
+        # P2：锚点新鲜度（月度刷新制度见本模块顶部）：stale 时前端价格来源
+        # 徽章出过期警告；age_days 由锚点所在月月末起算，阈值 45 天。
+        "staleness": anchor_staleness(),
         "doc_path": "docs/房价数据口径与来源登记.md",
     }

@@ -6,6 +6,12 @@
 #   bash deploy-offline.sh up       # 目标服务器上执行：加载镜像并启动，全程不联网
 #
 # 依赖：目标服务器只需 Docker + Compose 插件，无需 Git、无需外网。
+#
+# 【地图 Key 是构建期烤进去的】VITE_AMAP_KEY 由 Vite 在 `docker compose build`
+# 时内联进前端静态产物，镜像一旦导出，Key 就定死了；up 时再改 frontend/.env
+# 对已导出的镜像无效，地图只会白屏。因此 export 与 up 都会校验
+# frontend/.env 里的 VITE_AMAP_KEY：export 时缺 Key 直接失败（不要导出一个
+# 白地图的包）；up 时缺 Key 也失败，并提示回联网机器重新 export。
 set -euo pipefail
 
 BUNDLE_DIR="${BUNDLE_DIR:-offline}"
@@ -40,6 +46,15 @@ cmd="${1:-}"
 
 case "$cmd" in
   export)
+    # P-F8：地图 Key 在构建期烤进产物，现在不填，导出的镜像打开就是白地图，
+    # 且 up 时再补也来不及（必须重新 export）。缺 Key 直接失败，不导出坏包。
+    if ! grep -qE '^VITE_AMAP_KEY=[^[:space:]]+' frontend/.env 2>/dev/null; then
+      echo "❌ 未检测到 VITE_AMAP_KEY（frontend/.env 为空或不存在）" >&2
+      echo "   地图 Key 在构建期由 Vite 烤进前端镜像，缺 Key 导出的包打开就是白地图，" >&2
+      echo "   且 up 时再补 Key 也无效（必须回这里重新 export）。" >&2
+      echo "   请先在 frontend/.env 里填入 VITE_AMAP_KEY 再执行 export。" >&2
+      exit 1
+    fi
     echo "==> 构建镜像（版本 ${APP_VERSION}）"
     docker compose build
     mkdir -p "$BUNDLE_DIR"
@@ -76,6 +91,18 @@ case "$cmd" in
     fi
     if ! grep -q '^AMAP_KEY=.\+' .env; then
       echo "警告：.env 中 AMAP_KEY 为空，抓取功能不可用（查询功能不受影响）" >&2
+    fi
+    # P-F8：up 时再校验一次前端地图 Key。镜像里的 Key 是 export 时烤进去的，
+    # up 时改 frontend/.env 对它无效；这里校验的是「随仓库拷过来的
+    # frontend/.env」，它是导出时 Key 是否存在的唯一可验证代理——若它缺 Key，
+    # 镜像几乎一定也是白地图包，直接失败比部署完才发现白屏好。
+    # 修复：回联网机器，在 frontend/.env 里填好 VITE_AMAP_KEY 后重新 export。
+    if ! grep -qE '^VITE_AMAP_KEY=[^[:space:]]+' frontend/.env 2>/dev/null; then
+      echo "❌ 未检测到 VITE_AMAP_KEY（frontend/.env 为空或不存在），拒绝启动白地图部署" >&2
+      echo "   地图 Key 在构建期烤进前端镜像，up 时改配置无法补救。" >&2
+      echo "   请回联网机器：在 frontend/.env 里填入 VITE_AMAP_KEY 后重新执行 export，" >&2
+      echo "   再把新的 offline/ 拷到本机执行 up。" >&2
+      exit 1
     fi
 
     echo "==> 启动（不拉取、不构建，等待容器健康，最多 120 秒）"

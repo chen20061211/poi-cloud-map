@@ -48,6 +48,17 @@ export function formatPriceSource(view) {
     .map((c) => String(c || '').trim())
     .filter(Boolean)
 
+  // P2：锚点新鲜度（后端 price_baseline.anchor_staleness）：stale 时出过期警告。
+  const st = v.staleness && typeof v.staleness === 'object' ? v.staleness : {}
+  const staleness = {
+    asOf: String(st.as_of || ''),
+    ageDays: typeof st.age_days === 'number' ? st.age_days : null,
+    stale: st.stale === true,
+    nextRefreshDue: String(st.next_refresh_due || ''),
+    warning: String(st.warning || ''),
+    schedule: String(st.refresh_schedule || ''),
+  }
+
   return {
     loaded,
     badge: loaded ? String(v.badge || FALLBACK_BADGE) : FALLBACK_BADGE,
@@ -59,6 +70,7 @@ export function formatPriceSource(view) {
     anchors,
     sources,
     caveats,
+    staleness,
     docPath: String(v.doc_path || DEFAULT_DOC_PATH),
   }
 }

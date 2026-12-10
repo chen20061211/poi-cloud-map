@@ -27,6 +27,13 @@ export function useMapBoxSelect({
   let boxDrawHandler = null
   let boxRect = null
 
+  // 光标与选点测算同款：框选模式用十字光标提示「可拖拽框选」（G1）。
+  // 个别高德版本没有 setDefaultCursor，失败不阻断框选流程。
+  function setCursor(shape) {
+    const map = getMap()
+    try { if (map && typeof map.setDefaultCursor === 'function') map.setDefaultCursor(shape) } catch { /* ignore */ }
+  }
+
   function hasActiveBox() {
     return Boolean(box.visible || boxRect)
   }
@@ -45,6 +52,7 @@ export function useMapBoxSelect({
 
   function stopBoxSelect(clearRect = true) {
     boxing.value = false
+    setCursor('default')
     if (mouseTool) {
       try {
         mouseTool.close(clearRect)
@@ -125,6 +133,7 @@ export function useMapBoxSelect({
     closePopup()
     if (box.visible || boxRect) closeBox()
     boxing.value = true
+    setCursor('crosshair')
     if (!mouseTool) {
       mouseTool = new window.AMap.MouseTool(map)
       boxDrawHandler = (event) => {

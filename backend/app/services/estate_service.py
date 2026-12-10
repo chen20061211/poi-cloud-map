@@ -525,8 +525,11 @@ def run_estimation(db: Session, force: bool = False) -> dict:
     # 1. 只收集「均价确经用户纠错审核通过」的真实价格作为插值基准。
     #    双重校验：price_origin=user_verified + corrections 里有 avg_price 的 approved 记录。
     #    预估生成值（price_origin=estimated）严禁回流，否则等于用估算推估算。
+    #    P-F4 列裁剪：插值基准只需要 id/坐标/均价四列，整行不再实例化。
     approved_ids = _verified_price_ids(db)
-    priced_candidates = db.query(Community).filter(
+    priced_candidates = db.query(Community).with_entities(
+        Community.id, Community.lng, Community.lat, Community.avg_price,
+    ).filter(
         or_(Community.price_origin == "user_verified",
             Community.source == "user_verified"),
         Community.avg_price.isnot(None),
@@ -539,11 +542,24 @@ def run_estimation(db: Session, force: bool = False) -> dict:
     logger.info("房价估算：可用于空间插值的真实标注价格 %d 条", len(nearby_prices))
 
     # 2. 估算缺失价格的小区；force 模式改选 price_origin="estimated" 的存量估算行
+    #    P-F4 列裁剪：循环只用 id/city/district/name/facilities/坐标/
+    #    built_year/property_fee/price_origin/source 共 11 列；写入走按 id
+    #    的原子 UPDATE（见循环内），不需要整行 ORM 实例。
+    #    with_entities 返回的 KeyedTuple 同样支持 c.id / c.name 等属性访问，
+    #    循环体不用改。
     total = db.query(Community).count()
+    _target_cols = (
+        Community.id, Community.city, Community.district, Community.name,
+        Community.facilities, Community.lng, Community.lat,
+        Community.built_year, Community.property_fee,
+        Community.price_origin, Community.source,
+    )
     if force:
-        targets = db.query(Community).filter(_estimated_target_filter()).all()
+        targets = db.query(Community).with_entities(*_target_cols).filter(
+            _estimated_target_filter()).all()
     else:
-        targets = db.query(Community).filter(Community.avg_price.is_(None)).all()
+        targets = db.query(Community).with_entities(*_target_cols).filter(
+            Community.avg_price.is_(None)).all()
     updated = 0
     skipped_no_baseline = 0
     stats_by_district: dict[str, list[int]] = {}

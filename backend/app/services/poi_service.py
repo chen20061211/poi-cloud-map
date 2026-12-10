@@ -24,7 +24,7 @@ from app.models.poi import Bank, Community, DataVersion, QueryLog
 logger = logging.getLogger(__name__)
 
 # 只读接口的硬上限：即使调用方不传 limit，也不会把几十万行一次性序列化返回。
-MAP_HARD_LIMIT = 5000          # /poi/map 每类最多点数（正常全量约 3900，留余量）
+MAP_HARD_LIMIT = 5000          # /poi/map 每类最多点数（正常全量 4599 点 = 银行 2423 + 小区 2176，2026-12-07 实测，留余量）
 BOUNDS_PER_LAYER_LIMIT = 500  # 框选查询每类最多点数
 NEARBY_RESULT_LIMIT = 200     # 周边查询最多返回点数
 
@@ -34,6 +34,10 @@ NEARBY_RESULT_LIMIT = 200     # 周边查询最多返回点数
 _LOG_QUEUE: "queue.Queue[dict | None]" = queue.Queue(maxsize=1000)
 _log_worker_started = False
 _log_worker_lock = threading.Lock()
+# 队列满丢弃的累计条数（P2）：此前满了只记一条 debug，热点统计丢数完全不可见。
+# 每次丢弃都累加；第 1 条与之后每满 100 条记一条 warning，便于从日志发现
+# 「查询日志长期丢失」而不至于每条丢弃都刷屏。
+_LOG_DROPPED_COUNT = 0
 
 
 def _log_worker() -> None:
@@ -156,6 +160,7 @@ def _log_query(db: Session, query_type: str, keyword: str, city: str,
     PostgreSQL 下提交到后台线程池用独立 Session 写入，GET 请求不再等待一次
     INSERT+COMMIT；任何写入失败都只是影响热点统计，绝不影响业务响应。
     """
+    global _LOG_DROPPED_COUNT
     payload = {
         "query_type": _clip(query_type, 32),
         "keyword": _clip(keyword, 2000),
@@ -175,7 +180,15 @@ def _log_query(db: Session, query_type: str, keyword: str, city: str,
         _ensure_log_worker()
         _LOG_QUEUE.put_nowait(payload)
     except queue.Full:
-        logger.debug("查询日志队列已满，丢弃一条（不影响业务响应）")
+        # P2：队列满的丢弃必须可见：只记 debug 等于静默丢热点统计。
+        # 累计计数 + 第 1 条 / 每满 100 条记 warning（不逐条刷屏）。
+        _LOG_DROPPED_COUNT += 1
+        if _LOG_DROPPED_COUNT == 1 or _LOG_DROPPED_COUNT % 100 == 0:
+            logger.warning(
+                "查询日志队列已满，丢弃一条（累计丢弃 %d 条，不影响业务响应；"
+                "持续出现说明日志写入跟不上查询量，需排查 _write_query_log_async)",
+                _LOG_DROPPED_COUNT,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.debug("查询日志调度失败：%s", exc)
 
@@ -350,11 +363,15 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
                page: int = 1, page_size: int = 20, sort_by: str = "id",
                order: str = "asc", *, log_query: bool = True,
                has_phone: bool = False, has_hours: bool = False,
-               source: str | None = None) -> dict:
+               source: str | None = None, with_total: bool = True) -> dict:
     """银行列表查询。
 
     ``log_query=False`` 供「一句话查」复用：它自己写一条 query_type='ask' 的日志，
     避免同一次请求在 query_logs 里留两条重复记录、把热点统计算成两倍。
+
+    ``with_total=False``（P2）：翻页时总数不变，跳过 ``COUNT(*)``，返回
+    ``total=-1`` 表示「沿用调用方上次拿到的总数」；默认 True 保持旧行为。
+    首屏未满一页时即使 ``with_total=True`` 也不发 COUNT（见下）。
     """
     q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
     if city:
@@ -383,12 +400,15 @@ def list_banks(db: Session, city: str | None = None, district: str | None = None
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
     rows = q.offset((page - 1) * page_size).limit(page_size).all()
     # 首屏未满一页时可直接得出总数，省去一次全表/索引 COUNT(*)
-    total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
+    if not with_total:
+        total = -1
+    else:
+        total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
     items = [_bank_to_dict(b) for b in rows]
 
     if log_query:
         _log_query(db, "list", keyword or "", city or "", district or "",
-                   {"bank_type": bank_type}, total)
+                   {"bank_type": bank_type}, total if total >= 0 else len(rows))
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
@@ -398,8 +418,12 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
                      keyword: str | None = None, page: int = 1, page_size: int = 20,
                      sort_by: str = "id", order: str = "asc",
                      *, log_query: bool = True,
-                     source: str | None = None) -> dict:
-    """小区列表查询，支持价格范围、建成年代与数据来源筛选（``log_query`` 语义同 list_banks）。"""
+                     source: str | None = None, with_total: bool = True) -> dict:
+    """小区列表查询，支持价格范围、建成年代与数据来源筛选（``log_query`` 语义同 list_banks）。
+
+    ``with_total`` 语义同 :func:`list_banks`：``False`` 时跳过 ``COUNT(*)``、
+    返回 ``total=-1``（调用方沿用同筛选上次的总数）。
+    """
     q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     if city:
         q = q.filter(Community.city.in_(_city_names(city)))
@@ -429,12 +453,16 @@ def list_communities(db: Session, city: str | None = None, district: str | None 
     # 先转 dict：随后的 _log_query 会 commit 并使 ORM 实例过期
     rows = q.offset((page - 1) * page_size).limit(page_size).all()
     # 首屏未满一页时可直接得出总数，省去一次全表/索引 COUNT(*)
-    total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
+    if not with_total:
+        total = -1
+    else:
+        total = len(rows) if (page == 1 and len(rows) < page_size) else q.count()
     items = [_community_to_dict(c) for c in rows]
 
     if log_query:
         _log_query(db, "list", keyword or "", city or "", district or "",
-                   {"price_min": price_min, "price_max": price_max}, total)
+                   {"price_min": price_min, "price_max": price_max},
+                   total if total >= 0 else len(rows))
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
@@ -450,7 +478,7 @@ def map_payload_fingerprint(city: str | None = None, district: str | None = None
     """地图响应的**载荷指纹**：只由「数据版本 + 查询维度 + 硬限制」算出。
 
     为什么用版本号而不是 payload 摘要：
-    - 全量地图响应约 1.3MB / 3900+ 点，``sha256(json.dumps(payload))`` 每次
+    - 全量地图响应约 1.3MB / 4599 点，``sha256(json.dumps(payload))`` 每次
       请求都要把整棵 dict 重新序列化一遍，官方量级 2~6ms、GC 压力更大；
       而 ETag 只需要「内容变了就变」，不需要知道内容长什么样。
     - 所有会改变点位集合的写路径（抓取入库、审核回写、房产预估、人工编辑、
@@ -552,7 +580,7 @@ def map_points_with_fingerprint(db: Session, city: str | None = None,
                 Bank.lat >= min_lat, Bank.lat <= max_lat,
             )
         q = q.order_by(_bank_rank().desc(), Bank.id.asc())
-        rows = q.all()
+        rows = _map_rows(db, q, Bank, _bank_rank(), limit=limit, per_district=per_district)
         if per_district:
             rows = _top_per_district(rows, per_district, key=lambda b: b.district)
         if limit:
@@ -572,7 +600,7 @@ def map_points_with_fingerprint(db: Session, city: str | None = None,
                 Community.lat >= min_lat, Community.lat <= max_lat,
             )
         q = q.order_by(_community_rank().desc(), Community.id.asc())
-        rows = q.all()
+        rows = _map_rows(db, q, Community, _community_rank(), limit=limit, per_district=per_district)
         if per_district:
             rows = _top_per_district(rows, per_district, key=lambda c: c.district)
         if limit:
@@ -606,7 +634,7 @@ def map_points(db: Session, city: str | None = None, district: str | None = None
 
     缓存策略：全量模式（无视野裁剪/抽稀）命中进程内缓存，键为 data_versions
     最新 id —— 抓取/审核/预估都会写该表，变更即失效；命中后跳过查询与序列化，
-    3900+ 点的全量响应由「首次查库 + 序列化」降为「内存直接返回」。
+    4599 点的全量响应由「首次查库 + 序列化」降为「内存直接返回」。
 
     签名与返回结构保持不变（调用方仍拿 ``{"banks": [...], "communities": [...]}``）；
     需要同时拿 ETag 指纹时改用 :func:`map_points_with_fingerprint`。
@@ -627,6 +655,37 @@ def _latest_version_id(db: Session) -> int:
 def get_latest_version_id(db: Session) -> int:
     """公共接口：获取最新数据版本号（用于 ETag 生成）。"""
     return _latest_version_id(db)
+
+
+def _map_rows(db: Session, q, model, rank_expr, *, limit, per_district):
+    """地图分支取行：把 ``limit`` / ``per_district`` 下推到 SQL（P1-7）。
+
+    - 只有 ``limit``（或无裁剪）：``ORDER BY 重要度 LIMIT n``，不再
+      ``.all()`` 全表拉回内存再切片；
+    - ``per_district``：窗口函数 ``ROW_NUMBER() OVER (PARTITION BY district
+      ORDER BY 重要度)`` 在库内每区县取前 N，再按重要度排序返回；调用方
+      的内存 ``_top_per_district`` 切片仍保留作兜底，语义不变。
+      窗口函数在 PostgreSQL 与现代 SQLite 上都支持；执行失败时回滚
+      后回退旧的全量拉取 + 内存切片路径（接口不 500）。
+    """
+    if per_district:
+        try:
+            rn = func.row_number().over(
+                partition_by=model.district,
+                order_by=(rank_expr.desc(), model.id.asc()),
+            ).label("rn")
+            subq = q.with_entities(model, rn, rank_expr.label("rnk")).subquery()
+            return (db.query(model).select_entity_from(subq)
+                    .filter(subq.c.rn <= int(per_district))
+                    .order_by(subq.c.rnk.desc(), subq.c.id.asc())
+                    .limit(MAP_HARD_LIMIT).all())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("地图 per_district 窗口查询失败，回退内存切片: %s", exc)
+            db.rollback()
+    sql_limit = MAP_HARD_LIMIT
+    if limit:
+        sql_limit = min(int(limit), MAP_HARD_LIMIT)
+    return q.limit(sql_limit).all()
 
 
 def _top_per_district(rows: list, n: int, key) -> list:
@@ -674,7 +733,7 @@ def points_in_bounds(db: Session, min_lng: float, min_lat: float,
     前端据此高亮点位并列表展示。坐标与高德 GCJ-02 一致，直接比较经纬度即可。
     """
     layers = layers or ["bank", "community"]
-    # 用户可能框住整个深圳：不设上限会一次性序列化 3900+ 个点并写巨大响应体。
+    # 用户可能框住整个深圳：不设上限会一次性序列化 4599 个点并写巨大响应体。
     # 每类最多取 cap+1 条用于判断是否截断，实际只返回 cap 条（按距离主表 id 稳定排序）。
     cap = BOUNDS_PER_LAYER_LIMIT
     result = {"banks": [], "communities": [], "count": 0, "truncated": False}
@@ -841,7 +900,19 @@ def banks_near_community(db: Session, community_id: int, radius_m: int = 1000) -
             "distance": round(r.dist),
         } for r in rows]
     else:
-        banks = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank).all()
+        # P1-7：Haversine 回退分支先做外接矩形预过滤（与 assess_site_point
+        # 同款），不再全表 .all() 再逐条算球面距离；矩形外必定超出半径，
+        # 过滤后结果与全表扫描一致。
+        lat_delta = radius_m / 111000.0
+        cos_lat = max(math.cos(math.radians(community.lat)), 0.05)
+        lng_delta = radius_m / (111000.0 * cos_lat)
+        banks = _visible(db.query(Bank).filter(
+            Bank.is_active.is_(True),
+            Bank.lng >= community.lng - lng_delta,
+            Bank.lng <= community.lng + lng_delta,
+            Bank.lat >= community.lat - lat_delta,
+            Bank.lat <= community.lat + lat_delta,
+        ), Bank).all()
         near = []
         for b in banks:
             d = _haversine(community.lng, community.lat, b.lng, b.lat)
@@ -889,7 +960,17 @@ def communities_near_bank(db: Session, bank_id: int, radius_m: int = 2000) -> di
             "address": r.address, "distance": round(r.dist),
         } for r in rows]
     else:
-        communities = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community).all()
+        # P1-7：同 banks_near_community，先做外接矩形预过滤再算 Haversine。
+        lat_delta = radius_m / 111000.0
+        cos_lat = max(math.cos(math.radians(bank.lat)), 0.05)
+        lng_delta = radius_m / (111000.0 * cos_lat)
+        communities = _visible(db.query(Community).filter(
+            Community.is_active.is_(True),
+            Community.lng >= bank.lng - lng_delta,
+            Community.lng <= bank.lng + lng_delta,
+            Community.lat >= bank.lat - lat_delta,
+            Community.lat <= bank.lat + lat_delta,
+        ), Community).all()
         near = []
         for c in communities:
             d = _haversine(bank.lng, bank.lat, c.lng, c.lat)
@@ -1049,6 +1130,9 @@ def blank_micro_areas(db: Session, city: str | None = None, top_n: int = 5) -> d
     """
     from app.core.grid_mining import mine_blank_micro_areas
 
+    # P-F4 列裁剪：网格算法只需要坐标 / 均价 / 名 / 区县，整行 ORM
+    # （含 tags/facilities 等 JSONB 大字段）不再全量实例化；无坐标的行
+    # 在 SQL 侧直接排除（算法本身也会跳过非数值坐标，口径不变）。
     comm_q = _visible(db.query(Community).filter(Community.is_active.is_(True)), Community)
     bank_q = _visible(db.query(Bank).filter(Bank.is_active.is_(True)), Bank)
     if city:
@@ -1057,13 +1141,26 @@ def blank_micro_areas(db: Session, city: str | None = None, top_n: int = 5) -> d
         bank_q = bank_q.filter(Bank.city.in_(names))
 
     communities = [
-        {"lng": c.lng, "lat": c.lat, "avg_price": c.avg_price,
-         "name": c.name, "district": c.district}
-        for c in comm_q.all()
+        {"lng": lng, "lat": lat, "avg_price": avg_price,
+         "name": name, "district": district}
+        for lng, lat, avg_price, name, district in (
+            comm_q.with_entities(
+                Community.lng, Community.lat, Community.avg_price,
+                Community.name, Community.district,
+            )
+            .filter(Community.lng.isnot(None), Community.lat.isnot(None))
+            .all()
+        )
     ]
     banks = [
-        {"lng": b.lng, "lat": b.lat, "name": b.name, "district": b.district}
-        for b in bank_q.all()
+        {"lng": lng, "lat": lat, "name": name, "district": district}
+        for lng, lat, name, district in (
+            bank_q.with_entities(
+                Bank.lng, Bank.lat, Bank.name, Bank.district,
+            )
+            .filter(Bank.lng.isnot(None), Bank.lat.isnot(None))
+            .all()
+        )
     ]
     # 全市均价基准直接复用统计口径（按有价小区加权），缺价时算法自动跳过均价加分。
     summary = district_supply_demand_stats(db, city)

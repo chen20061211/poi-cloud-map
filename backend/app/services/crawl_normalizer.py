@@ -78,10 +78,28 @@ def _parse_business_hours(poi: dict) -> str:
 
 
 def _search_scope(city: str, district: str | None) -> tuple[str, bool]:
-    """把（城市, 区县）解析为高德 city 参数，返回 (检索范围, 是否区县级)。"""
+    """把（城市, 区县）解析为高德 city 参数，返回 (检索范围, 是否区县级)。
+
+    只有深圳有区县 adcode 表：非深圳城市带 district 时**直接抛错**，绝不
+    静默退化成全城检索（否则任务表写着“定向天河区”，实际烧的是整个广州
+    的配额，且入库范围与任务记录不符；见 P1-1）。调用方（``_crawl_keyword``）
+    在后台线程里收尾为 failed 任务，``POST /crawl`` 路由层则先行校验返回 400。
+    深圳市内未知区县（如大鹏新区，高德并入龙岗区）仍回退城市级检索，
+    保持既有口径。
+    """
+    if district and city not in SHENZHEN_ALIASES:
+        raise ValueError(
+            f"区县级检索仅支持深圳（有区县 adcode 表）：{city}{district} "
+            "无法限定到区县，请去掉 district 做全城检索，或先在城市注册表登记该城市的 adcode"
+        )
     if district and city in SHENZHEN_ALIASES and district in SHENZHEN_ADCODE:
         return SHENZHEN_ADCODE[district], True
     return city, False
+
+
+def validate_search_scope(city: str, district: str | None) -> None:
+    """供路由层先行校验：非深圳城市带区县时抛 ValueError（转 400）。"""
+    _search_scope(city or "", district)
 
 
 def _normalize_name(name) -> str:
@@ -144,6 +162,22 @@ def _pinyin_cols(name: str) -> tuple[str, str]:
         return "", ""
 
 
+#: 入库 ``source`` 允许的取值（与 sources/registry.SOURCE_KEYS 同步）。
+#: 插件自带的 ``source``（baidu/osm/tianditu）优先于调用方传入的 ``source``
+#: 参数：``run_crawl(source=baidu)`` 经 ``_current_source()`` 注入的已是正确
+#: 值，但归一化层再认一次插件标记，可兜住“调用方传了 amap、插件实际是百度”
+#: 这类口径漂移；未知标记则回退调用方的值，绝不把脏字符串写进主表。
+KNOWN_SOURCES = ("amap", "web", "seed", "manual", "baidu", "osm", "tianditu")
+
+
+def _resolve_source(poi: dict, source: str) -> str:
+    """插件自带 source 优先（baidu/osm/tianditu），否则用调用方传入值。"""
+    plugin_source = (poi.get("source") or "").strip() if isinstance(poi, dict) else ""
+    if plugin_source in KNOWN_SOURCES:
+        return plugin_source
+    return source
+
+
 def normalize_bank(poi: dict, source: str) -> dict:
     """清洗单个银行 POI 为入库结构。"""
     loc = _clean_text(poi.get("location", "")).split(",") if poi.get("location") else []
@@ -167,7 +201,7 @@ def normalize_bank(poi: dict, source: str) -> dict:
         "tags": tags,
         "pinyin_initials": py_init,
         "pinyin_full": py_full,
-        "source": source,
+        "source": _resolve_source(poi, source),
     }
 
 
@@ -191,5 +225,5 @@ def normalize_community(poi: dict, source: str) -> dict:
         "facilities": [],
         "pinyin_initials": py_init,
         "pinyin_full": py_full,
-        "source": source,
+        "source": _resolve_source(poi, source),
     }

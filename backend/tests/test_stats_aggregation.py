@@ -344,8 +344,14 @@ def test_stats_payload_keys_are_unchanged():
         "stale_threshold_days", "next_crawl_priority",
     }
     loop = q.closed_loop_metrics(db, NOW)
-    assert set(loop) == {"generated_at", "scope", "corrections", "data",
+    assert set(loop) == {"generated_at", "scope", "scope_detail", "corrections", "data",
                          "feedback_loop", "provenance", "definitions"}
+    # S5：scope_detail 是新增的逐字段口径表（只加键、不删键）；corrections
+    # 无 city 列故恒为全库，data_versions 有 city 列故不传 city 时为全库。
+    assert set(loop["scope_detail"]) == {"corrections", "data_versions",
+                                         "community_price", "feedback_loop"}
+    assert "全库" in loop["scope_detail"]["corrections"]
+    assert loop["scope_detail"]["data_versions"].startswith("全库")
     assert set(loop["corrections"]) == {
         "total", "pending", "approved", "rejected", "review_acceptance_rate",
         "adoption_rate", "avg_review_minutes", "median_review_minutes", "timed_count",

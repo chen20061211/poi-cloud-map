@@ -5,7 +5,8 @@ from fastapi import Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import (BatchReviewIn, CorrectionIn, ReviewIn,
-                          correction_rate_limit, poi_router as router,
+                          admin_actor, correction_rate_limit,
+                          poi_router as router, public_read_rate_limit,
                           require_admin)
 from app.core.config import settings
 from app.core.database import get_db
@@ -33,6 +34,7 @@ def _stats_cached(db: Session, name: str, city: str | None, compute):
 # ============ 统计图表 ============
 @router.get("/stats/bank-density", summary="各区县银行网点密度")
 def bank_density(city: str | None = Query(None, max_length=64),
+                 __rl: None = Depends(public_read_rate_limit),
                  db: Session = Depends(get_db)):
     """各区县银行网点数量（``{district, count}``），供统计页柱状图使用。
 
@@ -46,6 +48,7 @@ def bank_density(city: str | None = Query(None, max_length=64),
 
 @router.get("/stats/district-supply-demand", summary="各区县银行与社区供需比分析")
 def district_supply_demand(city: str | None = Query(None, max_length=64),
+                           __rl: None = Depends(public_read_rate_limit),
                            db: Session = Depends(get_db)):
     """按区县聚合银行数、竞对品牌数、小区数、参考均价与社区/网点供需比，辅助识别空白片区。"""
     return _stats_cached(
@@ -57,6 +60,7 @@ def district_supply_demand(city: str | None = Query(None, max_length=64),
 @router.get("/stats/blank-micro-areas", summary="全市空间网格空白微片区挖掘（B端选址推荐）")
 def blank_micro_areas(city: str | None = Query(None, max_length=64),
                       top_n: int = Query(5, ge=1, le=20),
+                      __rl: None = Depends(public_read_rate_limit),
                       db: Session = Depends(get_db)):
     """O(N) 空间哈希网格 + 3×3 邻域统计，推荐社区密集/均价较高/银行极少的 Top N 真实空白点。
 
@@ -71,6 +75,7 @@ def blank_micro_areas(city: str | None = Query(None, max_length=64),
 
 @router.get("/stats/price-distribution", summary="小区均价分布")
 def price_distribution(city: str | None = Query(None, max_length=64),
+                       __rl: None = Depends(public_read_rate_limit),
                        db: Session = Depends(get_db)):
     """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万）。
 
@@ -103,6 +108,7 @@ def data_versions(
 
 @router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
 def hot_regions(city: str | None = Query(None, max_length=64),
+                __rl: None = Depends(public_read_rate_limit),
                 db: Session = Depends(get_db)):
     """查询次数最多的区县排名，驱动定时调度器挑选下一轮定向重抓区县。
 
@@ -114,6 +120,7 @@ def hot_regions(city: str | None = Query(None, max_length=64),
 
 @router.get("/stats/freshness", summary="数据质量与新鲜度（按区县四维指标 + 14 天趋势）")
 def data_freshness(city: str | None = Query(None, max_length=64),
+                   __rl: None = Depends(public_read_rate_limit),
                    db: Session = Depends(get_db)):
     """公开只读的数据质量度量：新鲜度 / 覆盖率 / 字段完整率 / 估算占比。"""
     return _stats_cached(
@@ -124,6 +131,7 @@ def data_freshness(city: str | None = Query(None, max_length=64),
 
 @router.get("/stats/closed-loop", summary="业务闭环量化指标（采纳率 / 审核时长 / 真实值占比）")
 def closed_loop_stats(city: str | None = Query(None, max_length=64),
+                      __rl: None = Depends(public_read_rate_limit),
                       db: Session = Depends(get_db)):
     """纠错采纳率、平均审核时长、真实值占比与查询驱动抓取证据（支持按城市收口）。"""
     return _stats_cached(
@@ -136,6 +144,7 @@ def closed_loop_stats(city: str | None = Query(None, max_length=64),
 def data_anomalies(
     city: str | None = Query(None, max_length=64),
     limit: int = Query(50, ge=1, le=200, description="最多返回的异常明细条数"),
+    __rl: None = Depends(public_read_rate_limit),
     db: Session = Depends(get_db),
 ):
     """扫描活跃点位的坐标越界、关键字段缺失、异常均价与疑似同区县跨源重复记录。"""
@@ -215,9 +224,12 @@ def list_corrections(
              summary="批量审核纠错（逐条容错并回写主表）",
              dependencies=[Depends(require_admin)])
 def batch_review_corrections(body: BatchReviewIn, db: Session = Depends(get_db)):
-    """批量通过或拒绝最多 50 条纠错记录；单条已审核或不存在时记入失败明细，不阻断其余条目。"""
+    """批量通过或拒绝最多 50 条纠错记录；单条已审核或不存在时记入失败明细，不阻断其余条目。
+
+    审核人取服务端派生的 ``admin_actor()``，忽略请求体里的 reviewer（P2 合同项）。
+    """
     return feedback_service.batch_review_corrections(
-        db, body.ids, approve=body.approve, reviewer=body.reviewer
+        db, body.ids, approve=body.approve, reviewer=admin_actor()
     )
 
 
@@ -226,9 +238,12 @@ def batch_review_corrections(body: BatchReviewIn, db: Session = Depends(get_db))
              dependencies=[Depends(require_admin)])
 def review_correction(correction_id: int, body: ReviewIn,
                       db: Session = Depends(get_db)):
-    """通过后按字段白名单更新 banks / communities，并写入 data_versions。"""
+    """通过后按字段白名单更新 banks / communities，并写入 data_versions。
+
+    审核人取服务端派生的 ``admin_actor()``，忽略请求体里的 reviewer（P2 合同项）。
+    """
     result = feedback_service.review_correction(
-        db, correction_id, approve=body.approve, reviewer=body.reviewer
+        db, correction_id, approve=body.approve, reviewer=admin_actor()
     )
     if "error" in result:
         if result["error"] == "correction not found":

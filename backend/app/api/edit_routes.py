@@ -28,6 +28,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.deps import admin_actor
 from app.api.poi_routes import require_admin
 from app.api.price_routes import _csv_response  # 共用 BOM / CSV 注入防护 / 行数上限
 from app.core.database import get_db
@@ -70,7 +71,9 @@ class PoiWriteIn(BaseModel):
     fields: dict = Field(default_factory=dict,
                          description="字段名 -> 新值；字段名须在 /poi/edit-fields 白名单内")
     reason: str = Field("", max_length=300, description="本次修改说明，写入变更审计")
-    actor: str = Field("admin", max_length=64, description="操作者显示名（演示用）")
+    # 仅为向后兼容保留：服务端不信任客户端提交的 actor（见 admin_actor），
+    # 审计里的操作者一律取鉴权结果派生的标识；传任意值都会被服务端覆盖。
+    actor: str = Field("admin", max_length=64, description="已废弃：服务端忽略，以鉴权结果为准")
     expected_revision: int | None = Field(
         None, ge=1,
         description="打开表单时读到的 revision；不传则跳过乐观锁校验",
@@ -82,7 +85,8 @@ class PoiActiveIn(BaseModel):
 
     enabled: bool = Field(..., description="true=恢复，false=停用")
     reason: str = Field("", max_length=300)
-    actor: str = Field("admin", max_length=64)
+    # 与 PoiWriteIn.actor 同理：仅兼容保留，服务端忽略。
+    actor: str = Field("admin", max_length=64, description="已废弃：服务端忽略，以鉴权结果为准")
     expected_revision: int | None = Field(None, ge=1)
 
 
@@ -92,7 +96,8 @@ class CsvImportIn(BaseModel):
     csv: str = Field(..., max_length=import_service.MAX_BYTES,
                      description="带表头的 CSV 文本，可用中文列名或英文字段名")
     reason: str = Field("", max_length=200, description="批次说明，写入每行审计")
-    actor: str = Field("admin", max_length=64)
+    # 与 PoiWriteIn.actor 同理：仅兼容保留，服务端忽略。
+    actor: str = Field("admin", max_length=64, description="已废弃：服务端忽略，以鉴权结果为准")
 
 
 _WRITE_DEPS = [Depends(require_admin), Depends(edit_rate_limit)]
@@ -133,7 +138,7 @@ def create_bank(body: PoiWriteIn, db: Session = Depends(get_db)):
     请求示例：``{"fields": {"name":"招商银行深圳科技园支行","district":"南山区",
     "lng":113.95,"lat":22.54,"phone":"0755-12345678"}, "reason":"现场核实补录"}``
     """
-    return _run(edit_service.create_poi, db, "bank", body.fields, body.reason, body.actor)
+    return _run(edit_service.create_poi, db, "bank", body.fields, body.reason, admin_actor())
 
 
 @router.post("/communities", summary="人工录入一条小区", dependencies=_WRITE_DEPS)
@@ -144,7 +149,7 @@ def create_community(body: PoiWriteIn, db: Session = Depends(get_db)):
     （三层优先级最高），不带估算模型的经验波动带，也不会被后续兜底预估
     或合规房价采集覆盖；原始采集凭证仍保留在 ``price_quotes`` 中可追溯。
     """
-    return _run(edit_service.create_poi, db, "community", body.fields, body.reason, body.actor)
+    return _run(edit_service.create_poi, db, "community", body.fields, body.reason, admin_actor())
 
 
 @router.put("/banks/{bank_id}", summary="直接编辑一条银行网点", dependencies=_WRITE_DEPS)
@@ -157,7 +162,7 @@ def update_bank(bank_id: int, body: PoiWriteIn, db: Session = Depends(get_db)):
     "reason":"网点公告核实"}``
     """
     return _run(edit_service.update_poi, db, "bank", bank_id, body.fields,
-                body.reason, body.actor, body.expected_revision)
+                body.reason, admin_actor(), body.expected_revision)
 
 
 @router.put("/communities/{community_id}", summary="直接编辑一条小区",
@@ -170,7 +175,7 @@ def update_community(community_id: int, body: PoiWriteIn,
     清空估算区间并刷新数据期；实采价只保留原始凭证，不覆盖人工核实价。
     """
     return _run(edit_service.update_poi, db, "community", community_id, body.fields,
-                body.reason, body.actor, body.expected_revision)
+                body.reason, admin_actor(), body.expected_revision)
 
 
 @router.get("/edits", summary="人工录入 / 直接编辑的字段级变更记录",
@@ -239,7 +244,7 @@ def import_csv(target_type: str, body: CsvImportIn,
     """
     rows, lines, ignored = _run(import_service.parse_rows, target_type, body.csv)
     result = import_service.import_rows(
-        db, target_type, rows, lines, body.reason, body.actor,
+        db, target_type, rows, lines, body.reason, admin_actor(),
     )
     result["ignored_headers"] = ignored
     return result
@@ -259,7 +264,7 @@ def set_active(target_type: str, target_id: int, body: PoiActiveIn,
     if target_type not in edit_service._MODELS:
         raise HTTPException(status_code=400, detail="target_type 须为 bank / community")
     return _run(edit_service.set_active, db, target_type, target_id, body.enabled,
-                body.reason, body.actor, body.expected_revision)
+                body.reason, admin_actor(), body.expected_revision)
 
 
 @router.get("/inactive", summary="已停用记录清单（管理端可恢复）",

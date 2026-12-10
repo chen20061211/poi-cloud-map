@@ -19,6 +19,13 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
+    # P-F9/配置口径：DATABASE_URL 的默认值只是「本机 localhost 开发」用的占位。
+    # 它只在本机 PostgreSQL（localhost:5432，口令 postgres）能用，且 compose
+    # 部署一定会被根目录 .env 的 DATABASE_URL 覆盖（见 docker-compose.yml:32，
+    # 要求 POSTGRES_PASSWORD 为随机强口令，缺失即 fail-fast）。不要把这个默认值
+    # 原样抄到任何非本机部署：database.build_engine() 会对「非 localhost 主机
+    # 仍用 postgres 默认口令」直接抛错（见 database.py），而不是静默连上一个
+    # 弱口令远端库。本地裸跑（python 启动后端）继续用本默认值，不用改配置。
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/messagehub"
 
     # ---- 高德地图开放平台（POI 抓取，必填）----
@@ -88,7 +95,28 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     # 审核接口鉴权：为空表示不启用（便于演示与纯净部署）；
     # 设置后，POST /api/poi/corrections/{id}/review 需带 X-Admin-Token 头。
+    # S3 轮换：该值可写成逗号分隔的多个令牌（``新令牌,旧令牌``），服务端接受
+    # 其中任意一个，便于不停机轮换——轮换步骤：① 生成新令牌并把它写在首位，
+    # 旧令牌留在后面，重启；② 前端改填新令牌；③ 确认旧令牌不再被使用后，
+    # 从列表里删掉旧令牌再重启，旧令牌即失效（= 吊销）。单令牌是该列表
+    # 只有一个元素的特例，行为完全兼容。生产部署的令牌生成见 deploy.sh
+    # 3.1 节（ADMIN_TOKEN 未配置时自动生成随机值写入 .env）。
     ADMIN_TOKEN: str = ""
+
+    @property
+    def admin_tokens(self) -> list[str]:
+        """生效的管理令牌列表：``ADMIN_TOKEN`` 按逗号切分、去空白、去重。
+
+        首个为当前主令牌，其余为轮换过渡期仍接受的旧令牌；列表为空表示
+        未配置令牌（配合 ``ALLOW_ANONYMOUS_ADMIN=false`` 时管理写接口
+        fail-closed）。单个令牌时行为与旧版逐字节一致。
+        """
+        seen: list[str] = []
+        for part in (self.ADMIN_TOKEN or "").split(","):
+            token = part.strip()
+            if token and token not in seen:
+                seen.append(token)
+        return seen
     # 未配置 ADMIN_TOKEN 时是否放行匿名审核 / 管理写操作：
     # 默认 False（fail-closed）：Python 裸跑与公网部署都不再依赖 deploy.sh，
     # 未配置令牌就拒绝写操作。需要匿名写的本地演示可显式设为 true；
@@ -103,6 +131,10 @@ class Settings(BaseSettings):
     # 首段（nginx 同源反代可信任）。默认 False，直接用 request.client.host，
     # 避免公网直连时任意伪造 XFF 绕过限流。只有确认边缘代理会「覆盖而非透传」
     # 客户端自带 XFF 时才可打开。
+    # S2 例外（已核实，非默认）：本仓库的 compose 部署把该值显式设为 true，
+    # 因为 frontend/nginx.conf:93 以 $remote_addr「覆盖」XFF（不是追加），
+    # 客户端伪造的 XFF 到不了后端；compose 里的 :-true 与该注释是成对的，
+    # 不要把 true 当作通用默认值抄到直连部署。
     TRUST_PROXY_HEADERS: bool = False
 
     # ---- 可选 AI 服务（辅助纠错审核）----

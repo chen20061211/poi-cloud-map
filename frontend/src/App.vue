@@ -323,6 +323,9 @@ function onKeyDown(e) {
   if (e.key !== 'Escape') return
   // 快捷反馈弹窗自己处理 Esc（捕获阶段），这里不能顺手把抽屉也关掉
   if (feedbackOpen.value) return
+  // G6：台账内联纠错弹窗开着时 Esc 只关它（它自己在捕获阶段处理并
+  // stopPropagation）；这里再豁免一次，防止注册顺序变化时抽屉被误关
+  if (document.querySelector('.feedback-dialog')) return
   if (statusOpen.value) {
     statusOpen.value = false
     return
@@ -946,6 +949,15 @@ onBeforeUnmount(() => {
 .drawer-leave-to {
   transform: translateX(-18px) scale(0.985);
   opacity: 0;
+}
+
+@media (max-width: 1280px) {
+  /* G4：1280 宽 + 非深圳城市时顶栏最小总宽约 1320px（品牌 471 + 分段 332
+     + 右侧 457 + 内边距/间距 60），城市参考徽章会把日期 chip 推出右沿裁掉。
+     先收起日期 chip（约 136px），无需动品牌与分段导航；≤768px 已有同款隐藏。 */
+  .date-chip {
+    display: none;
+  }
 }
 
 @media (max-width: 768px) {

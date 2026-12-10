@@ -118,7 +118,10 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
     want_community = layers is None or "community" in layers
     terms = _aliases(kw)
     ascii_query = bool(_ASCII_WORD.match(kw))
-    rows: list[tuple[str, object]] = []
+    # 候选统一为轻量 dict：ASCII 路径只取打分必需的 7 列（P-F2 列裁剪），
+    # 非 ASCII 路径仍取整行（上限 200 行，打分后直接序列化，无需二次查询）。
+    # ASCII 路径的整行只在打分取前 ``limit`` 名后按 id 批量补取一次。
+    rows: list[dict] = []
 
     city_names = _city_names(city) if city else ()
     for type_, model, enabled in (
@@ -131,14 +134,32 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
         if city_names:
             q = q.filter(model.city.in_(city_names))
         if ascii_query:
-            # 优先走数据库拼音索引列下推过滤，同时对尚未回填拼音列的存量行保留兜底
+            # P2-9：拼音索引列下推过滤。旧实现另含 pinyin_initials IS NULL /
+            # = "" 的兜底分支 + .limit(5000)，存量行拼音未回填越多、每次
+            # ASCII 搜索拉回内存逐条打分的行越多。写入路径（归一化 / 编辑 /
+            # 纠错）都会回填拼音列，存量缺口由 scripts/backfill_pinyin.py
+            # 一次性补齐；此处不再把无拼音的行恒拉进候选集，候选上限 5000→500。
+            # P-F2 列裁剪：打分只需要 id/name/address/拼音两列/坐标，整行
+            # （含 tags/facilities 等 JSONB 大字段）不再随 500 行候选一起
+            # 实例化；只对最终入选的前 ``limit`` 条按 id 批量补取整行。
             py_conds = [
                 _like_contains(model.pinyin_initials, kw),
                 _like_contains(model.pinyin_full, kw),
-                model.pinyin_initials.is_(None),
-                model.pinyin_initials == "",
             ]
-            candidates = q.filter(or_(*py_conds)).limit(5000).all()
+            candidates = (
+                q.with_entities(
+                    model.id, model.name, model.address,
+                    model.pinyin_initials, model.pinyin_full,
+                    model.lng, model.lat,
+                )
+                .filter(or_(*py_conds)).limit(500).all()
+            )
+            rows.extend({
+                "type": type_, "id": c[0], "name": c[1] or "",
+                "address": c[2] or "", "initials": c[3] or "",
+                "full": c[4] or "", "lng": c[5], "lat": c[6],
+                "row": None,
+            } for c in candidates)
         else:
             # 转义 % / _：用户搜「100%」或「A_B」时应按字面匹配，
             # 否则一个 % 就会召回全表（既是逻辑错误也是可被利用的慢查询）。
@@ -149,42 +170,71 @@ def search_pois(db: Session, keyword: str, layers: list[str] | None = None,
                 conds += [model.name.op("%")(t) for t in terms]
                 conds += [model.address.op("%")(t) for t in terms]
             candidates = q.filter(or_(*conds)).limit(200).all()
-        rows.extend((type_, r) for r in candidates)
+            rows.extend({
+                "type": type_, "id": r.id, "name": r.name or "",
+                "address": r.address or "",
+                "initials": getattr(r, "pinyin_initials", "") or "",
+                "full": getattr(r, "pinyin_full", "") or "",
+                "lng": r.lng, "lat": r.lat, "row": r,
+            } for r in candidates)
 
-    items = []
-    for type_, row in rows:
-        name = row.name or ""
+    scored = []
+    for cand in rows:
+        name = cand["name"]
         # 关键修复：用户输入「招行」时 SQL 阶段已用别名「招商银行」召回，
         # 但评分若仍拿原始词「招行」去比字符相似度，会得到 0.28 被 0.3 阈值误杀。
         # 因此评分也用「别名展开后的完整词」取最高分，命中全称时相关度天然为 1.0。
-        score = max(_relevance(t, name, row.address or "") for t in terms)
+        score = max(_relevance(t, name, cand["address"]) for t in terms)
         if ascii_query:
             # 纯字母查询叠加拼音匹配，且只保留拼音命中，避免混入无关项
             score = max(
                 score,
-                _pinyin_relevance(
-                    kw, name,
-                    getattr(row, "pinyin_initials", "") or "",
-                    getattr(row, "pinyin_full", "") or "",
-                ),
+                _pinyin_relevance(kw, name, cand["initials"], cand["full"]),
             )
             if score < 0.8:
                 continue
         if score < 0.3:
             continue
         distance = None
-        if lng is not None and lat is not None and row.lng and row.lat:
-            distance = round(_haversine(lng, lat, row.lng, row.lat))
-        data = _map_bank(row) if type_ == "bank" else _map_community(row)
-        data.update({"type": type_, "score": round(score, 3), "distance": distance})
-        items.append(data)
+        if lng is not None and lat is not None and cand["lng"] and cand["lat"]:
+            distance = round(_haversine(lng, lat, cand["lng"], cand["lat"]))
+        scored.append({**cand, "score": round(score, 3), "distance": distance})
 
     # 相关度优先，同分时近的排前面
-    items.sort(key=lambda it: (
+    scored.sort(key=lambda it: (
         -it["score"],
         it["distance"] if it["distance"] is not None else 10**9,
     ))
-    items = items[:limit]
+    scored = scored[:limit]
+
+    # P-F2：ASCII 路径按 id 批量补取整行（每类一次查询），再按打分顺序序列化。
+    if ascii_query and scored:
+        need: dict[str, list[int]] = {}
+        for cand in scored:
+            need.setdefault(cand["type"], []).append(cand["id"])
+        full_rows: dict[tuple[str, int], object] = {}
+        for type_, model in (("bank", Bank), ("community", Community)):
+            ids = need.get(type_)
+            if not ids:
+                continue
+            for r in db.query(model).filter(model.id.in_(ids)).all():
+                full_rows[(type_, r.id)] = r
+        items = []
+        for cand in scored:
+            row = full_rows.get((cand["type"], cand["id"]))
+            if row is None:
+                continue
+            data = _map_bank(row) if cand["type"] == "bank" else _map_community(row)
+            data.update({"type": cand["type"], "score": cand["score"],
+                         "distance": cand["distance"]})
+            items.append(data)
+    else:
+        items = []
+        for cand in scored:
+            data = _map_bank(cand["row"]) if cand["type"] == "bank" else _map_community(cand["row"])
+            data.update({"type": cand["type"], "score": cand["score"],
+                         "distance": cand["distance"]})
+            items.append(data)
 
     if log_query:
         _log_query(db, "search", kw, city or "", "",

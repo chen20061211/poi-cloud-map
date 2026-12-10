@@ -11,7 +11,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env to a random strong password (never postgres)}
       POSTGRES_DB: ${POSTGRES_DB:-messagehub}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -29,11 +29,15 @@ services:
     build: ./backend
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-messagehub}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env to a random strong password (never postgres)}@db:5432/${POSTGRES_DB:-messagehub}
       APP_NAME: ${APP_NAME:-POI云图·银行小区信息采集与查询系统}
       APP_VERSION: ${APP_VERSION:-1.0.0}
       HOST: 0.0.0.0
       PORT: 8000
+      # P-F3：uvicorn worker 数（默认 1）。调大前先看 backend/app/core/database.py
+      # 文件头的说明：每 worker 各带 20 个 PG 连接 + 一份进程内缓存 / 限流 /
+      # 抓取槽位；不要盲目调大，先压测确认池排队真是瓶颈。
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
       SECRET_KEY: ${SECRET_KEY:-}
       AMAP_KEY: ${AMAP_KEY:-}
       AMAP_CITY: ${AMAP_CITY:-深圳}
@@ -109,6 +113,16 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      # P-F9：前端此前无 healthcheck，nginx 挂了 compose 仍认为服务健康。
+      # 与后端同款 interval/timeout/retries；nginx:alpine 无 python/curl，
+      # 用 busybox wget 探活（/ 返回 index.html 200）。deploy.sh 的健康
+      # 循环仍探 /api/health，本项只补容器级探活，不改动它。
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   pgdata:

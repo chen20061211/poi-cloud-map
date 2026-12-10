@@ -31,11 +31,17 @@ from app.api.deps import (
     _reset_ask_rate_limit,
     _reset_correction_rate_limit,
     _reset_crawl_rate_limit,
+    _reset_export_rate_limit,
+    _reset_public_read_rate_limit,
+    _reset_site_report_rate_limit,
     ask_rate_limit,
     correction_rate_limit,
     crawl_rate_limit,
+    export_rate_limit,
     poi_router as router,
+    public_read_rate_limit,
     require_admin,
+    site_report_rate_limit,
 )
 from app.api.crawl_routes import (
     _task_payload,
@@ -73,6 +79,7 @@ def get_banks(
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/bank_type/created_at/updated_at"),
     order: Literal["asc", "desc"] = Query("asc"),
+    with_total: bool = Query(True, description="翻页时可传 false 跳过 COUNT(*)，此时 total=-1（沿用同筛选上次的总数）"),
     db: Session = Depends(get_db),
 ):
     """返回 {total, page, page_size, items}；同时写入 query_logs 供热点分析。
@@ -82,6 +89,7 @@ def get_banks(
     return poi_service.list_banks(
         db, city, district, bank_type, keyword, page, page_size, sort_by, order,
         has_phone=has_phone, has_hours=has_hours, source=source,
+        with_total=with_total,
     )
 
 
@@ -100,6 +108,7 @@ def get_communities(
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("id", description="允许：id/name/district/built_year/avg_price/property_fee/created_at/updated_at"),
     order: Literal["asc", "desc"] = Query("asc"),
+    with_total: bool = Query(True, description="翻页时可传 false 跳过 COUNT(*)，此时 total=-1（沿用同筛选上次的总数）"),
     db: Session = Depends(get_db),
 ):
     """房产字段由「合规预估（estate_service）+ 用户纠错」补齐，为空时不参与区间筛选。"""
@@ -110,6 +119,7 @@ def get_communities(
     return poi_service.list_communities(
         db, city, district, price_min, price_max, year_min, year_max,
         keyword, page, page_size, sort_by, order, source=source,
+        with_total=with_total,
     )
 
 
@@ -184,11 +194,17 @@ def get_map_points(
     max_lat: float | None = Query(None, ge=3, le=54, description="视野北边界纬度"),
     limit: int | None = Query(None, ge=1, le=500, description="每类最多返回条数（硬上限兜底）"),
     per_district: int | None = Query(None, ge=1, le=50, description="每个区县每类最多返回条数（重要度优先）"),
+    __rl: None = Depends(public_read_rate_limit),
     db: Session = Depends(get_db),
 ):
     """坐标系为 GCJ-02，与高德 JS API 一致，可直接用于 Marker 标注。
 
     响应内容 + 查询维度 ETag，数据未变化时返回 304 仅省传输不省校验请求。
+
+    S4：全量加载本身已有后端 Wave 1 的 B7 SQL 侧 ``LIMIT``
+    （``poi_service._map_rows`` 按 ``MAP_HARD_LIMIT`` 下推，见
+    ``map_points_with_fingerprint``），这里补的是缺失的后端限流
+    （300 次/分钟/IP），与 nginx 20r/s/IP 粗粒度兜底互补。
     """
     allowed = {"bank", "community"}
     layer_list = [s.strip() for s in (layers or "").split(",")
@@ -227,6 +243,7 @@ def points_in_bounds(
     max_lng: float = Query(..., ge=73, le=135, description="矩形东北角经度"),
     max_lat: float = Query(..., ge=3, le=54, description="矩形东北角纬度"),
     layers: str | None = Query(None, description="逗号分隔：bank,community；留空返回全部"),
+    __rl: None = Depends(public_read_rate_limit),
     db: Session = Depends(get_db),
 ):
     """鼠标在地图上框选矩形后，返回矩形内全部 POI（含银行与小区）。"""
@@ -403,12 +420,18 @@ def get_cities(db: Session = Depends(get_db)):
     return {"default": DEFAULT_CITY, "items": items}
 
 
-@router.get("/cities/price-ref", summary="城市级参考均价的来源与口径登记")
+@router.get("/cities/price-ref", summary="城市级参考均价的来源与口径登记",
+             deprecated=True)
 def get_cities_price_ref():
     """城市级参考均价的来源、数据期、口径边界（不含任何小区级价格）。
 
     与 ``/cities`` 里的 ``price_ref`` 同源；单独开一个端点是为了让评委 / 前端
     可以只取口径说明，不必拉整张城市清单。
+
+    保留原因（P2 合同项，非死代码）：该端点已被 ``GET /cities`` 的
+    ``price_ref`` 字段完全覆盖——顶栏「城市参考」徽章（``App.vue``）走的
+    就是 ``/cities``，不再有前端调用本端点；但评委核对口径时只取元数据
+    不必拉整张城市清单仍有用，故保留并标记 deprecated，不删除。
     """
     from app.data.city_price_ref import price_ref_meta
     return price_ref_meta()
@@ -418,10 +441,14 @@ def get_cities_price_ref():
              summary="AI 选址研报流式生成（DeepSeek SSE + 深度思考 + 规则降级）")
 async def stream_ai_site_report(
     body: SiteReportIn,
-    __rl: None = Depends(ask_rate_limit),
+    __rl: None = Depends(site_report_rate_limit),
     db: Session = Depends(get_db),
 ):
     """基于真实空间评估事实流式生成选址研报（``text/event-stream``）。
+
+    限流与一句话查分桶（``site_report_rate_limit``，10 次/分钟/IP）：
+    研报是流式 LLM 调用，之前与 ask 共用 30 次/分钟的桶，一次研报
+    就能把 ask 的额度打满，反之亦然。
 
     - 有 ``LLM_API_KEY`` 时实时流式调用 DeepSeek，支持按需开启 ``enable_thinking`` 推理链；
     - 相同数据版本与入参命中 LRU 缓存秒出；
@@ -430,10 +457,13 @@ async def stream_ai_site_report(
     from sqlalchemy import func
     from app.models.poi import DataVersion
 
+    plans_payload = [p.model_dump() for p in body.plans]
+    # P1-5：有坐标的方案服务端按坐标重算事实（覆盖客户端上报数），无坐标
+    # 的保留上报值但标注未复核；复核结果进 plans_payload，缓存键随之包含
+    # 服务端事实。演示流程不变（不传坐标也能出研报，只是不标“已复核”）。
+    plans_payload = site_report_service.recompute_plan_facts(db, plans_payload)
     latest_ver = db.query(func.max(DataVersion.id)).scalar() or 0
     db.close()
-
-    plans_payload = [p.model_dump() for p in body.plans]
     return StreamingResponse(
         site_report_service.stream_site_report(
             version_id=int(latest_ver),
@@ -474,7 +504,10 @@ __all__ = [
     "CancelIn", "CorrectionIn", "ReviewIn", "ScheduleIn",
     "_ASK_LIMITER", "_CORRECTION_LIMITER", "_CRAWL_LIMITER",
     "_reset_ask_rate_limit", "_reset_correction_rate_limit", "_reset_crawl_rate_limit",
+    "_reset_export_rate_limit", "_reset_public_read_rate_limit",
+    "_reset_site_report_rate_limit",
     "ask_rate_limit", "correction_rate_limit", "crawl_rate_limit", "require_admin",
+    "export_rate_limit", "public_read_rate_limit", "site_report_rate_limit",
     "_task_payload", "_etag_matches",
     "list_crawl_sources", "get_crawl_schedule", "update_crawl_schedule",
     "trigger_crawl", "list_crawl_tasks", "get_crawl_task", "stream_active_crawl_tasks",

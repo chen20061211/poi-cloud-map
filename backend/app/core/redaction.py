@@ -24,7 +24,10 @@ _BAIDU_URL_RE = re.compile(r"https?://api\.map\.baidu\.com/[^\s\"'<>;)]*")
 _TIANDITU_URL_RE = re.compile(r"https?://api\.tianditu\.gov\.cn/[^\s\"'<>;)]*")
 
 # 敏感查询参数名（长名优先，避免 api_key 被 key 误匹配半截）。
+# P2-5：llm_api_key / admin_token 也要进表——否则形如
+# ``llm_api_key=sk-...`` / ``{"admin_token": "..."}`` 的字面值不会被掩码。
 _PARAM_NAMES = (
+    "llm_api_key", "admin_token",
     "access_token", "api_key", "apikey", "password", "secret",
     "signature", "token", "key", "sig", "pwd", "ak", "tk",
 )
@@ -56,11 +59,14 @@ def redact_text(value) -> str:
         raw = _AMAP_URL_RE.sub(_AMAP_URL_REDACTED, raw)
         raw = _BAIDU_URL_RE.sub(_BAIDU_URL_REDACTED, raw)
         raw = _TIANDITU_URL_RE.sub(_TIANDITU_URL_REDACTED, raw)
-        # 2) settings.AMAP_KEY / BAIDU_MAP_AK / TIANDITU_TK 字面值
+        # 2) settings 中的密钥字面值：高德 / 百度 / 天地图 + LLM Key / 管理令牌
+        #    （P2-5：后两者此前未掩码，scrub_stored_secrets 走同一函数，同步补齐）
         for secret_val in (
             settings.AMAP_KEY,
             getattr(settings, "BAIDU_MAP_AK", ""),
             getattr(settings, "TIANDITU_TK", ""),
+            getattr(settings, "LLM_API_KEY", ""),
+            getattr(settings, "ADMIN_TOKEN", ""),
         ):
             if secret_val:
                 raw = raw.replace(secret_val, _REDACTED)

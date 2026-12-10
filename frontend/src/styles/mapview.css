@@ -123,7 +123,8 @@
   transform: scale(0.99);
 }
 .search-item:hover,
-.search-item:focus-visible {
+.search-item:focus-visible,
+.search-item.active {
   background: var(--brand-50);
 }
 .s-name {
@@ -954,6 +955,11 @@
   cursor: pointer;
   touch-action: none; /* 移动端拖动时禁用默认滚动 */
 }
+/* G13：滑块本体键盘可聚焦，焦点环与按钮同款 */
+.zs-track:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
 .zs-fill {
   position: absolute;
   bottom: 0;
@@ -1038,10 +1044,16 @@
 }
 
 /* 热力图图例样式：与主图同一套渐变语言 */
+/* F1/F4：图例原来 bottom:120px right:20px，正好盖住右侧缩放滑块的「+」按钮
+   （滑块占底 32–240px），1280×720 时还压住框选/选点面板右下角。
+   改到底部居中：左右两侧（滑块 / 面板）都不再被挡；面板与滑块都在两侧，
+   中间底部是空地图区。移动端（≤720px）仍用左下规则。 */
 .heatmap-legend {
   position: absolute;
-  bottom: 120px;
-  right: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 16px;
+  right: auto;
   background: rgba(255, 255, 255, 0.92);
   border: 1px solid var(--border);
   border-radius: var(--radius);

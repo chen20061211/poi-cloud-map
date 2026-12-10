@@ -42,12 +42,21 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 echo "✅ Docker 环境就绪"
 
-# ---- 2. 拉取最新代码 ----
-echo "📥 拉取最新代码..."
+# ---- 2. 拉取最新代码（锁定 final 分支）----
+# P-F7：线上跑的是 final 分支（见 AGENTS.md），此前 `git pull` 不带分支，
+# 在 main 上执行会拉 main 的代码、部署的却是另一套。先断言当前分支就是
+# final，否则直接失败（不要静默部署错分支的代码）；再显式拉 origin final。
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+if [ "$BRANCH" != "final" ]; then
+  echo "❌ 当前分支是 '${BRANCH:-未知}'，不是 final：线上部署只认 final 分支" >&2
+  echo "   请先执行 git checkout final 再重新部署（main 分支的代码与线上不一致）" >&2
+  exit 1
+fi
+echo "📥 拉取最新代码（origin final，当前分支已确认为 final）..."
 # 非交互：未配置凭据时不要让脚本卡在输入账号密码上。
 # 但必须醒目提示「正在跑旧代码」——实测服务器曾因静默跳过 pull 一直用旧镜像。
-if GIT_TERMINAL_PROMPT=0 git pull 2>/dev/null; then
-  echo "  当前版本: $(git rev-parse --short HEAD)"
+if GIT_TERMINAL_PROMPT=0 git pull origin final 2>/dev/null; then
+  echo "  当前版本: $(git rev-parse --short HEAD)（分支 $(git rev-parse --abbrev-ref HEAD)）"
 else
   echo "  ⚠️  git pull 失败（多为未配置 Gitee 凭据），将使用当前已拉取的代码"
   echo "     当前版本: $(git rev-parse --short HEAD)"
@@ -118,6 +127,20 @@ if ! grep -qE '^ADMIN_TOKEN=.+' .env 2>/dev/null; then
   set_kv .env ADMIN_TOKEN "$GEN_TOKEN"
   echo "🔑 已生成评审令牌 ADMIN_TOKEN=$GEN_TOKEN（写入根目录 .env，不入仓库）"
   echo "   演示 / 决赛现场在「数据运营」面板的令牌框填入即可审核与抓取"
+fi
+# 数据库口令：与 ADMIN_TOKEN 同款「缺失时生成、已有不覆盖」。
+# 部署脚本第 3 节开头（for 循环）只会把调用方显式传入的 POSTGRES_PASSWORD
+# 写进 .env；未传入且 .env 里也没有时，compose 的 ${POSTGRES_PASSWORD:?}
+# 会直接 fail-fast 导致部署失败。这里在它之前生成一个随机口令，保证
+# 「零配置部署」也能起来，且口令不会是弱默认值 postgres。
+if ! grep -qE '^POSTGRES_PASSWORD=[^[:space:]]+' .env 2>/dev/null; then
+  if command -v openssl >/dev/null 2>&1; then
+    GEN_PG_PASSWORD=$(openssl rand -hex 32)
+  else
+    GEN_PG_PASSWORD=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  fi
+  set_kv .env POSTGRES_PASSWORD "$GEN_PG_PASSWORD"
+  echo "🔑 已生成数据库口令 POSTGRES_PASSWORD（已写入根目录 .env，不打印、不入仓库）"
 fi
 # 会话密钥：当前代码未用于加解密，但避免弱默认值 change-me 出现在生产配置里。
 # 与 ADMIN_TOKEN 同样只在缺失时生成，已有值不覆盖，保证重启后稳定。
@@ -205,6 +228,11 @@ echo ""
 echo "💡 首次抓取（经 nginx 反代，backend 未直接暴露端口）："
 echo "   curl -X POST \"http://localhost/api/poi/crawl?category=bank\""
 echo "   curl -X POST \"http://localhost/api/poi/crawl?category=community\""
+echo ""
+echo "💾 定时备份（P2）：本脚本只部署服务，不自动装 cron——"
+echo "   服务器上的备份需手动挂一次 crontab（每天 03:00，全量 pg_dump，保留最近 7 份）："
+echo "   0 3 * * * cd $(pwd) && ./scripts/backup.sh >> backups/backup.log 2>&1"
+echo "   恢复演练：bash scripts/pg-backup-restore.sh（备份→恢复到临时库→逐表比对行数）"
 echo ""
 if [ "$WARN" = "1" ]; then
   echo "⚠️  Key 未配齐，请先补齐后重新执行本脚本再触发抓取"

@@ -165,6 +165,10 @@
           <label class="cfg-item"><span>关键词</span><input v-model="crawlKeyword" class="inp" placeholder="留空 = 按类别全量" aria-label="关键词" /></label>
           <label class="cfg-item"><span>最大页数</span><input v-model.number="maxPages" type="number" min="1" max="100" class="inp" aria-label="最大页数" /></label>
           <label class="cfg-item"><span>页间间隔 (ms)</span><input v-model.number="intervalMs" type="number" min="500" max="60000" step="500" class="inp" aria-label="页间间隔" /></label>
+          <!-- P2 合同项：deep（深度全覆盖）此前只有后端参数，运营页从不发送。
+               仅银行 · 未指定区县 · 高德/种子源时生效：深圳按区县逐一检索，
+               低密度区补得进来，耗时约 9 倍；小区一直按区县拆分，无需勾选。 -->
+          <label class="cfg-item cfg-check"><span>深度全覆盖</span><input v-model="deepCrawl" type="checkbox" :disabled="!deepApplicable" aria-label="深度全覆盖" /><small>仅银行 · 未指定区县 · 高德/种子源时生效（深圳按区县逐一检索，耗时约 9 倍）</small></label>
           <label class="cfg-item cfg-wide"><span>目标页面 URL（分号分隔；留空使用内置离线演示镜像）</span><input v-model="crawlTargets" class="inp" placeholder="留空 = 随仓库分发的离线镜像，无需外网" aria-label="目标页面" /></label>
         </div>
         <p class="hint">合规旋钮只能调得更保守：实际间隔取 robots.txt 的 Crawl-delay 与服务端下限的较大者，页数与体积均有上限，禁止暴力抓取。</p>
@@ -354,6 +358,13 @@ const crawlKeyword = ref('')
 const maxPages = ref(20)
 const intervalMs = ref(1000)
 const crawlTargets = ref('')
+// 深度全覆盖：只在银行 · 未指定区县 · 高德/种子源时真正生效（后端 _bank_scopes），
+// 其余组合后端会静默忽略，故 doCrawl 里按同一条件才发送，避免误导操作者。
+const deepCrawl = ref(false)
+const deepApplicable = computed(
+  () => crawlCategory.value === 'bank' && !crawlDistrict.value.trim()
+    && (selectedSource.value === 'amap' || selectedSource.value === 'seed'),
+)
 const scheduleEnabled = ref(false)
 const scheduleLoading = ref(false)
 const scheduleNote = ref('')
@@ -731,6 +742,7 @@ async function doCrawl() {
     keyword: crawlKeyword.value.trim() || undefined,
     max_pages: Number(maxPages.value) || 20,
     interval_ms: Number(intervalMs.value) || 1000,
+    deep: deepCrawl.value && deepApplicable.value ? true : undefined,
     targets: selectedSource.value === 'web' ? (crawlTargets.value.trim() || undefined) : undefined,
   }
   try {
@@ -970,6 +982,9 @@ function onAdminTokenSaved() {
 .crawl-config { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
 .cfg-item { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--t3); min-width: 0; }
 .cfg-item .inp { width: 100%; box-sizing: border-box; }
+.cfg-check { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.cfg-check input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--brand); }
+.cfg-check small { flex-basis: 100%; color: var(--t3); line-height: 1.5; }
 .cfg-wide { grid-column: 1 / -1; }
 
 .t-source { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: var(--brand-50); color: var(--brand); }

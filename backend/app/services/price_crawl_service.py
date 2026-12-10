@@ -164,6 +164,15 @@ def _can_apply(c, quote: dict) -> tuple[bool, str]:
     src = (getattr(c, "source", "") or "")
     if src == "user_verified":
         return False, VERIFIED_SKIP_REASON
+    # P1-2：跨城同名小区绝不能互相覆盖。凭证自带城市时，目标小区必须同城
+    # （深圳/深圳市视为同一城市）；凭证无城市字段时由 _persist_page 在
+    # 更早一步拦下（不匹配、不回写），这里是第二道防线。
+    quote_city = (quote.get("city") or "").strip()
+    if quote_city:
+        from app.services.poi_service import _city_names
+        target_city = (getattr(c, "city", "") or "").strip()
+        if target_city and target_city not in _city_names(quote_city):
+            return False, f"凭证城市 {quote_city} 与小区所在城市 {target_city} 不一致，拒绝跨城回写"
     origin = (getattr(c, "price_origin", "") or "")
     current_as_of = (getattr(c, "price_as_of", "") or "")
     if origin == "crawled" and _as_of_key(quote["as_of"]) < _as_of_key(current_as_of):
@@ -197,12 +206,22 @@ class _Collector:
 
 
 def _persist_page(db, page, meta, task_id: int, index: dict[str, list],
-                  collector: _Collector) -> tuple[int, list[str]]:
-    """把一页清洗后的凭证落库并尝试回写主表。返回 (新增条数, 预览文案)。"""
+                  collector: _Collector, expected_city: str = "",
+                  expected_district: str = "") -> tuple[int, list[str]]:
+    """把一页清洗后的凭证落库并尝试回写主表。返回 (新增条数, 预览文案)。
+
+    P1-2 城市 / 区县口径：``expected_city`` 是本次任务声明的城市。
+    凭证无城市字段、或城市与任务城市不一致、或区县与任务区县不一致时，
+    只留凭证、不匹配不回写（``matched=False``）——跨城同名小区（如两城
+    都有“万科城”）绝不能把异地价格写到本城小区头上。凭证本身仍入库，
+    保留其自身城市的溯源价值，不丢数据。
+    """
     new_count = 0
     samples: list[str] = []
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     safe_url = meta.get("url") or page.url
+    from app.services.poi_service import _city_names
+    expected_names = _city_names(expected_city) if expected_city else ()
 
     for q in page.quotes:
         collector.raw += 1
@@ -212,7 +231,12 @@ def _persist_page(db, page, meta, task_id: int, index: dict[str, list],
             collector.duplicates += 1
             continue
 
-        target = match_community(q["name"], q["district"], index)
+        # 城市 / 区县守门：无城市字段或城市不符 → 只留凭证，不回写。
+        q_city = (q.get("city") or "").strip()
+        city_ok = bool(q_city) and (not expected_names or q_city in expected_names)
+        district_ok = (not (expected_district or "").strip()
+                       or (q.get("district") or "").strip() == expected_district.strip())
+        target = match_community(q["name"], q["district"], index) if city_ok and district_ok else None
         matched = target is not None
         applied = False
         if matched:
@@ -284,6 +308,9 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
     if not getattr(settings, "PRICE_CRAWL_ENABLED", True):
         raise CrawlBusy("房价采集已被 PRICE_CRAWL_ENABLED=false 禁用")
 
+    # P1-2：city 默认值与 POI 抓取同源（settings.AMAP_CITY），此前硬编码
+    # "深圳"，与部署默认城市不一致时任务记录与匹配口径都会错位。
+    city = city or settings.AMAP_CITY
     src = (source or "price_web").strip()
     if src not in price_crawler.PRICE_SOURCE_LABELS:
         raise ValueError(f"不支持的房价采集源：{src}")
@@ -297,7 +324,7 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
     try:
         db = SessionLocal()
         task = CrawlTask(
-            category="price", city=city or "深圳", district=district or "",
+            category="price", city=city, district=district or "",
             keyword=keyword or "", trigger_type=trigger_type, status="running",
             source=src, source_label=src_label, progress=0,
         )
@@ -313,7 +340,7 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
             db.close()
 
     cfg = CrawlConfig(
-        source=src, category="price", city=city or "深圳",
+        source=src, category="price", city=city,
         district=district or "", keyword=keyword or "",
         max_pages=max_pages, interval_ms=interval_ms,
         targets=[t.strip() for t in (targets or "").split(";") if t.strip()],
@@ -337,16 +364,26 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
             with crawler._crawl_lock:
                 session = SessionLocal()
                 progress = CrawlProgress(task_id, cfg, source_label=src_label)
-                communities = session.query(Community).filter(
-                    Community.is_active.is_(True)).all()
+                # P1-2：匹配索引只载入本次任务城市的小区。旧实现全库载入，
+                # 跨城同名小区会按名称匹配、把异地价格回写到本城行上。
+                from app.services.poi_service import _city_names
+                city_names = _city_names(cfg.city)
+                comm_q = session.query(Community).filter(
+                    Community.is_active.is_(True))
+                if city_names:
+                    comm_q = comm_q.filter(Community.city.in_(city_names))
+                communities = comm_q.all()
                 index = build_community_index(communities)
-                progress.update(log=f"已载入 {len(communities)} 个在库小区用于名称匹配；"
+                progress.update(log=f"已载入 {len(communities)} 个在库小区用于名称匹配"
+                                    f"（城市 {cfg.city}）；"
                                     "房价只采小区级公开汇总字段，不解析任何个人信息")
 
                 def on_page(page, meta):
                     nonlocal total_raw
                     total_raw += len(page.quotes)
-                    return _persist_page(session, page, meta, task_id, index, stats)
+                    return _persist_page(session, page, meta, task_id, index, stats,
+                                         expected_city=cfg.city,
+                                         expected_district=cfg.district)
 
                 def on_progress(payload):
                     # 逐页日志里带「剔除异常」等合规信息，直接透传给 CrawlProgress
@@ -639,9 +676,17 @@ def price_coverage(db, city: str | None = None) -> dict:
         k = str(key or "")
         buckets[k if k in buckets else "none"] += int(count)
     total = sum(buckets.values())
-    none_count = buckets["none"]
-    priced = total - none_count
-    quote_q = db.query(func.count(PriceQuote.id))
+    # P2-1：priced 不再用 total - none 倒推——有价但来源未知（price_origin
+    # 为空、source 为 amap/web/osm 等）的行会被误算进 none 桶、拉低 priced。
+    # 改为按 avg_price IS NOT NULL 单独计数；none 桶仍按来源口径保留，
+    # 仅作“来源未知”展示，不再参与 priced 计算。
+    priced = (q.with_entities(func.count(Community.id))
+              .filter(Community.avg_price.isnot(None)).scalar() or 0)
+    quote_q = db.query(func.count(PriceQuote.id)).filter(
+        # P2-2：演示预热样本（signature 以 demo-seed- 开头）不是真实采集，
+        # 不计入公开统计的凭证总数（与 price_trace / _build_cross_reference
+        # 已排除的口径一致）。
+        PriceQuote.signature.not_like(f"{DEMO_QUOTE_PREFIX}%"))
     if city_names:
         quote_q = quote_q.filter(PriceQuote.city.in_(city_names))
     quotes = quote_q.scalar() or 0
@@ -651,7 +696,9 @@ def price_coverage(db, city: str | None = None) -> dict:
         "ratios": {k: round(v / total, 4) if total else 0.0 for k, v in buckets.items()},
         "real_price_ratio": round((buckets["user_verified"] + buckets["crawled"]) / priced, 4)
                             if priced else 0.0,
-        "note": "real_price_ratio = （人工核实 + 合规实采）/ 已有均价的小区数",
+        "note": ("real_price_ratio = （人工核实 + 合规实采）/ 已有均价的小区数；"
+                 "priced 按 avg_price 非空单独计数，不含演示预热样本凭证；"
+                 "none 桶为来源未知（含无价行），不参与 priced 计算"),
     }
 
 
@@ -664,7 +711,9 @@ def price_trend(db, city: str | None = None) -> dict:
                  func.avg(PriceQuote.avg_price),
                  func.min(PriceQuote.avg_price),
                  func.max(PriceQuote.avg_price)).filter(
-        PriceQuote.as_of != "", PriceQuote.matched.is_(True))
+        PriceQuote.as_of != "", PriceQuote.matched.is_(True),
+        # P2-2：排除演示预热样本（与 price_trace / 覆盖率 quotes 口径一致）。
+        PriceQuote.signature.not_like(f"{DEMO_QUOTE_PREFIX}%"))
     if city:
         q = q.filter(PriceQuote.city.in_(_city_names(city)))
     rows = q.group_by(PriceQuote.as_of).order_by(PriceQuote.as_of.asc()).all()
@@ -678,7 +727,7 @@ def price_trend(db, city: str | None = None) -> dict:
         prev = it["avg"]
     return {"items": items,
             "note": "按公开汇总页登记的数据期聚合，仅统计成功匹配到主表的实采价；"
-                    "为参考均价趋势，非官方成交价格指数"}
+                    "演示预热样本已排除；为参考均价趋势，非官方成交价格指数"}
 
 
 __all__ = [

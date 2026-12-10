@@ -423,7 +423,7 @@ def _current_source() -> str:
     seed、网页爬虫显式标 web，绝不伪装成官方 API 抓取。
     """
     override = getattr(_progress_local, "source_override", None)
-    if override in ("amap", "web", "seed", "manual"):
+    if override in ("amap", "web", "seed", "manual", "baidu", "osm", "tianditu"):
         return override
     return "seed" if settings.SEED_CRAWL_MODE else "amap"
 
@@ -433,7 +433,7 @@ def _seed_mode() -> bool:
     override = getattr(_progress_local, "source_override", None)
     if override == "seed":
         return True
-    if override in ("amap", "web"):
+    if override in ("amap", "web", "baidu", "osm", "tianditu"):
         return False
     return bool(settings.SEED_CRAWL_MODE)
 
@@ -524,23 +524,59 @@ async def _crawl_keyword(
             total += len(pois)
             page_names: list[str] = []
             page_new = 0
+            # CrawlItem 明细的页/配置占位：高德链路此前不写逐条明细（与 web/osm/
+            # baidu/tianditu 四路不一致），缺 poi_id / 重复 poi_id 的行直接
+            # continue，运营页查不到“这条为什么没入库”。这里补齐 invalid /
+            # skipped 明细（P2-4），与其它四路同口径。
+            from types import SimpleNamespace
+            page_shim = SimpleNamespace(page_no=page, url="")
+            cfg_shim = SimpleNamespace(category=category)
             try:
                 for poi in pois:
                     item = (_normalize_bank(poi) if category == "bank"
                             else _normalize_community(poi))
                     pid = item["poi_id"]
-                    if not pid or pid in seen_ids:
+                    if not pid:
+                        result = {"action": "invalid", "changes": [],
+                                  "reason": "缺少 poi_id，清洗后无法识别该条目"}
+                        _item_stats()["invalid"] += 1
+                        _write_crawl_item(db, task_id, page_shim, cfg_shim,
+                                          poi, item, result)
+                        continue
+                    if pid in seen_ids:
+                        result = {"action": "skipped", "changes": [],
+                                  "reason": "同批次内 poi_id 重复，已跳过"}
+                        _item_stats()["skipped"] += 1
+                        _write_crawl_item(db, task_id, page_shim, cfg_shim,
+                                          poi, item, result)
                         continue
                     seen_ids.add(pid)
                     page_names.append(item["name"])
-                    if category == "bank":
-                        if _upsert_bank(db, item, protected_fields=protected_fields):
-                            new += 1
-                            page_new += 1
-                    else:
-                        if _upsert_community(db, item, protected_fields=protected_fields):
-                            new += 1
-                            page_new += 1
+                    # 逐条 SAVEPOINT：单条写入撞唯一约束时只回滚该条，
+                    # 同页其它已处理行不受影响（旧实现是整页 db.rollback()，
+                    # 一条脏数据丢一整页 25 条；见 P2-4）。
+                    try:
+                        with db.begin_nested():
+                            if category == "bank":
+                                inserted = _upsert_bank(
+                                    db, item, protected_fields=protected_fields)
+                            else:
+                                inserted = _upsert_community(
+                                    db, item, protected_fields=protected_fields)
+                            db.flush()
+                    except IntegrityError as e:  # noqa: BLE001
+                        logger.warning("第 %s 页 %s 写入冲突，已跳过该条: %s",
+                                       page, pid, _safe_error(e))
+                        errors.append(f"第 {page} 页 {pid} 写入冲突，已跳过该条")
+                        result = {"action": "skipped", "changes": [],
+                                  "reason": "写入冲突（唯一约束），已跳过该条"}
+                        _item_stats()["skipped"] += 1
+                        _write_crawl_item(db, task_id, page_shim, cfg_shim,
+                                          poi, item, result)
+                        continue
+                    if inserted:
+                        new += 1
+                        page_new += 1
                 # 每页提交：数据实时可见（演示友好），且避免单事务过大
                 db.commit()
                 # 实时上报「抓到了什么」：官方 API 源同样能在界面看到逐页内容

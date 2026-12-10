@@ -22,18 +22,25 @@ import { useCity } from '../../composables/useCity.js'
 import { loadAMap } from '../../utils/amap.js'
 import { createRequestGate } from '../../utils/requestGate.js'
 import { boundsToBbox } from '../../utils/mapBounds.js'
-import { selectRepresentativeClusters } from '../../utils/mapLod.js'
-import { nearbyItemKey, buildNearbyCardData, panelPopupPosition } from '../../utils/nearbyCard.js'
-import { visibleSearchItems, searchDropHint } from '../../utils/searchDrop.js'
-import { askChips, askNotes, askStatusText, askResultHint, askLatencyText } from '../../utils/askView.js'
 import {
-  fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities,
+  VIEWPORT_DETAIL_ZOOM,
+  THINNED_PER_DISTRICT,
+  shouldFetchDetail,
+  mergeViewportRows,
+} from '../../utils/mapViewportFetch.js'
+import { selectRepresentativeClusters } from '../../utils/mapLod.js'
+import { nearbyItemKey, buildNearbyCardData, panelPopupPosition, clampPopupPosition } from '../../utils/nearbyCard.js'
+import { visibleSearchItems, searchDropHint } from '../../utils/searchDrop.js'
+import { askChips, askNotes, askStatusText, askResultHint, askLatencyText, truncateAskQuery } from '../../utils/askView.js'
+import {
+  fetchMapPoints, fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities,
   fetchPoiSearch, fetchAsk,
 } from '../../api/poi.js'
 
 export function useMapView() {
 const mapEl = ref(null)
 const searchEl = ref(null)
+const popupEl = ref(null) // 信息卡 DOM：F3 按实测尺寸钳制摆位时量宽高用
 const nearbyEl = ref(null) // 周边面板：从列表点开的卡片贴着它摆位
 const nearbyListEl = ref(null) // 周边列表滚动容器：点击图钉后把对应行滚进可见区
 const loading = ref(false)
@@ -49,15 +56,19 @@ let renderRetryTimer = null
 let renderRetryCount = 0
 let pickPopupTimer = null
 let pickFinish = null
-// 空间聚类渲染：点位一次性全量拉到前端内存，用 supercluster 构建 KD-tree 空间索引，
+// 空间聚类渲染：点位先按需拉到前端内存，用 supercluster 构建 KD-tree 空间索引，
 // 拖动/缩放时本地毫秒级查询「当前视野 + 缩放级别」该显示的点，彻底消灭
 // 「拖动→请求后端→全量重建 DOM」的卡顿链。每个 Marker 仍是普通 DOM 节点，
 // 但同屏数量被聚类控制在几十个以内（低缩放聚合、放大逐级拆分）。
+// P-F5：首屏不再无条件全量——全城视野只取每区县重要度前 50 的代表点，
+// 放大到街道级（>=15）再按视野补细节（fetchViewportDetail），见
+// utils/mapViewportFetch.js；热力图用代表点样本画密度。
 // 品蓝图钉=银行、青色图钉=小区，无数字聚合圆圈（保留用户偏好）。
 let markers = [] // 当前渲染的 AMap.Marker 实例（视野内已聚类的点）
 let markerPool = new Map() // key -> Marker：跨视野复用实例，避免每次 moveend 全量 new/destroy
 // 三类异步请求各自独立的门闩（框选门闩由 useMapBoxSelect 内部管理）
 const pointsGate = createRequestGate() // loadPoints：图层切换 / 刷新竞态
+const detailGate = createRequestGate() // fetchViewportDetail：视野细节补请求竞态
 const searchGate = createRequestGate() // 关键词搜索
 const nearbyGate = createRequestGate() // 周边关联查询
 let clusterIndexes = { bank: null, community: null } // 分图层索引，各自独立聚类
@@ -67,9 +78,11 @@ const medoidResolver = createMedoidResolver()
 // 切回标签页用 If-None-Match 协商校验，304 保留缓存，200 才重建该层索引。
 // 这是「切图层 / 切回页面卡顿」的根治点：数据与聚类索引本就常驻内存，
 // 没有理由每次开关都全屏遮罩并重新请求全部已开启图层。
+// P-F5：thinned 表示基准层是抽稀的代表点（全城视野首屏）；detailBboxes
+// 记该层已补过街道级细节的视野，见 fetchViewportDetail。
 const layerCache = {
-  bank: { rows: [], etag: null, loaded: false },
-  community: { rows: [], etag: null, loaded: false },
+  bank: { rows: [], etag: null, loaded: false, thinned: false, detailBboxes: [] },
+  community: { rows: [], etag: null, loaded: false, thinned: false, detailBboxes: [] },
 }
 const layerTotals = reactive({ bank: 0, community: 0 }) // 已载入点位总量（图层按钮徽标）
 const updating = ref(false) // 非阻塞更新中（顶部小 chip，地图保持可交互）
@@ -81,7 +94,7 @@ let emphasizedMarker = null // 当前被列表强调的图钉，hover 结束只�
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
 // 「一句话查」状态：enabled 决定同一个输入框走「关键词」还是「自然语言」；
 // data 是后端返回的完整理解结果（interpreted + 条数 + 耗时），只用于展示。
-const ask = reactive({ enabled: false, data: null })
+const ask = reactive({ enabled: false, data: null, truncated: false })
 const askChipList = computed(() => (ask.data ? askChips(ask.data) : []))
 const askNoteText = computed(() => (ask.data ? askNotes(ask.data).join('；') : ''))
 const askHint = computed(() => (ask.data ? askResultHint(ask.data) : ''))
@@ -95,7 +108,9 @@ let searchTimer = null
 // 用户按需点开「银行」「小区」按钮才加载对应图层。
 const layers = reactive({ bank: false, community: false })
 // 底图风格：normal（标准高德）/ light（浅色选址底图，突出热力与网点）/ satellite（卫星影像+路网）
-const basemapStyle = ref('normal')
+// F5：initMap 写死 whitesmoke（浅色），初始值必须是 'light' 才能让
+// 「浅色」按钮高亮与实际底图一致（之前是 'normal'，首屏高亮错位）。
+const basemapStyle = ref('light')
 let satelliteLayers = null
 
 function clearSatelliteLayers() {
@@ -145,7 +160,7 @@ const nearby = reactive({
 
 // 与全局城市状态联动：原先写死'深圳'，导致切城市后地图只飞视野、点位仍是深圳的。
 // 现用 useCity 的响应式 currentCity，请求与切换处理都读 .value。
-const { currentCity, currentCityMeta } = useCity()
+const { currentCity, currentCityMeta, loadCities } = useCity()
 const city = currentCity
 const CENTER = [114.057868, 22.543099]
 // 当前视野读数（地图 moveend / zoomend 时同步）
@@ -297,9 +312,31 @@ function onDocClick(e) {
   closePopup()
 }
 
-// Esc 关闭信息卡（与「点空白处」等价，键盘用户也能退出）
+// Esc 按层级逐层关闭（G5/G1/F7）：信息卡 → 搜索下拉 → 框选模式 → 选点模式。
+// 用 stopImmediatePropagation：App 的抽屉也在 document 上监听 Esc（后注册），
+// 只 stopPropagation 拦不住同一节点的后续监听器，会出现「卡和抽屉一起关」。
+// 注意本监听器注册早于 App（子组件先 mounted），所以能先拦住。
 function onKeyDown(e) {
-  if (e.key === 'Escape' && popup.visible) closePopup()
+  if (e.key !== 'Escape') return
+  if (popup.visible) {
+    e.stopImmediatePropagation()
+    closePopup()
+    return
+  }
+  if (search.open) {
+    e.stopImmediatePropagation()
+    search.open = false
+    return
+  }
+  if (boxing.value) {
+    e.stopImmediatePropagation()
+    stopBoxSelect()
+    return
+  }
+  if (pickingSite.value) {
+    e.stopImmediatePropagation()
+    toggleSitePick()
+  }
 }
 
 // 统一关闭入口：卡片、列表选中高亮、临时图钉一起复位，避免留下半套状态
@@ -363,6 +400,14 @@ async function doSearch() {
     search.open = true
     return
   }
+  // G11：Enter 提交也要执行与输入 watch 同样的单字母拦截（:335-337），
+  // 否则按 Enter 就能绕过「单个字母检索范围过大」的限制。
+  if (kw.length < 2 && /^[a-z]$/i.test(kw)) {
+    search.results = []
+    search.error = '单个字母检索范围过大，请再输入一位再搜索'
+    search.open = true
+    return
+  }
   const seq = searchGate.next()
   search.loading = true
   search.error = ''
@@ -399,7 +444,10 @@ async function doSearch() {
 // 这样「页面上显示的理解」与「真正执行的查询」永远是同一份数据。
 async function doAsk() {
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
-  const q = search.keyword.trim()
+  // 后端 AskIn.q max_length=120：超长直接发会吃裸 422。先截断再发，并在
+  // 释义区用 ask.truncated 明确提示用户，不能静默截断。
+  const { q, truncated } = truncateAskQuery(search.keyword.trim())
+  ask.truncated = truncated
   if (!q) {
     search.results = []
     search.error = '请先用一句话描述要找的银行或小区'
@@ -509,6 +557,10 @@ async function initMap() {
   mapHint.value = ''
   loading.value = true
   try {
+    // G15：先等城市列表就绪再建图。App mounted 才调 loadCities，而子组件
+    // mounted 更早——不等的话地图先按深圳 fallback 中心初始化，
+    // loadCities 恢复非 fallback 城市后又要发 poi:city-changed 重载一次。
+    await loadCities()
     const AMap = await loadAMap()
     if (!map) {
       const initialCenter = Array.isArray(currentCityMeta.value?.center)
@@ -547,13 +599,16 @@ async function initMap() {
       map.on('moveend', schedulePopup)
       map.on('zoomend', schedulePopup)
       map.on('mapmove', schedulePopup) // 拖动过程中实时跟随，弹窗不滞后于图钉
-      // 视野变化时走本地空间索引聚类渲染：不再请求后端，毫秒级更新当前视野点位
-      // （防抖，停止拖动 150ms 后重渲染；地图实时跟随事件 mapmove 不触发重绘避免高频开销）
+      // 视野变化时先走本地空间索引聚类渲染（毫秒级，不再请求后端）；
+      // P-F5：基准层是抽稀代表点且已放大到街道级时，再按当前视野补一次
+      // 细节请求（fetchViewportDetail 内判是否需要补，已补过的视野不重复发）。
+      // 防抖：停止拖动 150ms 后重渲染；地图实时跟随事件 mapmove 不触发重绘避免高频开销。
       const scheduleLoad = () => {
         if (loadTimer) clearTimeout(loadTimer)
         loadTimer = setTimeout(() => {
           loadTimer = null
           renderFromIndex()
+          fetchViewportDetail()
         }, 150)
       }
       map.on('moveend', scheduleLoad)
@@ -585,20 +640,29 @@ function syncView() {
 let allBanks = []
 let allCommunities = []
 
-// 拉取指定图层的全量点位并重建索引：首次开启走全量请求并记 ETag；
+// 拉取指定图层的基准点位并重建索引：首次开启走全量请求并记 ETag；
 // 已有 ETag 的后续刷新走 If-None-Match 协商，304 保留内存缓存零重建。
+// P-F5：全城视野（zoom < 15）首屏不拉全量——按 cache.thinned 取每区县
+// 重要度前 50 的代表点（后端 per_district，见 utils/mapViewportFetch.js）；
+// 街道级细节由 fetchViewportDetail 在放大后按视野补。ETag 仍按本次请求
+// 的实际参数算（后端指纹含 per_district），协商语义不变。
 async function fetchLayers(kinds, seq) {
   const updatedKinds = []
   // 逐图层并发请求：两层首次开启时总耗时≈单层耗时，而非串行相加
   await Promise.all(kinds.map(async (kind) => {
     const cache = layerCache[kind]
-    const res = await fetchMapPointsConditional({ city: city.value, layers: kind }, cache.etag)
+    const params = { city: city.value, layers: kind }
+    if (cache.thinned) params.per_district = THINNED_PER_DISTRICT
+    const res = await fetchMapPointsConditional(params, cache.etag)
     if (!pointsGate.isCurrent(seq)) return // 已有更新请求 / 组件已卸载，丢弃
     if (res.notModified) return // 304：数据未变，缓存与索引原样保留
     const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
     cache.rows = rows
     cache.etag = res.etag
     cache.loaded = true
+    // 基准层整体换过：之前按视野合并的细节行已随旧 rows 一起丢掉，
+    // 已补视野记录必须同步清掉，否则下次会误判「该视野已补过」。
+    cache.detailBboxes = []
     layerTotals[kind] = rows.length
     updatedKinds.push(kind)
   }))
@@ -623,7 +687,12 @@ async function loadPoints() {
   const seq = pointsGate.next()
   pageError.value = ''
   mapHint.value = ''
-  if (hasActiveBox()) closeBox()
+  // G2：切图层 / 刷新时只 closeBox 不够——closeBox 不碰 boxing/mouseTool，
+  // 面板关了 MouseTool 还 armed，下次拖拽仍会框选。先 stopBoxSelect 断开。
+  if (hasActiveBox()) {
+    stopBoxSelect()
+    closeBox()
+  }
   const kinds = [layers.bank && 'bank', layers.community && 'community'].filter(Boolean)
   // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
   if (!kinds.length) {
@@ -637,6 +706,12 @@ async function loadPoints() {
     if (showHeatmap.value) updateHeatmap()
     return
   }
+  // P-F5：全城视野首屏取抽稀代表点（每区县重要度前 50），街道级（>=15）
+  // 才取全量——后者本来就只看一小片视野，全量也不大；热力图用代表点
+  // 样本画密度，形态保真。thinned 状态留在 cache 里：切回标签页的
+  // fetchLayers 校验会沿用同一口径，不会悄悄变回全量。
+  const thin = (map?.getZoom?.() || 12) < VIEWPORT_DETAIL_ZOOM
+  for (const k of pending) layerCache[k].thinned = thin
   // 仅在真正需要网络请求时显示非阻塞更新提示（全屏遮罩只留给地图初始化）
   updating.value = true
   try {
@@ -650,11 +725,59 @@ async function loadPoints() {
   scheduleWarmup()
 }
 
+// P-F5：街道级视野细节补取。基准层是抽稀代表点时，放大到 >=15 级后按
+// 当前视野发一次 bounds 请求，把视野内全量点按 id 合并进缓存并重建索引；
+// 已补过的视野不再重复请求（shouldFetchDetail 判），失败静默——
+// 细节补不到时代表点仍在，地图不会变空白，用户真正需要全量时切图层
+// / 切城市会走基准层重拉。无条件请求（不用 ETag）：视野每次都不同，
+// 协商缓存命中不了；门闩只拦「同一次视野变化里重复触发的旧请求」。
+async function fetchViewportDetail() {
+  if (!map) return
+  let bbox = null
+  try {
+    bbox = boundsToBbox(map.getBounds())
+  } catch {
+    return
+  }
+  const zoom = map.getZoom?.() || 12
+  const kinds = ['bank', 'community'].filter((k) => layers[k] && layerCache[k].loaded)
+  const targets = kinds.filter((k) => shouldFetchDetail({
+    zoom, thinned: layerCache[k].thinned, bbox, detailBboxes: layerCache[k].detailBboxes,
+  }))
+  if (!targets.length) return
+  const seq = detailGate.next()
+  const [minLng, minLat, maxLng, maxLat] = bbox
+  const updated = []
+  await Promise.all(targets.map(async (kind) => {
+    try {
+      const data = await fetchMapPoints({
+        city: city.value, layers: kind,
+        min_lng: minLng, min_lat: minLat, max_lng: maxLng, max_lat: maxLat,
+      })
+      if (!detailGate.isCurrent(seq)) return
+      const rows = data?.[kind === 'bank' ? 'banks' : 'communities'] || []
+      const cache = layerCache[kind]
+      cache.rows = mergeViewportRows(cache.rows, rows)
+      cache.detailBboxes = [...cache.detailBboxes, bbox]
+      layerTotals[kind] = cache.rows.length
+      updated.push(kind)
+    } catch {
+      // 细节补取失败不弹错：代表点仍在，下一视野变化时会再试一次
+    }
+  }))
+  if (!detailGate.isCurrent(seq) || !updated.length) return
+  for (const kind of updated) buildIndex(kind)
+  allBanks = layerCache.bank.rows
+  allCommunities = layerCache.community.rows
+  renderFromIndex()
+  if (showHeatmap.value) updateHeatmap()
+}
+
 // 切换全局城市：清掉旧城市的点位缓存 / ETag / 聚类索引 / 高亮与框选，
 // 底图飞到新城中心后重新拉点。不清缓存会导致切城市仍显示旧城点位（ETag 还会命中 304）。
 function reloadForCity(meta) {
   for (const k of ['bank', 'community']) {
-    layerCache[k] = { rows: [], etag: null, loaded: false }
+    layerCache[k] = { rows: [], etag: null, loaded: false, thinned: false, detailBboxes: [] }
     clusterIndexes[k] = null
     layerTotals[k] = 0
   }
@@ -663,6 +786,8 @@ function reloadForCity(meta) {
   clearMarkers()
   clearHeatmap()
   closePopup()
+  // G2：同 loadPoints，reloadForCity 也要先断开 MouseTool 再清面板
+  stopBoxSelect()
   closeBox()
   closeSiteAssess()
   closeNearby()
@@ -696,8 +821,13 @@ async function warmUpLayers() {
   const targets = ['bank', 'community'].filter((k) => !layers[k] && !layerCache[k].loaded)
   for (const kind of targets) {
     const cache = layerCache[kind]
+    // P-F5：预热与首屏同口径，取抽稀代表点（街道级细节等用户真放大后再补）。
+    cache.thinned = true
     try {
-      const res = await fetchMapPointsConditional({ city: city.value, layers: kind }, cache.etag)
+      const res = await fetchMapPointsConditional(
+        { city: city.value, layers: kind, per_district: THINNED_PER_DISTRICT },
+        cache.etag,
+      )
       if (res.notModified) continue
       const rows = res.data?.[kind === 'bank' ? 'banks' : 'communities'] || []
       cache.rows = rows
@@ -904,6 +1034,11 @@ function renderFromIndex() {
       marker.on('click', () => {
         const cur = marker.getExtData && marker.getExtData()
         if (!cur) return
+        // 处于「选点测算」模式时，点中图钉/聚合簇也视为在该坐标选点，避免密集区域点不中地图空白处
+        if (pickingSite.value && Number.isFinite(cur.lng) && Number.isFinite(cur.lat)) {
+          assessPoint(cur.lng, cur.lat)
+          return
+        }
         // 点聚合簇弹「这个区域有哪些点」的信息卡，不再默认放大地图；
         // 放大改为信息卡里的可选操作，避免「点图标只是把地图变大」的困惑。
         if (cur.isCluster) {
@@ -1067,10 +1202,15 @@ function toggleLayer(key) {
   if (key !== 'bank' && key !== 'community') return
   layers[key] = !layers[key]
   closePopup()
-  // 热力图数据来自全量小区；关掉小区图层时同步关掉，避免「开关亮着却没有图」
-  if (key === 'community' && !layers.community && showHeatmap.value) {
-    showHeatmap.value = false
-    clearHeatmap()
+  // F2：对称处理——只有关掉「热力当前用的那个图层」时才同步关热力。
+  // 旧实现只处理 community：银行密度模式下关银行层热力残留，
+  // 关小区层又会在银行模式下误关热力。
+  if (!layers[key] && showHeatmap.value) {
+    const needLayer = heatmapMode.value === 'bank' ? 'bank' : 'community'
+    if (key === needLayer) {
+      showHeatmap.value = false
+      clearHeatmap()
+    }
   }
   loadPoints()
 }
@@ -1090,6 +1230,8 @@ function flyToCity(center, zoom = 12) {
 
 // 根据弹窗绑定的经纬度，把弹窗摆到地图容器内对应像素位置；
 // 地图拖动/缩放后重新调用即可让弹窗始终跟随图钉。
+// F3：按卡片实测尺寸钳制（popupEl 量 offsetWidth/offsetHeight，
+// 未挂载时用 clampPopupPosition 的 344×400 兜底），不再按固定 300×150 算。
 function positionPopup() {
   if (!popup.visible || !popup.data) return
   // 从周边列表点开的卡片贴着面板摆，不随图钉坐标漂移（图层没开时也能稳定显示）
@@ -1103,22 +1245,29 @@ function positionPopup() {
   const h = mapEl.value?.clientHeight || 0
   if (!map || !Number.isFinite(lng) || !Number.isFinite(lat) || !w || !h) return
 
-  let left = Math.max((w - 300) / 2, 8)
-  let top = Math.max((h - 150) / 2, 8)
+  const cardEl = popupEl.value
+  const card = {
+    width: cardEl?.offsetWidth || undefined,
+    height: cardEl?.offsetHeight || undefined,
+  }
+  let pos = clampPopupPosition(
+    { x: (w - 344) / 2, y: (h - 400) / 2 },
+    { width: w, height: h },
+    card,
+  )
   try {
     if (typeof map.lngLatToContainer === 'function') {
       // 高德 2.0 需传 AMap.LngLat 对象；返回容器像素坐标
       const p = map.lngLatToContainer(new window.AMap.LngLat(lng, lat))
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)
           && p.x >= -w && p.x <= w * 2 && p.y >= -h && p.y <= h * 2) {
-        left = Math.min(Math.max(p.x + 16, 8), Math.max(w - 300 - 8, 8))
-        top = Math.min(Math.max(p.y - 24, 8), Math.max(h - 150, 8))
+        pos = clampPopupPosition({ x: p.x, y: p.y }, { width: w, height: h }, card)
       }
     }
   } catch {
     // 转换失败保留居中兜底位置
   }
-  popup.style = { left: `${left}px`, top: `${top}px` }
+  popup.style = { left: `${pos.left}px`, top: `${pos.top}px` }
 }
 
 // 列表点开的卡片：优先贴在面板右侧，与列表顶端对齐；窄屏改放面板下方
@@ -1129,7 +1278,9 @@ function positionPanelPopup() {
   const cr = container.getBoundingClientRect()
   const pr = panel?.getBoundingClientRect()
     || { left: cr.left + 16, top: cr.top + 180, right: cr.left + 276, bottom: cr.top + 500 }
-  const pos = panelPopupPosition(cr, pr)
+  // F3：同样按实测卡片尺寸算摆位，避免高卡片在面板旁溢出底边
+  const cardEl = popupEl.value
+  const pos = panelPopupPosition(cr, pr, cardEl?.offsetWidth || 300, cardEl?.offsetHeight || 260)
   popup.style = { left: `${pos.left}px`, top: `${pos.top}px` }
 }
 
@@ -1145,6 +1296,9 @@ function openPopup(type, data, anchor = 'point') {
     clearSelectedPoint()
   }
   positionPopup()
+  // F3：v-if 的卡片此时尚未挂载，offsetWidth/Height 量不到；
+  // 下一帧 DOM 就绪后再按实测尺寸重摆一次。
+  nextTick(() => positionPopup())
 }
 
 // 从周边列表点一条：数据优先取已载入图层的完整点位，卡片与面板并排
@@ -1426,6 +1580,7 @@ function retry() {
     pinIcon,
     pointsGate,
     popup,
+    popupEl,
     popupOpenedAt,
     popupRaf,
     positionPanelPopup,

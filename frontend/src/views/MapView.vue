@@ -22,6 +22,10 @@
           ref="searchInpEl"
           v-model="search.keyword"
           class="search-inp"
+          role="combobox"
+          :aria-expanded="search.open"
+          aria-controls="search-drop"
+          :aria-activedescendant="searchActiveDescendant"
           :placeholder="ask.enabled
             ? '说一句话，如：南山区均价5万以下、2000年后的小区'
             : '搜索地址或名称，如：招商银行 / zs（按 / 快捷聚焦）'"
@@ -29,6 +33,7 @@
           :title="ask.enabled
             ? '按 Enter 解析这句话；解析失败会自动降级，并在结果上方显示系统理解成了什么'
             : '检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口'"
+          @keydown="onSearchInputKeydown"
           @keyup.enter="runSearch"
           @focus="onSearchFocus"
         />
@@ -97,7 +102,7 @@
       </div>
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
-      <ul v-if="search.open && (search.results.length || search.error)" class="search-drop" role="listbox" aria-label="搜索结果">
+      <ul v-if="search.open && (search.results.length || search.error)" id="search-drop" class="search-drop" role="listbox" aria-label="搜索结果">
         <!-- 一句话查的「理解结果」：先告诉用户系统听懂了什么，再列结果。
              这是可解释性最直接的落点——理解错了当场看得见，而不是查出一堆莫名其妙的数据。 -->
         <li v-if="ask.data" class="ask-interp" role="presentation">
@@ -108,14 +113,18 @@
           <div v-if="askChipList.length" class="ask-chips">
             <span v-for="c in askChipList" :key="c" class="ask-chip">{{ c }}</span>
           </div>
+          <div v-if="ask.truncated" class="ask-notes">输入超过 120 字，已按前 120 字查询；缩短问题可获得更精确的理解。</div>
           <div v-if="askNoteText" class="ask-notes">{{ askNoteText }}</div>
         </li>
         <li v-if="search.error" class="search-empty">{{ search.error }}</li>
         <li
-          v-for="r in dropView.items"
+          v-for="(r, idx) in dropView.items"
+          :id="`search-opt-${idx}`"
           :key="r.type + ':' + r.id"
           class="search-item"
+          :class="{ active: idx === searchActiveIdx }"
           role="option"
+          :aria-selected="idx === searchActiveIdx"
           tabindex="0"
           @click="pickResult(r)"
           @keyup.enter="pickResult(r)"
@@ -209,7 +218,12 @@
 
     <!-- 选点测算模式提示 -->
     <div v-if="pickingSite" class="map-hint" role="status">
-      请在地图上点击任意意向商铺/写字楼/网点位置，系统将即时测算周边商圈客群与银行竞对（再次点击按钮取消）
+      点击地图选点，测算该位置 1km 商圈（再次点击按钮取消）
+    </div>
+
+    <!-- 框选评估模式提示（G1）：与选点测算同款提示条 + Esc 退出 -->
+    <div v-if="boxing" class="map-hint" role="status">
+      拖动鼠标框选片区，松开即生成选址快评（按 Esc 或再次点击「框选评估」取消）
     </div>
 
     <!-- 热力图图例（支持切换：小区均价热力 ↔ 银行网点密度热力） -->
@@ -259,6 +273,7 @@
     <!-- 信息弹窗（自定义；从图钉点开时跟随 marker，从周边列表点开时贴在面板旁） -->
     <div
       v-if="popup.visible"
+      ref="popupEl"
       class="info-popup"
       :class="{ 'from-panel': popup.anchor === 'panel' }"
       :style="popup.style"
@@ -478,7 +493,8 @@
               @click.stop="selectNearbyItem(item)"
             >
               <span class="n-name"><span class="s-dot" :class="nearbyItemType()" aria-hidden="true"></span>{{ item.name }}</span>
-              <span class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+              <!-- G10：distance 缺失时不再算出 NaNkm，与选点/框选列表同款 v-if 守卫 -->
+              <span v-if="item.distance != null" class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
             </button>
           </div>
         </template>
@@ -796,7 +812,8 @@
     <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
 
     <!-- 非阻塞更新提示：补拉图层 / 切回页面协商校验时出现 -->
-    <div v-if="updating" class="update-chip" role="status" aria-live="polite">
+    <!-- G12：框选/选点面板打开时隐藏——chip 与面板同在 top:112px 右沿，面板会盖住它 -->
+    <div v-if="updating && !box.visible && !siteAssess.visible" class="update-chip" role="status" aria-live="polite">
       <span class="chip-spinner" aria-hidden="true"></span>正在更新点位…
     </div>
 
@@ -816,12 +833,14 @@
         ref="sliderEl"
         class="zs-track"
         role="slider"
+        tabindex="0"
         aria-label="缩放级别"
         aria-valuemin="3"
         aria-valuemax="20"
         :aria-valuenow="view.zoom"
         :aria-valuetext="`${view.zoom} 级`"
         @pointerdown="onSliderDown"
+        @keydown="onSliderKeydown"
       >
         <div class="zs-fill" :style="{ height: zoomPct + '%' }"></div>
         <div class="zs-thumb" :style="{ bottom: zoomPct + '%' }"></div>
@@ -843,7 +862,7 @@
 <script setup>
 // 视图只负责「装配」：模板 + 样式 + 把逻辑模块导出的绑定解构出来。
 // 具体实现（地图生命周期 / 图层渲染 / 搜索 / 定位 / 信息卡 / 框选 / 热力图）见 ./map/useMapView.js
-import { computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import PriceExplain from '../components/PriceExplain.vue'
 import FinanceScoreBadge from '../components/FinanceScoreBadge.vue'
 import PriceSourceBadge from '../components/PriceSourceBadge.vue'
@@ -921,6 +940,7 @@ const {
   pageError,
   pickResult,
   popup,
+  popupEl,
   resetView,
   flyToCity,
   retry,
@@ -1111,6 +1131,59 @@ const { history: searchHistory, addHistory, clearHistory } = useSearchHistory()
 const { savePlan } = useSitePlans()
 const { success: toastSuccess, info: toastInfo, warning: toastWarning, error: toastError } = useToast()
 
+// F7：搜索下拉方向键漫游状态。-1 = 无高亮（输入框持有焦点）。
+const searchActiveIdx = ref(-1)
+let searchEnterHandled = false // keydown Enter 已选中候选时，吞掉随后冒上来的 keyup Enter
+const searchActiveDescendant = computed(() => (
+  search.open && searchActiveIdx.value >= 0 ? `search-opt-${searchActiveIdx.value}` : undefined
+))
+// G11：只有查出结果的搜索才进历史——结果到达时（而非提交瞬间）记一条，
+// 无结果 / 失败的关键词不再污染「最近搜索」。
+watch(() => search.results, (items) => {
+  searchActiveIdx.value = -1
+  const kw = search.keyword.trim()
+  if (kw && items?.length) addHistory(kw)
+})
+
+function onSearchInputKeydown(e) {
+  const items = dropView.value.items || []
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!search.open && !items.length && !search.error) return
+    e.preventDefault()
+    if (!search.open) search.open = true
+    if (!items.length) return
+    const dir = e.key === 'ArrowDown' ? 1 : -1
+    const next = searchActiveIdx.value < 0
+      ? (dir > 0 ? 0 : items.length - 1)
+      : (searchActiveIdx.value + dir + items.length) % items.length
+    searchActiveIdx.value = next
+    nextTick(() => {
+      document.getElementById(`search-opt-${next}`)?.scrollIntoView?.({ block: 'nearest' })
+    })
+  } else if (e.key === 'Enter' && searchActiveIdx.value >= 0 && items[searchActiveIdx.value]) {
+    // 有高亮候选时 Enter 直接选中它，而不是重新跑一遍搜索
+    e.preventDefault()
+    searchEnterHandled = true
+    pickResult(items[searchActiveIdx.value])
+  } else if (e.key === 'Escape' && search.open) {
+    // 输入框内的 Esc 只收下拉（stopPropagation 拦住 document 层，不碰抽屉）
+    e.stopPropagation()
+    search.open = false
+    searchActiveIdx.value = -1
+  }
+}
+
+// G13：缩放滑块本体键盘可达（tabindex="0"），方向键缩放；旁边 +/- 按钮仍可用
+function onSliderKeydown(e) {
+  if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    zoomBy(1)
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    zoomBy(-1)
+  }
+}
+
 const quickAskExamples = computed(() => {
   const d0 = currentDistricts.value[0] || '南山区'
   const d1 = currentDistricts.value[1] || '福田区'
@@ -1129,7 +1202,11 @@ function onSearchFocus() {
 
 function runSearch() {
   quickOpen.value = false
-  if (search.keyword.trim()) addHistory(search.keyword.trim())
+  // F7：keydown Enter 已选中高亮候选时，不再重复提交一次搜索
+  if (searchEnterHandled) {
+    searchEnterHandled = false
+    return
+  }
   doSearch()
 }
 
@@ -1137,7 +1214,7 @@ function runQuickAsk(query) {
   quickOpen.value = false
   ask.enabled = true
   search.keyword = query
-  addHistory(query)
+  // G11：历史由搜索结果到达时统一记（见 watch search.results），提交瞬间不记
   doSearch()
 }
 
@@ -1748,6 +1825,8 @@ onBeforeUnmount(() => {
     left: 8px;
     right: auto;
     bottom: 88px;
+    /* 桌面端图例用 translateX(-50%) 居中，移动端改左下时必须清掉位移 */
+    transform: none;
   }
 }
 </style>
