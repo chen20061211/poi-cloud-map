@@ -415,7 +415,7 @@ def _health_response() -> JSONResponse:
             "web_crawler_enabled": settings.WEB_CRAWL_ENABLED,
             "schedule_enabled": get_schedule_enabled(),
             "price_crawler_enabled": bool(getattr(settings, "PRICE_CRAWL_ENABLED", True)),
-            "price_sources": ["price_web", "estimated", "user_verified"],
+            "price_sources": ["gov_reference", "assoc_report", "price_web", "estimated", "user_verified"],
             "quota_block_remaining": round(_quota_block_remaining()),
         },
         # 赛题四宣讲追问「每条信息能不能编辑、编辑入口在哪」：把管理端
