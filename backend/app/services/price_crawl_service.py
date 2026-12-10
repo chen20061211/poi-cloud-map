@@ -250,7 +250,7 @@ def _persist_page(db, page, meta, task_id: int, index: dict[str, list],
             price_high=q["price_high"], listing_count=q["listing_count"],
             built_year=q["built_year"], price_kind=q["price_kind"],
             as_of=q["as_of"], source_url=safe_url, source_site=q["source_site"],
-            source_key="price_web", crawl_task_id=task_id,
+            source_key=meta.get("source_key") or "price_web", crawl_task_id=task_id,
             matched=matched, applied=applied, signature=q["signature"],
             # 原始片段（该行的 data-* 原文，≤800 字符）与整页 SHA256：
             # 评委可按「凭证 → 来源页 → 清洗值」逐条复核，而不是只看到结论
@@ -270,7 +270,8 @@ def _persist_page(db, page, meta, task_id: int, index: dict[str, list],
 def run_price_crawl(city: str | None = None, district: str | None = None,
                     keyword: str | None = None, max_pages: int = 20,
                     interval_ms: int = 1000, targets: str | None = None,
-                    trigger_type: str = "manual") -> int:
+                    trigger_type: str = "manual",
+                    source: str = "price_web") -> int:
     """创建房价采集任务并在后台线程执行，立即返回 ``crawl_tasks.id``。
 
     与 POI 抓取共用有界槽位（1 执行 + 1 等待），槽位满时抛 ``CrawlBusy``
@@ -283,6 +284,11 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
     if not getattr(settings, "PRICE_CRAWL_ENABLED", True):
         raise CrawlBusy("房价采集已被 PRICE_CRAWL_ENABLED=false 禁用")
 
+    src = (source or "price_web").strip()
+    if src not in price_crawler.PRICE_SOURCE_LABELS:
+        raise ValueError(f"不支持的房价采集源：{src}")
+    src_label = price_crawler.PRICE_SOURCE_LABELS[src]
+
     acquired = _SLOTS.acquire(blocking=False)
     if not acquired:
         raise CrawlBusy("已有抓取任务在执行或排队，请稍后重试")
@@ -293,7 +299,7 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
         task = CrawlTask(
             category="price", city=city or "深圳", district=district or "",
             keyword=keyword or "", trigger_type=trigger_type, status="running",
-            source="price_web", source_label=SOURCE_LABEL, progress=0,
+            source=src, source_label=src_label, progress=0,
         )
         db.add(task)
         db.commit()
@@ -307,7 +313,7 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
             db.close()
 
     cfg = CrawlConfig(
-        source="price_web", category="price", city=city or "深圳",
+        source=src, category="price", city=city or "深圳",
         district=district or "", keyword=keyword or "",
         max_pages=max_pages, interval_ms=interval_ms,
         targets=[t.strip() for t in (targets or "").split(";") if t.strip()],
@@ -330,7 +336,7 @@ def run_price_crawl(city: str | None = None, district: str | None = None,
             # 这里只取锁、不再碰槽位。
             with crawler._crawl_lock:
                 session = SessionLocal()
-                progress = CrawlProgress(task_id, cfg, source_label=SOURCE_LABEL)
+                progress = CrawlProgress(task_id, cfg, source_label=src_label)
                 communities = session.query(Community).filter(
                     Community.is_active.is_(True)).all()
                 index = build_community_index(communities)
@@ -469,6 +475,56 @@ def community_uses_demo_price(db, community) -> bool:
             .count()) > 0
 
 
+def _build_cross_reference(quotes: list) -> dict:
+    """按 source_key 聚合最新一条真实凭证，生成多源交叉印证摘要。"""
+    latest_by_src: dict[str, object] = {}
+    for q in quotes:
+        if is_demo_quote(q):
+            continue
+        sk = (getattr(q, "source_key", "") or "price_web").strip() or "price_web"
+        cur = latest_by_src.get(sk)
+        if cur is None or (_as_of_key(q.as_of), q.id or 0) > (_as_of_key(cur.as_of), cur.id or 0):
+            latest_by_src[sk] = q
+
+    sources = [
+        {
+            "source_key": sk,
+            "source_site": q.source_site,
+            "price_kind": q.price_kind,
+            "avg_price": q.avg_price,
+            "as_of": q.as_of,
+            "page_sha256": getattr(q, "page_sha256", "") or "",
+        }
+        for sk, q in latest_by_src.items()
+    ]
+    cnt = len(sources)
+    if cnt == 0:
+        return {
+            "source_count": 0, "sources": [], "consensus_avg": None,
+            "min_avg": None, "max_avg": None, "spread_pct": 0.0,
+            "verdict": "暂无实采凭证",
+        }
+    vals = [float(s["avg_price"]) for s in sources if s["avg_price"] is not None]
+    consensus = round(sum(vals) / len(vals), 2) if vals else None
+    min_v = min(vals) if vals else None
+    max_v = max(vals) if vals else None
+    spread_pct = (
+        round((max_v - min_v) / consensus * 100, 1)
+        if cnt >= 2 and consensus and min_v is not None and max_v is not None
+        else 0.0
+    )
+    verdict = f"{cnt} 源交叉印证（价差 {spread_pct}%）" if cnt >= 2 else "单源采集参考"
+    return {
+        "source_count": cnt,
+        "sources": sources,
+        "consensus_avg": consensus,
+        "min_avg": min_v,
+        "max_avg": max_v,
+        "spread_pct": spread_pct,
+        "verdict": verdict,
+    }
+
+
 def price_trace(db, community_id: int) -> dict | None:
     """单小区房价完整溯源：当前价 + 三层来源 + 全部原始凭证。"""
     c = db.get(Community, community_id)
@@ -507,6 +563,7 @@ def price_trace(db, community_id: int) -> dict | None:
         "price_ref_url": getattr(c, "price_ref_url", "") or "",
         "price_sample_count": getattr(c, "price_sample_count", 0) or 0,
         "priority": ["user_verified", "crawled", "estimated", "none"],
+        "cross_reference": _build_cross_reference(quotes),
         "quotes": [_quote_dict(q) for q in quotes],
         "caveats": caveats,
     }
@@ -520,7 +577,9 @@ def _quote_dict(q) -> dict:
         "price_high": q.price_high, "listing_count": q.listing_count,
         "built_year": q.built_year, "price_kind": q.price_kind,
         "as_of": q.as_of, "source_url": q.source_url,
-        "source_site": q.source_site, "matched": bool(q.matched),
+        "source_site": q.source_site,
+        "source_key": getattr(q, "source_key", "") or "price_web",
+        "matched": bool(q.matched),
         "applied": bool(q.applied), "crawl_task_id": q.crawl_task_id,
         # 「页面原文 → 清洗值」的可核对证据：该行汇总属性原文与整页指纹。
         # 旧库补列前写入的凭证这两列为空字符串，如实透出、不伪造。
@@ -531,7 +590,8 @@ def _quote_dict(q) -> dict:
 
 
 def list_quotes(db, *, community_id=None, name=None, city=None, district=None, as_of=None,
-                matched=None, page: int = 1, page_size: int = 20) -> dict:
+                matched=None, source_key: str | None = None,
+                page: int = 1, page_size: int = 20) -> dict:
     """分页查询房价原始凭证（评委可逐条核对来源）。"""
     from app.services.poi_service import _city_names, _like_contains
 
@@ -548,6 +608,8 @@ def list_quotes(db, *, community_id=None, name=None, city=None, district=None, a
         q = q.filter(PriceQuote.as_of == as_of.strip())
     if matched is not None:
         q = q.filter(PriceQuote.matched.is_(matched))
+    if source_key:
+        q = q.filter(PriceQuote.source_key == source_key.strip())
     total = q.count()
     rows = (q.order_by(PriceQuote.as_of.desc(), PriceQuote.id.desc())
             .offset((max(1, page) - 1) * page_size).limit(min(page_size, 200)).all())

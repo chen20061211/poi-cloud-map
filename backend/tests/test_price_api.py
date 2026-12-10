@@ -98,7 +98,9 @@ def test_price_sources_and_empty_stats(client):
     assert r.status_code == 200
     body = r.json()
     assert body["priority"] == ["user_verified", "crawled", "estimated", "none"]
-    assert len(body["items"]) == 3
+    keys = [it["key"] for it in body["items"]]
+    assert len(keys) == 5
+    assert set(keys) == {"gov_reference", "assoc_report", "price_web", "estimated", "user_verified"}
 
     cov = c.get("/api/poi/stats/price-coverage").json()
     assert cov["total"] == 0 and cov["real_price_ratio"] == 0.0
@@ -254,3 +256,53 @@ def test_export_banks_and_quotes_csv(client):
     assert "数据期" in quotes and "2026-10" in quotes
     assert c.get("/api/poi/export/price-quotes.csv",
                  params={"as_of": "2026-10"}).status_code == 200
+
+
+def test_multi_source_price_crawl_and_cross_reference(client, monkeypatch):
+    c, factory = client
+    from app.services.sources.base import CrawlConfig
+    from app.services.sources import price_crawler as pc
+
+    # 验证 demo_price_targets 与 resolve_price_targets_with_source 支持三路源
+    all_pairs, is_demo = pc.resolve_price_targets_with_source(
+        CrawlConfig(source="all", category="price"))
+    assert is_demo is True
+    assert [sk for _, sk in all_pairs] == ["price_web", "gov_reference", "assoc_report"]
+
+    # 写入一个深圳真实名称小区（万科城），验证多源采集 + source_key 过滤 + 交叉印证
+    cid = _community(factory, name="万科城", district="龙岗区", avg_price=None, price_origin="")
+    # 直接同步执行 _persist_page 写入 3 源凭证（避免后台线程依赖异步测试夹具）
+    db = factory()
+    from app.services import price_crawl_service as svc
+    idx = svc.build_community_index(db.query(Community).all())
+    stats = svc._Collector()
+    for src_key, html_path in [
+        ("price_web", pc.PRICE_DEMO_ROOT / "index.html"),
+        ("gov_reference", pc.PRICE_GOV_DEMO_ROOT / "index.html"),
+        ("assoc_report", pc.PRICE_ASSOC_DEMO_ROOT / "index.html"),
+    ]:
+        page = pc.parse_price_page(html_path.read_text(encoding="utf-8"), html_path.as_uri())
+        svc._persist_page(db, page, {"url": html_path.as_uri(), "source_key": src_key, "page_sha256": f"sha-{src_key}"}, 1, idx, stats)
+    db.close()
+
+    # 按 source_key 过滤查询凭证
+    gov_q = c.get("/api/poi/prices/quotes", params={"source_key": "gov_reference", "name": "万科城"}).json()
+    assert gov_q["total"] == 1
+    assert gov_q["items"][0]["source_key"] == "gov_reference"
+    assert gov_q["items"][0]["avg_price"] == 47000.0
+
+    # 溯源接口返回 3 源交叉印证摘要
+    trace = c.get(f"/api/poi/community/{cid}/price-trace").json()
+    xref = trace["cross_reference"]
+    assert xref["source_count"] == 3
+    assert xref["min_avg"] == 47000.0 and xref["max_avg"] == 52000.0
+    assert xref["consensus_avg"] == round((52000.0 + 47000.0 + 49800.0) / 3, 2)
+    assert "3 源交叉印证" in xref["verdict"]
+
+    # 接口层支持 source=all 参数透传
+    captured = {}
+    monkeypatch.setattr(svc, "run_price_crawl", lambda **kw: (captured.update(kw), 77)[1])
+    res = c.post("/api/poi/prices/crawl", params={"source": "all"})
+    assert res.status_code == 200
+    assert res.json() == {"task_id": 77, "status": "started"}
+    assert captured["source"] == "all"

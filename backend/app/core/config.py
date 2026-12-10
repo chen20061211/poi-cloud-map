@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     # 超时 / UA / SSRF）与 POI 爬虫共用，另有价格合理性闸门。
     PRICE_CRAWL_ENABLED: bool = True
     PRICE_CRAWL_TARGETS: str = ""
+    PRICE_GOV_TARGETS: str = ""
+    PRICE_ASSOC_TARGETS: str = ""
     PRICE_CRAWL_ALLOWED_DOMAINS: str = ""
     PRICE_CRAWL_MIN_INTERVAL_MS: int = 1000
     PRICE_CRAWL_MAX_PAGES: int = 20

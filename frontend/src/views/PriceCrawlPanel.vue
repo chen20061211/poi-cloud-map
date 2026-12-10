@@ -21,6 +21,15 @@
 
     <!-- 采集配置：逐项可改，全部写入任务 config_json -->
     <div class="crawl-config">
+      <label class="cfg-item">
+        <span>采集数据源</span>
+        <select v-model="priceSource" class="inp" aria-label="房价采集数据源">
+          <option value="all">全部合规源（挂牌 + 参考 + 月报）</option>
+          <option value="price_web">公开挂牌均价汇总（price_web）</option>
+          <option value="gov_reference">住建局官方参考价（gov_reference）</option>
+          <option value="assoc_report">深房协 / 机构公开月报（assoc_report）</option>
+        </select>
+      </label>
       <label class="cfg-item"><span>城市</span><input v-model="city" class="inp" placeholder="默认 深圳" aria-label="房价采集城市" /></label>
       <label class="cfg-item"><span>区县</span><input v-model="district" class="inp" placeholder="留空 = 全市" aria-label="房价采集区县" /></label>
       <label class="cfg-item"><span>采集范围说明</span><input v-model="keyword" class="inp" placeholder="写入任务记录，便于核对" aria-label="采集范围说明" /></label>
@@ -97,6 +106,7 @@
             <span class="pp-q-price mono">{{ (q.avg_price / 10000).toFixed(1) }}万/㎡</span>
             <span class="pp-q-period mono">{{ q.as_of || '期未登记' }}</span>
             <span class="pp-q-district">{{ q.district }}</span>
+            <span class="pp-q-src mono">{{ q.source_key || 'price_web' }}</span>
             <span class="pp-q-flag" :class="q.applied ? 'ok' : 'keep'">{{ q.applied ? '已回写' : q.matched ? '仅留凭证' : '未匹配' }}</span>
             <span class="pp-q-url" :title="q.source_url">{{ q.source_url }}</span>
           </div>
@@ -146,6 +156,7 @@ import { describeError } from '../utils/apiError.js'
 
 const sourceInfo = ref(null)
 const sourceError = ref('')
+const priceSource = ref('all')
 const city = ref('')
 const district = ref('')
 const keyword = ref('')
@@ -334,6 +345,7 @@ async function doCrawl() {
   notify('正在启动房价采集任务…')
   try {
     const res = await triggerPriceCrawl({
+      source: priceSource.value,
       city: city.value || undefined,
       district: district.value || undefined,
       keyword: keyword.value || undefined,
@@ -399,7 +411,7 @@ onBeforeUnmount(() => {
 .pp-quote-item { border-bottom: 1px solid var(--border); }
 .pp-quote-item:last-child { border-bottom: 0; }
 .pp-quote {
-  display: grid; grid-template-columns: 1.2fr 0.8fr 0.8fr 0.7fr 0.8fr 1.4fr;
+  display: grid; grid-template-columns: 1.1fr 0.75fr 0.75fr 0.65fr 0.8fr 0.75fr 1.2fr;
   gap: 6px; align-items: center; padding: 6px 8px; font-size: 11px;
 }
 .pp-q-evidence { padding: 0 8px 6px; }
@@ -413,7 +425,8 @@ onBeforeUnmount(() => {
 .pp-q-meta { font-size: 10px; color: var(--t3); margin: 2px 0 0; }
 .pp-q-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-q-price { color: var(--accent); }
-.pp-q-period, .pp-q-district, .pp-q-url { color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-q-period, .pp-q-district, .pp-q-src, .pp-q-url { color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-q-src { font-size: 10px; color: var(--brand); }
 .pp-q-flag { font-size: 10px; text-align: center; border-radius: 3px; padding: 1px 4px; }
 .pp-q-flag.ok { color: #0d9488; background: var(--accent-50); }
 .pp-q-flag.keep { color: var(--warning); background: var(--surface-muted); }

@@ -55,8 +55,17 @@ from app.services.sources.web_crawler import (ComplianceError, ComplianceGuard,
 
 logger = logging.getLogger("poi-price-crawler")
 
-#: 房价演示镜像目录
+#: 房价演示镜像目录（公开挂牌 / 官方参考价 / 行业协会月报）
 PRICE_DEMO_ROOT = DEMO_ROOT / "prices"
+PRICE_GOV_DEMO_ROOT = DEMO_ROOT / "prices_gov"
+PRICE_ASSOC_DEMO_ROOT = DEMO_ROOT / "prices_assoc"
+
+PRICE_SOURCE_LABELS: dict[str, str] = {
+    "price_web": "公开挂牌均价汇总（合规爬虫）",
+    "gov_reference": "住建局官方二手房参考价（L1 合规汇总）",
+    "assoc_report": "深房协 / 机构公开月报均价（L2 合规汇总）",
+    "all": "多源联合采集（挂牌 + 官方参考 + 协会月报）",
+}
 
 #: 单价合理区间（元/㎡）。超出视为脏数据，不入库。
 MIN_UNIT_PRICE = 1_000.0
@@ -300,21 +309,62 @@ class PriceComplianceGuard(ComplianceGuard):
         ))
 
 
-def demo_price_targets() -> list[str]:
-    """内置离线房价镜像入口页。"""
-    index = PRICE_DEMO_ROOT / "index.html"
+def demo_price_targets(source: str = "price_web") -> list[str]:
+    """内置离线房价镜像入口页；支持 price_web / gov_reference / assoc_report / all。"""
+    roots = {
+        "price_web": PRICE_DEMO_ROOT,
+        "gov_reference": PRICE_GOV_DEMO_ROOT,
+        "assoc_report": PRICE_ASSOC_DEMO_ROOT,
+    }
+    if source == "all":
+        order = ("price_web", "gov_reference", "assoc_report")
+        return [
+            (roots[k] / "index.html").as_uri()
+            for k in order
+            if (roots[k] / "index.html").is_file()
+        ]
+    root = roots.get(source, PRICE_DEMO_ROOT)
+    index = root / "index.html"
     return [index.as_uri()] if index.is_file() else []
+
+
+def resolve_price_targets_with_source(cfg: CrawlConfig) -> tuple[list[tuple[str, str]], bool]:
+    """返回 ([(目标 URL, source_key), ...], 是否为离线演示镜像)。"""
+    source = (getattr(cfg, "source", "") or "price_web").strip()
+    if source not in ("price_web", "gov_reference", "assoc_report", "all"):
+        source = "price_web"
+
+    if cfg.targets:
+        tag = "price_web" if source == "all" else source
+        return [(t, tag) for t in cfg.targets], False
+
+    env_map = {
+        "price_web": getattr(settings, "PRICE_CRAWL_TARGETS", "") or "",
+        "gov_reference": getattr(settings, "PRICE_GOV_TARGETS", "") or "",
+        "assoc_report": getattr(settings, "PRICE_ASSOC_TARGETS", "") or "",
+    }
+    if source == "all":
+        pairs: list[tuple[str, str]] = []
+        any_configured = False
+        for k in ("price_web", "gov_reference", "assoc_report"):
+            configured = [t.strip() for t in env_map[k].split(";") if t.strip()]
+            if configured:
+                any_configured = True
+                pairs.extend((t, k) for t in configured)
+            else:
+                pairs.extend((u, k) for u in demo_price_targets(k))
+        return pairs, not any_configured
+
+    configured = [t.strip() for t in env_map[source].split(";") if t.strip()]
+    if configured:
+        return [(t, source) for t in configured], False
+    return [(u, source) for u in demo_price_targets(source)], True
 
 
 def resolve_price_targets(cfg: CrawlConfig) -> tuple[list[str], bool]:
     """返回 (目标 URL 列表, 是否为离线演示镜像)。"""
-    if cfg.targets:
-        return list(cfg.targets), False
-    configured = [t.strip() for t in (
-        getattr(settings, "PRICE_CRAWL_TARGETS", "") or "").split(";") if t.strip()]
-    if configured:
-        return configured, False
-    return demo_price_targets(), True
+    pairs, is_demo = resolve_price_targets_with_source(cfg)
+    return [u for u, _ in pairs], is_demo
 
 
 async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[int, str]:
@@ -325,16 +375,16 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
     本函数只做「合规预检 → 取页 → 解析清洗 → 翻页」，不碰数据库。
     """
     guard = PriceComplianceGuard(cfg)
-    targets, is_demo = resolve_price_targets(cfg)
-    if not targets:
+    target_pairs, is_demo = resolve_price_targets_with_source(cfg)
+    if not target_pairs:
         return 0, "未配置房价采集目标，且离线演示镜像缺失"
 
     total = 0
     errors: list[str] = []
-    planned = len(targets) * guard.max_pages
+    planned = len(target_pairs) * guard.max_pages
 
     async with httpx.AsyncClient(follow_redirects=False) as client:
-        for ti, target in enumerate(targets, start=1):
+        for ti, (target, src_key) in enumerate(target_pairs, start=1):
             url: str | None = target
             pages = 0
             while url and pages < guard.max_pages:
@@ -356,7 +406,8 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
                     page = parse_price_page(html_text, url)
                     page.page_no = pages
                     meta = {
-                        "target_index": ti, "target_total": len(targets),
+                        "target_index": ti, "target_total": len(target_pairs),
+                        "source_key": src_key,
                         "page_no": pages, "max_pages": guard.max_pages,
                         "planned": planned, "step_no": step_no,
                         "interval_ms": int(effective_interval),
@@ -369,7 +420,7 @@ async def crawl_price_pages(cfg: CrawlConfig, on_page, progress=None) -> tuple[i
                     if progress:
                         progress({
                             "progress": min(99, int(step_no * 100 / max(planned, 1))),
-                            "step": f"[{ti}/{len(targets)}] 第 {pages} 页 · {safe}",
+                            "step": f"[{ti}/{len(target_pairs)}] 第 {pages} 页 · {safe}",
                             "items": samples,
                             "log": (f"合规预检通过（{robots_note}）；间隔 {int(effective_interval)}ms；"
                                     f"解析 {len(page.quotes)} 条，剔除异常 {len(page.rejected)} 条，"
@@ -402,31 +453,44 @@ def price_sources_payload() -> dict:
     """房价数据来源与合规说明（供 GET /prices/sources 与运营页展示）。"""
     enabled = bool(getattr(settings, "PRICE_CRAWL_ENABLED", True))
     demo_only = not (getattr(settings, "PRICE_CRAWL_TARGETS", "") or "").strip()
+    shared_compliance = [
+        "域名白名单：未列入 PRICE_CRAWL_ALLOWED_DOMAINS 的域名一律拒绝",
+        "遵守 robots.txt 的 Disallow 与 Crawl-delay（RFC 9309）",
+        "单线程串行、页间强制间隔、页数 / 字节 / 超时三重上限",
+        "只采小区级公开汇总均价，不解析房源明细与任何个人信息",
+        "价格合理性闸门：越界单价、倒置区间、异常年代一律剔除并记日志",
+        "显式 User-Agent、不跟随重定向、不绕过登录与验证码、SSRF 防护",
+    ]
     return {
         "items": [
             {
-                "key": "price_web", "label": "公开房价汇总页（合规爬虫）",
+                "key": "gov_reference", "label": "住建局官方二手房参考价（L1 权威源）",
+                "kind": "web_crawler", "available": enabled,
+                "description": "采集住建部门公开发布的小区级二手住房参考均价与价格区间，作为最保守权威基准参与多源交叉印证。",
+                "compliance": shared_compliance,
+            },
+            {
+                "key": "assoc_report", "label": "深房协 / 机构公开月报（L2 行情源）",
+                "kind": "web_crawler", "available": enabled,
+                "description": "采集行业协会及研究机构公开月报披露的小区级成交参考均价与样本套数，与参考价及挂牌价交叉核验。",
+                "compliance": shared_compliance,
+            },
+            {
+                "key": "price_web", "label": "公开挂牌均价汇总页（L2 挂牌爬虫）",
                 "kind": "web_crawler", "available": enabled,
                 "description": ("逐页读取公开的小区级均价汇总表，采集合法公开的挂牌 / 参考均价、"
                                 "价格区间、挂牌套数、建成年代与数据期，逐条留存来源 URL 与去重签名。"),
-                "compliance": [
-                    "域名白名单：未列入 PRICE_CRAWL_ALLOWED_DOMAINS 的域名一律拒绝",
-                    "遵守 robots.txt 的 Disallow 与 Crawl-delay（RFC 9309）",
-                    "单线程串行、页间强制间隔、页数 / 字节 / 超时三重上限",
-                    "只采小区级公开汇总均价，不解析房源明细与任何个人信息",
-                    "价格合理性闸门：越界单价、倒置区间、异常年代一律剔除并记日志",
-                    "显式 User-Agent、不跟随重定向、不绕过登录与验证码、SSRF 防护",
-                ],
+                "compliance": shared_compliance,
             },
             {
-                "key": "estimated", "label": "公开基准合规预估（兜底）",
+                "key": "estimated", "label": "公开基准合规预估（L3 兜底）",
                 "kind": "model", "available": True,
                 "description": ("公开板块价格带 + 小区特征加权的可解释预估，登记双期公开锚点与"
                                 "来源清单；仅在无真实采集价且无人工核实价时补齐。"),
                 "compliance": ["只使用公开登记的价格基准", "显式标注 estimated，不冒充真实成交价"],
             },
             {
-                "key": "user_verified", "label": "用户纠错 + 人工审核",
+                "key": "user_verified", "label": "用户纠错 + 人工审核（最高优先级）",
                 "kind": "manual", "available": True,
                 "description": "列表页逐条编辑入口提交均价，审核通过后升为最高优先级真实价。",
                 "compliance": ["必须经审核队列 + 字段白名单", "爬虫与预估都不得覆盖"],
@@ -434,14 +498,15 @@ def price_sources_payload() -> dict:
         ],
         "priority": ["user_verified", "crawled", "estimated", "none"],
         "mode": "offline_demo" if demo_only else "configured_targets",
-        "note": ("默认使用随仓库分发的离线演示镜像（无外网也能完整跑通）；"
-                 "切换真实公开页面需同时配置 PRICE_CRAWL_TARGETS 与域名白名单。"
-                 "禁止暴力抓取：界面可调间隔只能更保守。"),
+        "note": ("内置挂牌汇总、官方参考价与行业协会月报 3 路合规房价爬虫镜像（无外网也可完整演示多源交叉印证）；"
+                 "配置 PRICE_CRAWL_TARGETS / PRICE_GOV_TARGETS / PRICE_ASSOC_TARGETS 与域名白名单即可切换外部公开页。"),
     }
 
 
 __all__ = [
-    "PRICE_DEMO_ROOT", "PriceHtmlParser", "PricePage", "PriceComplianceGuard",
+    "PRICE_DEMO_ROOT", "PRICE_GOV_DEMO_ROOT", "PRICE_ASSOC_DEMO_ROOT",
+    "PRICE_SOURCE_LABELS", "PriceHtmlParser", "PricePage", "PriceComplianceGuard",
     "clean_quote", "parse_price_page", "crawl_price_pages",
-    "demo_price_targets", "resolve_price_targets", "price_sources_payload",
+    "demo_price_targets", "resolve_price_targets", "resolve_price_targets_with_source",
+    "price_sources_payload",
 ]

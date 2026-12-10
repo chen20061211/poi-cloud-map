@@ -76,6 +76,8 @@ def update_price_schedule(body: PriceScheduleIn, _: None = Depends(require_admin
 def trigger_price_crawl(
     _: None = Depends(require_admin),
     __rl: None = Depends(crawl_rate_limit),
+    source: str = Query("price_web", pattern="^(price_web|gov_reference|assoc_report|all)$",
+                        description="房价采集源：price_web / gov_reference / assoc_report / all"),
     city: str | None = Query(None, max_length=64, description="城市"),
     district: str | None = Query(None, max_length=64, description="区县"),
     keyword: str | None = Query(None, max_length=100, description="采集关键词 / 范围说明"),
@@ -95,7 +97,7 @@ def trigger_price_crawl(
         task_id = price_service.run_price_crawl(
             city=city, district=district, keyword=keyword,
             max_pages=max_pages, interval_ms=interval_ms, targets=targets,
-            trigger_type="manual",
+            trigger_type="manual", source=source,
         )
     except crawler.CrawlBusy as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -130,6 +132,7 @@ def list_price_quotes(
     district: str | None = Query(None, max_length=64),
     as_of: str | None = Query(None, max_length=32, description="数据期，如 2026-10"),
     matched: bool | None = Query(None, description="是否匹配到主表小区"),
+    source_key: str | None = Query(None, max_length=32, description="按房价来源过滤"),
     # 与 /poi/banks、/poi/communities 同一口径：page 有上限，避免超大 OFFSET
     # 让 PG 排序跳过整个过滤集（凭证表是全量增长的，这条更重要）。
     page: int = Query(1, ge=1, le=10000),
@@ -139,7 +142,8 @@ def list_price_quotes(
     """每条实采价的小区、区间、样本数、数据期与脱敏来源页都可核对。"""
     return price_service.list_quotes(
         db, community_id=community_id, name=name, city=city, district=district,
-        as_of=as_of, matched=matched, page=page, page_size=page_size,
+        as_of=as_of, matched=matched, source_key=source_key,
+        page=page, page_size=page_size,
     )
 
 
