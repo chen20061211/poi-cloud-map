@@ -35,7 +35,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.core.config import settings
 from app.services import poi_service, search_service
@@ -126,6 +126,21 @@ class AskPlan(BaseModel):
     sort_by: str | None = None
     order: Literal["asc", "desc"] = "asc"
     limit: int = 10
+
+    @field_validator("intent", mode="before")
+    @classmethod
+    def _default_intent(cls, v):
+        return "both" if v is None or v == "" else v
+
+    @field_validator("order", mode="before")
+    @classmethod
+    def _default_order(cls, v):
+        return "asc" if v is None or v == "" else v
+
+    @field_validator("limit", mode="before")
+    @classmethod
+    def _default_limit(cls, v):
+        return 10 if v is None or v == "" else v
 
 
 # ============ 大模型解析 ============
