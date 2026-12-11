@@ -1206,10 +1206,11 @@ function onSearchInputKeydown(e) {
     e.preventDefault()
     searchEnterHandled = true
     pickResult(items[searchActiveIdx.value])
-  } else if (e.key === 'Escape' && search.open) {
-    // 输入框内的 Esc 只收下拉（stopPropagation 拦住 document 层，不碰抽屉）
+  } else if (e.key === 'Escape' && (search.open || quickOpen.value)) {
+    // 输入框内的 Esc 只收下拉 / 快捷示例（stopPropagation 拦住 document 层，不碰抽屉）
     e.stopPropagation()
     search.open = false
+    quickOpen.value = false
     searchActiveIdx.value = -1
   }
 }
@@ -1295,6 +1296,7 @@ async function onCopyPopup(targetType, item) {
 
 function onGlobalSlashKey(e) {
   if (e.key === 'Escape' && basemapMenuOpen.value) {
+    e.stopImmediatePropagation()
     basemapMenuOpen.value = false
     return
   }

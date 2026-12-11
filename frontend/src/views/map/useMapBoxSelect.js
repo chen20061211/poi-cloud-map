@@ -10,6 +10,7 @@ export function useMapBoxSelect({
   pageError,
   closeNearby,
   closePopup,
+  closeSiteAssess,
   onHighlightChange,
 }) {
   const boxing = ref(false)
@@ -81,6 +82,7 @@ export function useMapBoxSelect({
 
   async function queryBox(minLng, minLat, maxLng, maxLat, rect) {
     const seq = boxGate.next()
+    closeSiteAssess?.()
     if (boxRect) boxRect.setMap(null)
     boxRect = rect
     box.visible = true
@@ -131,6 +133,7 @@ export function useMapBoxSelect({
     }
     closeNearby()
     closePopup()
+    closeSiteAssess?.()
     if (box.visible || boxRect) closeBox()
     boxing.value = true
     setCursor('crosshair')

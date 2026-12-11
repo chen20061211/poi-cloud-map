@@ -141,8 +141,7 @@ export function useMapPointAssess({
     siteAssess.communities = []
     siteAssess.count = 0
     clearOverlays()
-    const map = getMap()
-    if (map) map.setDefaultCursor('default')
+    setCursor('default')
     onHighlightChange(null)
   }
 

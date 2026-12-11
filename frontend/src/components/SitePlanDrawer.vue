@@ -1,7 +1,14 @@
 <template>
   <Teleport to="body">
-    <!-- 左下角方案草稿箱悬浮胶囊：有保存的选址方案时常驻可见 -->
-    <div v-if="sitePlans.length && !planDrawerOpen" class="sp-pill" data-overlay role="region" aria-label="选址方案草稿箱">
+    <!-- 左下角方案草稿箱悬浮胶囊：有保存的选址方案时常驻可见；若候选对比胶囊同在左下角则自动上移避让 -->
+    <div
+      v-if="sitePlans.length && !planDrawerOpen"
+      class="sp-pill"
+      :class="{ stacked: compareList.length && !compareOpen }"
+      data-overlay
+      role="region"
+      aria-label="选址方案草稿箱"
+    >
       <span class="sp-count">方案草稿箱 {{ sitePlans.length }}/{{ MAX_SITE_PLANS }}</span>
       <button type="button" class="btn btn-primary sp-go" @click="planDrawerOpen = true">对比方案</button>
       <button type="button" class="sp-clear" title="清空已保存方案" @click="clearPlans">清空</button>
@@ -92,11 +99,13 @@
 <script setup>
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useCity } from '../composables/useCity.js'
+import { useFavorites } from '../composables/useFavorites.js'
 import { useSitePlans } from '../composables/useSitePlans.js'
 import { lockScroll, unlockScroll } from '../utils/scrollLock.js'
 import AiSiteReportCard from './AiSiteReportCard.vue'
 
 const { currentCity } = useCity()
+const { compareList, compareOpen } = useFavorites()
 const { sitePlans, planDrawerOpen, MAX_SITE_PLANS, removePlan, clearPlans } = useSitePlans()
 
 const bestPlanId = computed(() => {
@@ -148,6 +157,10 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(37, 99, 235, 0.25);
   box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  transition: bottom 0.18s ease;
+}
+.sp-pill.stacked {
+  bottom: 72px;
 }
 .sp-count { font-size: 12.5px; font-weight: 700; color: var(--brand); }
 .sp-go { padding: 4px 12px; font-size: 12px; border-radius: 999px; }

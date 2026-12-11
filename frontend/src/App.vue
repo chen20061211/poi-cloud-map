@@ -366,8 +366,12 @@ function onGotoList(e) {
   active.value = 'list'
 }
 
-// 空白微片区推荐：收起抽屉露出地图，MapView 已监听同一事件完成飞图与画圈测算。
+// 空白微片区推荐 / 方案草稿箱「地图重现」：收起抽屉露出地图，MapView 已监听同一事件完成飞图与画圈测算。
 function onAssessPoint() {
+  active.value = 'map'
+}
+
+function onReplaySitePlan() {
   active.value = 'map'
 }
 
@@ -406,6 +410,7 @@ onMounted(() => {
   window.addEventListener('poi:goto-admin', onGotoAdmin)
   window.addEventListener('poi:goto-list', onGotoList)
   window.addEventListener('poi:assess-point', onAssessPoint)
+  window.addEventListener('poi:replay-site-plan', onReplaySitePlan)
   window.addEventListener('poi:focus-poi', onFocusPoi)
   window.addEventListener('poi:open-feedback', onOpenFeedback)
   window.addEventListener('poi:admin-token-saved', refreshTokenState)
@@ -420,6 +425,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('poi:goto-admin', onGotoAdmin)
   window.removeEventListener('poi:goto-list', onGotoList)
   window.removeEventListener('poi:assess-point', onAssessPoint)
+  window.removeEventListener('poi:replay-site-plan', onReplaySitePlan)
   window.removeEventListener('poi:focus-poi', onFocusPoi)
   window.removeEventListener('poi:open-feedback', onOpenFeedback)
   window.removeEventListener('poi:admin-token-saved', refreshTokenState)

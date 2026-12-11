@@ -204,6 +204,7 @@ const {
   pageError,
   closeNearby: () => closeNearby(),
   closePopup: () => closePopup(),
+  closeSiteAssess: () => closeSiteAssess(),
   onHighlightChange: (ids) => {
     highlightIds = ids
     applyHighlight()
@@ -216,7 +217,10 @@ const {
   closeSiteAssess, cleanupSiteAssess,
 } = useMapPointAssess({
   getMap: () => map,
-  closeBox: () => closeBox(),
+  closeBox: () => {
+    stopBoxSelect()
+    closeBox()
+  },
   closeNearby: () => closeNearby(),
   closePopup: () => closePopup(),
   onHighlightChange: (ids) => {
@@ -496,6 +500,10 @@ async function pickResult(item) {
   const lng = Number(item.lng)
   const lat = Number(item.lat)
   search.open = false
+  // 选中搜索结果 / 地图定位时，退出尚未完成的框选或选点拾取态，
+  // 避免随后点地图关闭信息卡时误触发框选拖拽或选点测算。
+  if (boxing.value) stopBoxSelect()
+  if (pickingSite.value) toggleSitePick()
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
     pageError.value = '该点位缺少坐标，暂无法在地图上定位'
     return
@@ -1439,6 +1447,9 @@ function zoomIntoCluster(data) {
 }
 
 async function showNearby(type, data) {
+  stopBoxSelect()
+  closeBox()
+  closeSiteAssess()
   const seq = nearbyGate.next()
   nearby.type = type
   nearby.data = data
