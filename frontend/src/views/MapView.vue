@@ -102,12 +102,13 @@
       </div>
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
-      <ul v-if="search.open && (search.results.length || search.error)" id="search-drop" class="search-drop" role="listbox" aria-label="搜索结果">
+      <ul v-if="search.open && (search.results.length || search.error || askAiAnswerText)" id="search-drop" class="search-drop" role="listbox" aria-label="搜索结果">
         <!-- 一句话查的「理解结果」：先告诉用户系统听懂了什么，再列结果。
              这是可解释性最直接的落点——理解错了当场看得见，而不是查出一堆莫名其妙的数据。 -->
         <li v-if="ask.data" class="ask-interp" role="presentation">
           <div class="ask-line">
             <span class="ask-badge" :class="ask.data.source">{{ askStatusText(ask.data) }}</span>
+            <span v-if="askSourceLabel" class="ask-badge ext" :class="ask.data.result_source">{{ askSourceLabel }}</span>
             <span class="ask-meta">{{ askHint }}<template v-if="askLatency"> · {{ askLatency }}</template></span>
           </div>
           <div v-if="askChipList.length" class="ask-chips">
@@ -116,11 +117,18 @@
           <div v-if="ask.truncated" class="ask-notes">输入超过 120 字，已按前 120 字查询；缩短问题可获得更精确的理解。</div>
           <div v-if="askNoteText" class="ask-notes">{{ askNoteText }}</div>
         </li>
+        <li v-if="askAiAnswerText" class="ask-ai-box" role="presentation">
+          <div class="ask-ai-head">
+            <span class="ask-ai-title">AI 扩展参考</span>
+            <span class="ask-ai-sub">通用知识 / 在线导览，非本地实测入库数据</span>
+          </div>
+          <div class="ask-ai-body">{{ askAiAnswerText }}</div>
+        </li>
         <li v-if="search.error" class="search-empty">{{ search.error }}</li>
         <li
           v-for="(r, idx) in dropView.items"
           :id="`search-opt-${idx}`"
-          :key="r.type + ':' + r.id"
+          :key="r.type + ':' + (r.id ?? r.poi_id ?? idx)"
           class="search-item"
           :class="{ active: idx === searchActiveIdx }"
           role="option"
@@ -130,7 +138,10 @@
           @keyup.enter="pickResult(r)"
         >
           <span class="s-dot" :class="r.type" aria-hidden="true"></span>
-          <span class="s-name">{{ r.name }}</span>
+          <span class="s-name">
+            {{ r.name }}
+            <span v-if="r.online" class="s-online-tag">在线</span>
+          </span>
           <span class="s-addr">{{ r.address || r.district }}</span>
           <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
         </li>
@@ -281,6 +292,7 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l4-4M4 12l4 4M20 12l-4-4M20 12l-4 4"/></svg>距 {{ popup.data._nearbyFrom }}
           <span v-if="popup.data._nearbyDistance != null" class="mono">{{ (popup.data._nearbyDistance / 1000).toFixed(2) }} km</span>
         </p>
+        <p class="tag" v-if="popup.data.online">在线实时检索（非本地入库）</p>
         <p class="tag" v-if="popup.data.bank_type">{{ popup.data.bank_type }}</p>
         <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         <p v-if="popup.data.phone">
@@ -290,9 +302,9 @@
         </p>
         <p v-if="popup.data.service_type"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5 12 4l8 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3.5 20.5h17"/></svg>{{ popup.data.service_type }}</p>
         <p v-if="popup.data.business_hours"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>{{ popup.data.business_hours }}</p>
-        <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
+        <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.city && popup.data.city !== popup.data.district ? `${popup.data.city} · ${popup.data.district}` : popup.data.district }}</p>
         <div class="popup-ops">
-          <button class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
+          <button v-if="!popup.data.online" class="mini-btn" title="查看该银行周边小区" @click="showNearby('bank', popup.data)">查看周边小区</button>
           <a
             v-if="amapNavUrl(popup.data)"
             class="mini-btn nav-link"
@@ -304,6 +316,7 @@
             导航
           </a>
           <button
+            v-if="!popup.data.online && popup.data.id != null"
             class="mini-btn"
             :title="isFavorite('bank', popup.data.id) ? '取消收藏' : '加入本地收藏夹'"
             @click="onMapFav('bank', popup.data)"
@@ -311,11 +324,12 @@
             {{ isFavorite('bank', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
           </button>
           <button class="mini-btn" title="复制名称、地址、电话与导航链接" @click="onCopyPopup('bank', popup.data)">复制卡片</button>
-          <button v-if="hasAdminToken" class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
+          <button v-if="hasAdminToken && !popup.data.online" class="mini-btn" title="直接编辑该网点字段（管理端，逐字段留痕）" @click="openMapEdit('bank', popup.data)">编辑</button>
         </div>
       </template>
       <template v-else-if="popup.type === 'community'">
         <h4>{{ popup.data.name }}</h4>
+        <p class="tag" v-if="popup.data.online">在线实时检索（非本地入库）</p>
         <p v-if="popup.anchor === 'panel' && popup.data._nearbyFrom" class="nearby-from">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l4-4M4 12l4 4M20 12l-4-4M20 12l-4 4"/></svg>距 {{ popup.data._nearbyFrom }}
           <span v-if="popup.data._nearbyDistance != null" class="mono">{{ (popup.data._nearbyDistance / 1000).toFixed(2) }} km</span>
@@ -379,9 +393,9 @@
           <p v-if="popup.data.district"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ popup.data.district }}</p>
           <p v-if="popup.data.address" class="addr-line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
         </div>
-        <FinanceScoreBadge v-if="popup.data?.id" :key="'fs-' + popup.data.id" :community-id="popup.data.id" />
+        <FinanceScoreBadge v-if="popup.data?.id && !popup.data.online" :key="'fs-' + popup.data.id" :community-id="popup.data.id" />
         <div class="popup-ops">
-          <button class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
+          <button v-if="!popup.data.online" class="mini-btn" title="查看该小区周边银行" @click="showNearby('community', popup.data)">查看周边银行</button>
           <a
             v-if="amapNavUrl(popup.data)"
             class="mini-btn nav-link"
@@ -393,6 +407,7 @@
             导航
           </a>
           <button
+            v-if="!popup.data.online && popup.data.id != null"
             class="mini-btn"
             :title="isComparing(popup.data.id) ? '移出对比栏' : '加入小区并排 PK 对比'"
             @click="onMapCompare(popup.data)"
@@ -400,6 +415,7 @@
             {{ isComparing(popup.data.id) ? '✓ 已对比' : '＋ 对比' }}
           </button>
           <button
+            v-if="!popup.data.online && popup.data.id != null"
             class="mini-btn"
             :title="isFavorite('community', popup.data.id) ? '取消收藏' : '加入本地收藏'"
             @click="onMapFav('community', popup.data)"
@@ -407,7 +423,31 @@
             {{ isFavorite('community', popup.data.id) ? '★ 已收藏' : '☆ 收藏' }}
           </button>
           <button class="mini-btn" title="复制名称、均价、地址与导航链接" @click="onCopyPopup('community', popup.data)">复制卡片</button>
-          <button v-if="hasAdminToken" class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
+          <button v-if="hasAdminToken && !popup.data.online" class="mini-btn" title="直接编辑该小区字段（管理端，逐字段留痕）" @click="openMapEdit('community', popup.data)">编辑</button>
+        </div>
+      </template>
+      <template v-else>
+        <h4>{{ popup.data.name }}</h4>
+        <p class="tag">在线实时检索<template v-if="popup.data.category"> · {{ popup.data.category }}</template></p>
+        <p v-if="popup.data.address"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ popup.data.address }}</p>
+        <p v-if="popup.data.phone">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.9v2.6a2 2 0 0 1-2.2 2A18.8 18.8 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2h2.6a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.6a2 2 0 0 1-.5 2.1L9.2 11a15 15 0 0 0 3.8 3.8l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.6 2.6.7a2 2 0 0 1 1.7 2z"/></svg>
+          <a v-if="telHref(popup.data.phone)" class="pop-tel" :href="telHref(popup.data.phone)">{{ popup.data.phone }}</a>
+          <span v-else>{{ popup.data.phone }}</span>
+        </p>
+        <p v-if="popup.data.district || popup.data.city"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.3v13.2L9 17.7l6 1.8 5.5-1.8V4.5L15 6.3l-6-1.8zM9 4.5v13.2M15 6.3v13.2"/></svg>{{ [popup.data.city, popup.data.district].filter(Boolean).join(' · ') }}</p>
+        <div class="popup-ops">
+          <a
+            v-if="amapNavUrl(popup.data)"
+            class="mini-btn nav-link"
+            :href="amapNavUrl(popup.data)"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="打开高德地图导航到该位置"
+          >
+            导航
+          </a>
+          <button class="mini-btn" title="复制名称、地址与导航链接" @click="onCopyPopup('bank', popup.data)">复制卡片</button>
         </div>
       </template>
     </div>
@@ -917,10 +957,12 @@ const bag = useMapView()
 
 const {
   ask,
+  askAiAnswerText,
   askChipList,
   askHint,
   askLatency,
   askNoteText,
+  askSourceLabel,
   askStatusText,
   bandStyle,
   bandTitle,

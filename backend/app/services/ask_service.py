@@ -147,11 +147,11 @@ class AskPlan(BaseModel):
 _LLM_SYSTEM_PROMPT = """你是「POI 云图」的查询意图解析器。把用户一句中文需求解析成 JSON 查询条件，只输出一个 JSON 对象，不要解释、不要 markdown 代码块。
 
 字段与取值（没有把握的一律填 null，禁止编造）：
-- intent: "bank"（银行/网点/ATM） | "community"（小区/楼盘/房价/均价） | "both"
-- city: 仅当用户明确提到城市名时填写，否则 null
-- district: "罗湖区"|"福田区"|"南山区"|"宝安区"|"龙岗区"|"盐田区"|"龙华区"|"坪山区"|"光明区"
+- intent: "bank"（银行/网点/ATM） | "community"（小区/楼盘/房价/均价） | "both"（同时查两类或泛地点/跨城咨询）
+- city: 当用户明确提到任意中国城市名时填写标准城市名（如 "北京"、"上海"、"杭州"、"成都"、"青岛"），未提或只说本地填 null
+- district: 用户提到的行政区/县名（如 "南山区"、"浦东新区"、"西湖区"、"朝阳区"），没有就 null
 - bank_type: 银行全称，如 "招商银行"；仅银行相关时有意义
-- keyword: 名称或地址里的关键词（街道、花园、新村、大厦等），没有就 null
+- keyword: 名称或地址里的关键词（街道、商圈、地标、花园、新村、大厦等），没有就 null
 - price_min / price_max: 小区均价区间，单位元/㎡（用户说「5万」要换算成 50000）
 - year_min / year_max: 建成年代区间，四位年份
 - sort_by: "avg_price"|"built_year"|"property_fee"|"name"|null
@@ -415,6 +415,30 @@ def _rules_plan(text: str, notes: list[str], now_year: int | None = None) -> Ask
     now_year = now_year or datetime.now().year
     spans: list[tuple[int, int]] = []
 
+    # ---- 城市：先匹配已注册多城市（深圳除外，深圳为默认不限），再兜底匹配「XX市」
+    city = None
+    try:
+        from app.data.cities import CITIES
+        for cname, meta in CITIES.items():
+            if cname == "深圳":
+                continue
+            forms = sorted({cname, *(meta.get("aliases") or ())}, key=len, reverse=True)
+            for form in forms:
+                idx = text.find(form)
+                if idx >= 0:
+                    city = cname
+                    spans.append((idx, idx + len(form)))
+                    break
+            if city:
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    if city is None:
+        cm = re.search(r"([\u4e00-\u9fa5]{2,4})市", text)
+        if cm and cm.group(1) not in ("深圳", "全市", "本市", "上市", "夜市", "超市", "集市", "菜市"):
+            city = cm.group(1)
+            spans.append(cm.span())
+
     # ---- 区县：允许「南山」这种省略「区」的写法
     district = None
     if "大鹏" in text or "大鹏新区" in text:
@@ -503,7 +527,7 @@ def _rules_plan(text: str, notes: list[str], now_year: int | None = None) -> Ask
     keyword = _pick_keyword(text, spans, notes)
 
     return AskPlan(
-        intent=intent, district=district, bank_type=bank_type,
+        intent=intent, city=city, district=district, bank_type=bank_type,
         keyword=keyword, price_min=price_min, price_max=price_max,
         year_min=year_min, year_max=year_max, radius_m=radius_m,
         sort_by=sort_by, order=order, limit=10,
@@ -743,15 +767,224 @@ def _execute(db, plan: AskPlan, lng: float | None, lat: float | None) -> dict:
     return {"total": total, "items": items[:plan.limit]}
 
 
+# ============ 二级兜底：在线高德实时检索（非本地城市 / 本地无匹配时）============
+_AMAP_TEXT_URL = "https://restapi.amap.com/v3/place/text"
+_AMAP_ONLINE_TIMEOUT = 6.0
+_SAFE_PLACE_RE = re.compile(r"^[\u4e00-\u9fa5A-Za-z0-9·\-]{1,32}$")
+
+_LLM_ANSWER_SYSTEM_PROMPT = (
+    "你是「POI 云图」的智能地理与选址咨询助手。用户提出了一个本地数据库暂未覆盖的查询或咨询。\n"
+    "请用简洁清晰的中文给出 80~180 字的参考回答（可分 2~3 条简短要点，不要使用 Markdown 标题或表格）。\n"
+    "若提供了高德在线实时检索到的点位列表，请结合这些真实点位做简短导览总结；"
+    "若未提供点位，请基于通用地理与城市常识提供客观参考。\n"
+    "严格遵守：禁止编造不存在的具体门牌号、实时挂牌单价或虚假经纬度；"
+    "涉及房价或网点营业情况时，提醒用户以最新核实信息为准。"
+)
+
+
+def _sanitize_place_token(val: str | None) -> str | None:
+    """只保留合法的中英文地名片段，用于在线地图参数（防止脏串进入外调）。"""
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s or not _SAFE_PLACE_RE.match(s):
+        return None
+    return s
+
+
+def _infer_online_type(poi: dict, intent: str) -> str:
+    """根据高德 typecode / type 文本推断前端展示类别：bank / community / place。"""
+    typecode = str(poi.get("typecode") or "")
+    ptype = str(poi.get("type") or "")
+    if typecode.startswith("1601") or "银行" in ptype or "ATM" in ptype:
+        return "bank"
+    if typecode.startswith("1203") or "住宅" in ptype or "小区" in ptype:
+        return "community"
+    if intent in ("bank", "community"):
+        return intent
+    return "place"
+
+
+def _amap_str(val) -> str:
+    """高德 API 空字段常返回空列表 []，统一转为去空白字符串。"""
+    if isinstance(val, list):
+        return "; ".join(str(x).strip() for x in val if x)
+    return str(val).strip() if val is not None else ""
+
+
+def _online_map_search(
+    text: str,
+    plan: AskPlan,
+    raw_city: str | None,
+    raw_district: str | None,
+    lng: float | None,
+    lat: float | None,
+) -> list[dict]:
+    """本地查不到时，实时调用一次高德 place/text 拉取 1 页（最多 10 条）非本地点位。
+
+    不入库、不消耗抓取队列；任何网络/配额异常都静默返回空列表，绝不影响主流程。
+    """
+    if not settings.AMAP_KEY:
+        return []
+
+    parts: list[str] = []
+    if raw_district:
+        parts.append(raw_district)
+    if plan.bank_type:
+        parts.append(plan.bank_type)
+    if plan.keyword:
+        parts.append(plan.keyword)
+    if not parts:
+        kw = text
+    else:
+        if plan.intent == "bank" and not plan.bank_type:
+            parts.append("银行")
+        elif plan.intent == "community" and not plan.keyword:
+            parts.append("小区")
+        kw = " ".join(parts)
+
+    params: dict[str, str | int] = {
+        "key": settings.AMAP_KEY,
+        "keywords": kw[:80],
+        "offset": max(1, min(plan.limit, 10)),
+        "page": 1,
+        "extensions": "base",
+    }
+    # 仅在用户语句显式提到城市时限定 citylimit；否则全国检索，避免被当前城市锁死
+    if raw_city:
+        params["city"] = raw_city
+        params["citylimit"] = "true"
+    if plan.intent == "bank":
+        params["types"] = "160100"
+    elif plan.intent == "community":
+        params["types"] = "120300"
+
+    try:
+        with httpx.Client(timeout=_AMAP_ONLINE_TIMEOUT) as client:
+            resp = client.get(_AMAP_TEXT_URL, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("一句话查：在线高德实时检索失败（忽略并降级）：%s", e)
+        return []
+
+    if str(data.get("status")) != "1":
+        logger.warning("一句话查：高德返回非成功状态 infocode=%s info=%s",
+                       data.get("infocode"), data.get("info"))
+        return []
+
+    has_coord = lng is not None and lat is not None
+    out: list[dict] = []
+    for p in data.get("pois") or []:
+        loc = _amap_str(p.get("location"))
+        if "," not in loc:
+            continue
+        try:
+            p_lng, p_lat = (float(x) for x in loc.split(",", 1))
+        except ValueError:
+            continue
+        name = _amap_str(p.get("name"))
+        if not name:
+            continue
+        poi_type = _infer_online_type(p, plan.intent)
+        city_name = _amap_str(p.get("cityname"))
+        district_name = _amap_str(p.get("adname"))
+        address = _amap_str(p.get("address"))
+        if city_name and address and city_name not in address:
+            full_addr = f"{city_name}{district_name}{address}" if district_name not in address else f"{city_name}{address}"
+        else:
+            full_addr = address or f"{city_name}{district_name}"
+        raw_id = _amap_str(p.get("id"))
+        category = _amap_str(p.get("type")).split(";")[0] if _amap_str(p.get("type")) else ""
+        item: dict = {
+            "id": None,
+            "poi_id": f"online:{raw_id}" if raw_id else f"online:{len(out)}",
+            "type": poi_type,
+            "name": name,
+            "city": city_name,
+            "district": district_name,
+            "address": full_addr,
+            "phone": _amap_str(p.get("tel")),
+            "lng": p_lng,
+            "lat": p_lat,
+            "online": True,
+            "source": "amap_online",
+            "category": category,
+        }
+        if poi_type == "bank":
+            item["bank_type"] = plan.bank_type or category or "银行网点"
+        if has_coord:
+            item["distance"] = round(poi_service._haversine(lng, lat, p_lng, p_lat), 1)
+        out.append(item)
+    return out
+
+
+# ============ 三级兜底：DeepSeek 智能扩展回答 / 总结 ============
+def _llm_answer(text: str, online_items: list[dict] | None = None) -> str | None:
+    """当本地无匹配或命中在线外部点位时，调用 DeepSeek 生成简短参考回答。"""
+    if not settings.LLM_API_KEY:
+        return None
+    base = settings.LLM_BASE_URL.rstrip("/")
+    if online_items:
+        lines = [
+            f"- {it.get('name')}（{it.get('city', '')}{it.get('district', '')}，{it.get('address', '')}）"
+            for it in online_items[:6]
+        ]
+        user_content = (
+            f"用户问题：{text}\n\n"
+            f"高德在线实时检索到 {len(online_items)} 个非本地点位（节选）：\n"
+            + "\n".join(lines)
+            + "\n\n请结合以上真实点位，给用户一段简短导览总结与实用提示。"
+        )
+    else:
+        user_content = (
+            f"用户问题：{text}\n\n"
+            "说明：本地数据库与在线地图均未直接检索到对应点位，请基于通用知识给用户简短、客观的参考回答。"
+        )
+
+    payload = {
+        "model": settings.LLM_MODEL,
+        "messages": [
+            {"role": "system", "content": _LLM_ANSWER_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0.3,
+        "max_tokens": min(max(int(settings.LLM_MAX_TOKENS), 240), 360),
+        "stream": False,
+    }
+    if settings.LLM_DISABLE_THINKING:
+        payload["thinking"] = {"type": "disabled"}
+
+    host = (urlsplit(base).hostname or "").lower()
+    is_local = host in ("127.0.0.1", "localhost", "::1")
+    try:
+        with httpx.Client(timeout=min(settings.LLM_TIMEOUT, 12.0),
+                          trust_env=not is_local) as client:
+            resp = client.post(
+                f"{base}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.LLM_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("一句话查：大模型扩展回答不可用（忽略）：%s", e)
+        return None
+    return content[:600] or None
+
+
 # ============ 对外唯一入口 ============
 def ask(db, q: str, lng: float | None = None, lat: float | None = None,
         city: str | None = None) -> dict:
-    """一句话查询：解析 → 校验 → 执行 → 一次性写查询日志。
+    """一句话查询：解析 → 校验 → 本地优先 → 在线地图实时兜底 → DeepSeek 参考总结。
 
     返回结构与 ``AskOut`` 一致：
     ``source`` 表明这次理解是谁做的（llm / rules），``degraded`` 表明是否
-    从大模型掉到规则引擎，``fallback`` 表明是否连条件都没抓到、走了关键词。
-    这三个布尔/枚举就是「AI 出问题时系统仍然可用」的证据。
+    从大模型掉到规则引擎，``fallback`` 表明是否连条件都没抓到、走了关键词，
+    ``result_source`` 表明结果来自 local / online / ai_only。
     """
     t0 = time.perf_counter()
     text = _norm_text(q)
@@ -759,13 +992,18 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
     plan: AskPlan | None = None
     source: Literal["llm", "rules"] = "rules"
     degraded = False
+    raw_city: str | None = None
+    raw_district: str | None = None
 
     has_coord = lng is not None and lat is not None
     if text and settings.LLM_API_KEY:
         try:
             raw = _llm_parse(text)
             if raw:
-                plan = _normalize(AskPlan.model_validate(raw), notes, has_coord=has_coord)
+                candidate = AskPlan.model_validate(raw)
+                raw_city = _sanitize_place_token(candidate.city)
+                raw_district = _sanitize_place_token(candidate.district)
+                plan = _normalize(candidate, notes, has_coord=has_coord)
                 source = "llm"
             else:
                 degraded = True
@@ -775,8 +1013,15 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
             logger.warning("一句话查：大模型不可用，降级规则解析：%s", e)
 
     if plan is None:
-        plan = _normalize(_rules_plan(text, notes), notes, has_coord=has_coord)
+        candidate = _rules_plan(text, notes)
+        raw_city = _sanitize_place_token(candidate.city)
+        raw_district = _sanitize_place_token(candidate.district)
+        plan = _normalize(candidate, notes, has_coord=has_coord)
         source = "rules"
+
+    # 若 raw_city 是深圳别名，视为本地查询而非外地
+    if raw_city in ("深圳", "深圳市", "440300"):
+        raw_city = None
 
     effective_city = plan.city or (city.strip() if isinstance(city, str) and city.strip() else None)
     if not text:
@@ -797,6 +1042,28 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
             plan.city = effective_city
         results = _execute(db, plan, lng, lat)
 
+    result_source: Literal["local", "online", "ai_only"] = "local"
+    ai_answer: str | None = None
+
+    # 二级兜底：本地库命中为 0 时，尝试高德在线实时检索（可跨城定位）
+    if text and len(results["items"]) == 0 and settings.AMAP_KEY:
+        online_items = _online_map_search(text, plan, raw_city, raw_district, lng, lat)
+        if online_items:
+            results = {"total": len(online_items), "items": online_items}
+            result_source = "online"
+            notes.insert(0, "本地库暂无匹配记录，已通过高德地图实时检索外部位置（非本地入库数据）")
+
+    # 三级兜底：非本地在线命中或仍无点位时，由 DeepSeek 生成简洁参考摘要/回答
+    if text and settings.LLM_API_KEY and not degraded and (
+        len(results["items"]) == 0 or result_source == "online"
+    ):
+        ai_answer = _llm_answer(
+            text, results["items"] if result_source == "online" else None
+        )
+        if ai_answer and len(results["items"]) == 0:
+            result_source = "ai_only"
+            notes.insert(0, "本地与在线地图均未命中具体点位，已由大模型生成参考回答")
+
     latency_ms = int(round((time.perf_counter() - t0) * 1000))
     # 查询日志只记一条（list_* / search 内部写入已关闭），口径统一为 ask / ask_fallback，
     # 既能在热点分析里按区县聚合，也能事后统计「一句话查里有多少次没被理解」。
@@ -804,7 +1071,7 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
         db, "ask_fallback" if fallback else "ask", text, effective_city or "",
         plan.district or "",
         {"source": source, "degraded": degraded, "fallback": fallback,
-         "interpreted": _filters(plan)},
+         "result_source": result_source, "interpreted": _filters(plan)},
         len(results["items"]),
     )
 
@@ -813,6 +1080,8 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
         "source": source,
         "degraded": degraded,
         "fallback": fallback,
+        "result_source": result_source,
+        "ai_answer": ai_answer,
         "interpreted": {
             "intent": plan.intent,
             "filters": _filters(plan),

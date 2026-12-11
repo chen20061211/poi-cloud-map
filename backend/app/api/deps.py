@@ -88,12 +88,20 @@ class AskResults(BaseModel):
 
 
 class AskOut(BaseModel):
-    """一句话查响应：结果 + 这次理解是谁做的、有没有降级。"""
+    """一句话查响应：结果 + 这次理解是谁做的、有没有降级 + 在线/AI 扩展。"""
 
     query: str
     source: Literal["llm", "rules"] = Field(..., description="解析来源：大模型 / 规则引擎")
     degraded: bool = Field(..., description="是否从大模型降级到规则引擎")
     fallback: bool = Field(..., description="是否连条件都没抓到、改走整句关键词检索")
+    result_source: Literal["local", "online", "ai_only"] = Field(
+        "local",
+        description="结果来源：local（本地数据库）/ online（在线地图实时检索）/ ai_only（AI 知识参考）",
+    )
+    ai_answer: str | None = Field(
+        None,
+        description="非本地或本地无匹配时由大模型生成的参考摘要（明确标注非本地实测数据）",
+    )
     interpreted: AskInterpreted
     results: AskResults
     result_count: int

@@ -102,3 +102,26 @@ test('truncateAskQuery：120 字内原样通过，超长截断并标记', async 
   assert.equal([...emoji.q].length, 120)
   assert.equal(emoji.truncated, true)
 })
+
+test('在线实时检索与 AI 扩展回答的文案与来源标签', async () => {
+  const { askAiAnswer, askResultSourceLabel } = await import('../src/utils/askView.js')
+  const onlinePayload = payload({
+    result_source: 'online',
+    results: { total: 4, items: [] },
+    result_count: 4,
+    ai_answer: '  已为您在线定位杭州西湖区网点。  ',
+  })
+  assert.equal(askResultSourceLabel(onlinePayload), '高德实时检索')
+  assert.equal(askResultHint(onlinePayload), '在线实时检索命中 4 条（非本地库）')
+  assert.equal(askAiAnswer(onlinePayload), '已为您在线定位杭州西湖区网点。')
+
+  const aiOnlyPayload = payload({
+    result_source: 'ai_only',
+    results: { total: 0, items: [] },
+    result_count: 0,
+    ai_answer: '上海浦东新区建议重点关注交通与配套。',
+  })
+  assert.equal(askResultSourceLabel(aiOnlyPayload), 'AI 知识参考')
+  assert.equal(askResultHint(aiOnlyPayload), '本地暂无匹配点位，已由 AI 提供参考回答')
+  assert.equal(askResultSourceLabel(payload()), '')
+})

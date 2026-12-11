@@ -61,11 +61,31 @@ export function askStatusText(payload) {
 
 /** 结果条数与命中总数（总数可能远大于当前展示的条数）。 */
 export function askResultHint(payload) {
+  const src = payload?.result_source
   const total = Number(payload?.results?.total)
   const shown = Number(payload?.result_count)
+  if (src === 'online' && Number.isFinite(total) && total > 0) {
+    return `在线实时检索命中 ${total} 条（非本地库）`
+  }
+  if (src === 'ai_only' && askAiAnswer(payload)) {
+    return '本地暂无匹配点位，已由 AI 提供参考回答'
+  }
   if (!Number.isFinite(total) || total <= 0) return '没有匹配的数据，换个条件或说法再试'
   const n = Number.isFinite(shown) && shown > 0 ? shown : 0
   return n && n < total ? `共命中 ${total} 条，当前显示 ${n} 条` : `共命中 ${total} 条`
+}
+
+/** 非本地 / 开放咨询时由大模型生成的参考回答（空串表示无）。 */
+export function askAiAnswer(payload) {
+  const s = payload?.ai_answer
+  return typeof s === 'string' ? s.trim() : ''
+}
+
+/** 外部来源徽标文案（本地库命中时不显示额外徽标）。 */
+export function askResultSourceLabel(payload) {
+  if (payload?.result_source === 'online') return '高德实时检索'
+  if (payload?.result_source === 'ai_only') return 'AI 知识参考'
+  return ''
 }
 
 /** 解析耗时（毫秒）：一句话查的价值一半在「不用自己拼条件」，另一半在「够快」。 */

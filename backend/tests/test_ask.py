@@ -60,8 +60,9 @@ def db():
 
 @pytest.fixture(autouse=True)
 def _no_llm_by_default(monkeypatch):
-    """默认无 Key：任何用例都不许真的打外网。"""
+    """默认无 Key：任何用例都不许真的打外网（大模型与在线高德）。"""
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "AMAP_KEY", "")
 
 
 def _logs(db):
@@ -317,3 +318,115 @@ def test_ask_route_registered_with_response_model():
     assert routes, "一句话查路由未注册"
     assert routes[0].methods == {"POST"}
     assert routes[0].response_model is AskOut
+
+
+# ============ 跨城 / 非本地三级检索（本地 → 高德实时 → DeepSeek 参考）============
+def test_rules_extracts_non_local_city():
+    """规则解析也能识别跨城城市名，不再局限深圳。"""
+    notes: list[str] = []
+    plan = ask_mod._rules_plan(ask_mod._norm_text("杭州西湖区的招商银行"), notes)
+    assert plan.city == "杭州"
+    assert plan.district == "西湖区"
+    assert plan.bank_type == "招商银行"
+
+    plan2 = ask_mod._rules_plan(ask_mod._norm_text("青岛市海边的小区"), notes)
+    assert plan2.city == "青岛"
+
+
+def test_online_map_fallback_when_local_empty(db, monkeypatch):
+    """本地库无匹配且配置了 AMAP_KEY → 触发在线实时检索，标注 result_source=online。"""
+    monkeypatch.setattr(settings, "AMAP_KEY", "amap-test-key")
+    monkeypatch.setattr(
+        ask_mod,
+        "_online_map_search",
+        lambda text, plan, raw_city, raw_district, lng, lat: [
+            {
+                "id": None,
+                "poi_id": "online:B0FF1234",
+                "type": "bank",
+                "name": "招商银行(杭州西湖支行)",
+                "city": "杭州市",
+                "district": "西湖区",
+                "address": "杭州市西湖区曙光路1号",
+                "phone": "0571-88888888",
+                "lng": 120.145,
+                "lat": 30.268,
+                "online": True,
+                "source": "amap_online",
+                "category": "金融保险服务",
+                "bank_type": "招商银行",
+            }
+        ],
+    )
+
+    res = ask_mod.ask(db, "杭州西湖区招商银行")
+    assert res["result_source"] == "online"
+    assert res["result_count"] == 1
+    assert res["results"]["items"][0]["online"] is True
+    assert res["results"]["items"][0]["name"] == "招商银行(杭州西湖支行)"
+    assert any("高德地图实时检索" in n for n in res["interpreted"]["notes"])
+
+
+def test_online_map_and_llm_summary_combined(db, monkeypatch):
+    """在线命中非本地点位且配置了 DeepSeek → 同时给出点位列表与 AI 导览摘要。"""
+    monkeypatch.setattr(settings, "AMAP_KEY", "amap-test-key")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        ask_mod,
+        "_llm_parse",
+        lambda text: {"intent": "bank", "city": "杭州", "district": "西湖区", "bank_type": "招商银行"},
+    )
+    monkeypatch.setattr(
+        ask_mod,
+        "_online_map_search",
+        lambda text, plan, raw_city, raw_district, lng, lat: [
+            {
+                "id": None,
+                "poi_id": "online:B0FF1234",
+                "type": "bank",
+                "name": "招商银行(杭州西湖支行)",
+                "city": "杭州市",
+                "district": "西湖区",
+                "address": "杭州市西湖区曙光路1号",
+                "phone": "",
+                "lng": 120.145,
+                "lat": 30.268,
+                "online": True,
+                "source": "amap_online",
+                "category": "金融保险服务",
+                "bank_type": "招商银行",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        ask_mod,
+        "_llm_answer",
+        lambda text, items: "已为您定位到杭州西湖区的招商银行网点，营业时间建议以最新公示为准。",
+    )
+
+    res = ask_mod.ask(db, "杭州西湖区招商银行")
+    assert res["source"] == "llm"
+    assert res["result_source"] == "online"
+    assert res["result_count"] == 1
+    assert "杭州西湖区" in (res["ai_answer"] or "")
+
+
+def test_ai_only_fallback_when_both_local_and_online_empty(db, monkeypatch):
+    """本地与在线地图都无点位命中，但配置了 DeepSeek → 走 ai_only 参考回答。"""
+    monkeypatch.setattr(settings, "LLM_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        ask_mod,
+        "_llm_parse",
+        lambda text: {"intent": "both", "city": "上海", "district": "浦东新区", "keyword": None},
+    )
+    monkeypatch.setattr(
+        ask_mod,
+        "_llm_answer",
+        lambda text, items: "上海浦东新区陆家嘴与张江板块商业成熟，具体楼盘均价与网点信息请以最新核实为准。",
+    )
+
+    res = ask_mod.ask(db, "上海浦东新区买房怎么选")
+    assert res["result_source"] == "ai_only"
+    assert res["result_count"] == 0
+    assert "浦东新区" in (res["ai_answer"] or "")
+    assert any("大模型生成参考回答" in n for n in res["interpreted"]["notes"])

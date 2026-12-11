@@ -31,7 +31,10 @@ import {
 import { selectRepresentativeClusters } from '../../utils/mapLod.js'
 import { nearbyItemKey, buildNearbyCardData, panelPopupPosition, clampPopupPosition } from '../../utils/nearbyCard.js'
 import { visibleSearchItems, searchDropHint } from '../../utils/searchDrop.js'
-import { askChips, askNotes, askStatusText, askResultHint, askLatencyText, truncateAskQuery } from '../../utils/askView.js'
+import {
+  askChips, askNotes, askStatusText, askResultHint, askLatencyText,
+  askAiAnswer, askResultSourceLabel, truncateAskQuery,
+} from '../../utils/askView.js'
 import {
   fetchMapPoints, fetchMapPointsConditional, fetchNearbyBanks, fetchNearbyCommunities,
   fetchPoiSearch, fetchAsk,
@@ -99,6 +102,8 @@ const askChipList = computed(() => (ask.data ? askChips(ask.data) : []))
 const askNoteText = computed(() => (ask.data ? askNotes(ask.data).join('；') : ''))
 const askHint = computed(() => (ask.data ? askResultHint(ask.data) : ''))
 const askLatency = computed(() => (ask.data ? askLatencyText(ask.data) : ''))
+const askAiAnswerText = computed(() => (ask.data ? askAiAnswer(ask.data) : ''))
+const askSourceLabel = computed(() => (ask.data ? askResultSourceLabel(ask.data) : ''))
 // 防御性上限：后端 limit=10，正常不折叠；地图空白由 global.css 的
 // 「所有浮层保持非不透明」护栏统一根治（详见 utils/searchDrop.js 注释）。
 const dropView = computed(() => visibleSearchItems(search.results))
@@ -475,7 +480,7 @@ async function doAsk() {
     if (!searchGate.isCurrent(seq)) return
     ask.data = res
     search.results = (res.results && res.results.items) || []
-    if (!search.results.length) search.error = askResultHint(res)
+    if (!search.results.length && !askAiAnswer(res)) search.error = askResultHint(res)
   } catch (e) {
     if (searchGate.isCurrent(seq)) {
       search.error = '一句话查失败：' + describeError(e)
@@ -514,12 +519,20 @@ async function pickResult(item) {
     facility_types: item.facility_types
       || [...new Set((item.facilities || []).map((f) => f?.type).filter(Boolean))],
   }
+  // 在线实时检索点位不在本地图层里，不触发本地图层加载；飞过去后补一枚临时图钉
+  const isOnline = Boolean(item.online || (type !== 'bank' && type !== 'community'))
+  const showCard = () => {
+    openPopup(type, data)
+    if (isOnline) {
+      focusSelectedPoint(data, type === 'community' ? 'community' : 'bank')
+    }
+  }
   // 目标图层被关掉时先打开，否则点位不显示、弹窗也无对应 marker
-  if (!layers[type]) {
+  if (!isOnline && !layers[type]) {
     layers[type] = true
     await loadPoints()
   }
-  if (!map) { openPopup(type, data); return }
+  if (!map) { showCard(); return }
 
   const curZoom = map.getZoom() || 12
   let inside = false
@@ -529,7 +542,7 @@ async function pickResult(item) {
       && bounds.contains(new window.AMap.LngLat(lng, lat)))
   } catch { inside = false }
   // 已在高倍视野内：只弹窗，零缩放、零瓦片重载
-  if (inside && curZoom >= 15) { openPopup(type, data); return }
+  if (inside && curZoom >= 15) { showCard(); return }
 
   const targetZoom = Math.min(ZOOM_MAX, Math.max(curZoom, 15))
   // 清掉上一次未完成的飞行，避免连点两条结果时弹窗互相覆盖
@@ -550,7 +563,7 @@ async function pickResult(item) {
       map.off('zoomend', pickFinish)
     } catch { /* 地图可能已销毁 */ }
     pickFinish = null
-    openPopup(type, data)
+    showCard()
   }
   map.on('moveend', pickFinish)
   map.on('zoomend', pickFinish)
@@ -1508,10 +1521,12 @@ function retry() {
     applyHighlight,
     applySliderDrag,
     ask,
+    askAiAnswerText,
     askChipList,
     askHint,
     askLatency,
     askNoteText,
+    askSourceLabel,
     askStatusText,
     bandStyle,
     bandTitle,

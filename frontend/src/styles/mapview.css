@@ -268,6 +268,62 @@
   color: var(--t3);
   word-break: break-word;
 }
+/* 外部实时检索 / AI 知识参考徽标与扩展回答卡片 */
+.ask-badge.ext.online {
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+}
+.ask-badge.ext.ai_only {
+  background: rgba(99, 102, 241, 0.14);
+  color: #4f46e5;
+}
+.ask-ai-box {
+  padding: 9px 10px;
+  margin: 4px 2px 6px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.06), rgba(15, 118, 110, 0.05));
+  border: 1px solid rgba(99, 102, 241, 0.18);
+  cursor: default;
+}
+.ask-ai-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.ask-ai-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #4338ca;
+}
+.ask-ai-sub {
+  font-size: 10.5px;
+  color: var(--t3);
+}
+.ask-ai-body {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--t1);
+  white-space: pre-line;
+  word-break: break-word;
+}
+.s-online-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  border-radius: 4px;
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+  vertical-align: middle;
+}
+.s-dot.place {
+  background: #6366f1;
+}
 .layer-switch {
   position: absolute;
   top: 130px;
