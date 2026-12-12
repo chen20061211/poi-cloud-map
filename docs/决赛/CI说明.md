@@ -15,6 +15,29 @@
    `.env` 里 `SCHEDULE_CRAWL_ENABLED=false` 时运营页会显示「已开启」而调度器根本不动。
    现在接口回显**生效值**并带 `env_blocked` + 原因说明，另有 2 条回归用例锁住。
 
+## 12-12 实跑记录（本轮第一次真正跑通 10 步）
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/ci-local.ps1
+→ CI GREEN: all steps passed（完整日志 docs/决赛/证据/ci-local-20261212.log，57 KB）
+```
+
+十步结果：ruff `All checks passed` ／ pytest **715 passed**（覆盖率 85%）／ HTTP 冒烟
+**51 条** ／ pip-audit `No known vulnerabilities found` ／ 前端 **217 pass** ／
+ESLint 0 告警 + 构建成功 ／ Playwright e2e **20 passed (24.0s)** ／ npm audit
+`found 0 vulnerabilities` ／ 两份 compose 解析 + HA 静态断言 + shell 语法 ／ 文档数字一致。
+
+本轮为跑通它修了四处（都不是业务逻辑）：
+
+| 问题 | 真相 | 修法 |
+|---|---|---|
+| `scripts/smoke_http.py` 被两份 CI 引用但文件不存在 | CI 必然在「HTTP 冒烟」这步红 | 新写 51 条断言脚本（临时 SQLite 起真实 app，不需要后端/Key） |
+| pip-audit 报 `UnicodeDecodeError: 'gbk'` | `requirements.txt` 有中文注释，解析器按 locale 解码 | 文件首行加 PEP 263 `# -*- coding: utf-8 -*-` |
+| pip-audit 报 `Failed to upgrade pip` | 公司网络 TLS 拦截，临时 venv 里 `pip install` 证书校验失败 | 脚本设 `PIP_TRUSTED_HOST`（仅为让扫描跑得起来，不改变扫描结论） |
+| npm audit 报 **1 critical** | 真实漏洞：`cross-spawn 7.0.6`（Windows 命令注入，经 eslint 间接引入） | `package.json` 加 `overrides: cross-spawn ^7.1.1` → 现 7.1.2，`found 0 vulnerabilities` |
+| compose config 报 `POSTGRES_PASSWORD is missing` | 本机 `.env` 未配（服务器才有），`:?` 断言直接失败 | 校验步给占位值（只解析 YAML，不启动容器） |
+| npm audit 偶发 `0xC0000409` 崩溃 | npm 自身崩溃，与漏洞无关 | 该步失败重试一次；改用直连 `npm`，不用 `npx` |
+
 ## 一句话结论
 
 **同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；

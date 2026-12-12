@@ -97,7 +97,13 @@ Step 'frontend: npm audit (high+)' {
   Push-Location -LiteralPath "$repo\frontend"
   # 显式指向官方 registry：国内镜像（npmmirror）没有实现 /-/npm/v1/security/* 接口，
   # 用镜像配置跑 audit 会拿到 404 NOT_IMPLEMENTED，看起来像漏洞其实是接口缺失。
+  # 直连 npm（不要 npx：npx 会临时装新 npm，本机踩到过 0xC0000409 崩溃）。
+  # npm 自身偶发崩溃（无输出、异常退出码）时重试一次；真有漏洞两次都会非 0。
   npm audit --registry=https://registry.npmjs.org --audit-level=high
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "  （首次非 0，可能为 npm 自身崩溃，重试一次）"
+    npm audit --registry=https://registry.npmjs.org --audit-level=high
+  }
   Pop-Location
 }
 
