@@ -74,3 +74,6 @@ output/
 /*.xlsx
 # 本机截图/探测用的临时 node 脚本（直连线上站点取数，依赖本地 playwright，不进仓库）
 frontend/scripts/
+
+# 本地归档（过时打包/旧录屏/旧截图），确认后可直接删除，永不入库
+_archive_*/
