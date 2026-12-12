@@ -212,3 +212,200 @@ class BoundsOut(BaseModel):
     communities: list[MapCommunityRow] = Field(default_factory=list)
     count: int = Field(0, description="本次返回的点位总数")
     truncated: bool = Field(False, description="是否因上限被截断（部分结果仍返回）")
+
+
+# ============ 决赛补充：系统信息 / 空间关联 / 统计 类响应模型 ============
+# 与上面「六个高频只读接口」同一套约定：字段全部可空 + extra="allow"，
+# 只补类型与说明，绝不静默裁字段（新字段继续透传）。
+
+
+class NearbyAnchor(BaseModel):
+    """周边查询里的「中心对象」：小区或银行的最小标识。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int = Field(..., description="主键")
+    name: str | None = Field(None, description="名称")
+    lng: float | None = Field(None, description="经度（GCJ-02）")
+    lat: float | None = Field(None, description="纬度（GCJ-02）")
+
+
+class NearbyBankRow(MapBankRow):
+    """周边银行：在地图行字段基础上追加 ``distance``（米）。"""
+
+    distance: int | None = Field(None, description="球面距离（米），由 PostGIS ST_Distance 计算")
+
+
+class NearbyCommunityRow(MapCommunityRow):
+    """周边小区：在地图行字段基础上追加 ``distance``（米）。"""
+
+    distance: int | None = Field(None, description="球面距离（米）")
+
+
+class NearbyBanksOut(BaseModel):
+    """``/poi/community/{id}/nearby-banks`` 响应。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    community: NearbyAnchor | None = Field(None, description="中心小区；不存在时为 null")
+    banks: list[NearbyBankRow] = Field(default_factory=list, description="按距离升序")
+    count: int = Field(0, description="本次返回条数")
+    truncated: bool = Field(False, description="是否超出返回上限被截断")
+
+
+class NearbyCommunitiesOut(BaseModel):
+    """``/poi/bank/{id}/nearby-communities`` 响应。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    bank: NearbyAnchor | None = Field(None, description="中心银行；不存在时为 null")
+    communities: list[NearbyCommunityRow] = Field(default_factory=list, description="按距离升序")
+    count: int = Field(0, description="本次返回条数")
+    truncated: bool = Field(False, description="是否超出返回上限被截断")
+
+
+class CityPriceRef(BaseModel):
+    """城市级参考价（公开指数口径，非小区成交均价）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    avg_price: float | None = Field(None, description="参考均价（元/㎡）")
+    median_price: float | None = Field(None, description="中位数（元/㎡）")
+    mom_pct: float | None = Field(None, description="环比（%）")
+    as_of: str | None = Field(None, description="数据期，如 2026-10")
+    source: str | None = Field(None, description="来源全称")
+    source_short: str | None = Field(None, description="来源简称")
+    source_url: str | None = Field(None, description="公开来源链接")
+
+
+class CityItem(BaseModel):
+    """一个支持城市的元信息与实时规模。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., description="城市名")
+    province: str | None = Field(None, description="省份")
+    center: list[float] = Field(default_factory=list, description="[经度, 纬度] 默认视野中心")
+    zoom: int | None = Field(None, description="默认缩放级别")
+    districts: list[str] = Field(default_factory=list, description="区县列表")
+    bank_count: int | None = Field(None, description="该城市当前银行网点数")
+    community_count: int | None = Field(None, description="该城市当前小区数")
+    price_ref: CityPriceRef | None = Field(None, description="城市级公开参考价")
+
+
+class CitiesOut(BaseModel):
+    """``/poi/cities`` 响应。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    default: str | None = Field(None, description="默认城市（取 AMAP_CITY）")
+    items: list[CityItem] = Field(default_factory=list)
+
+
+class DistrictCountItem(BaseModel):
+    """区县 → 数量 的一行（银行密度 / 查询热点共用）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    district: str = Field(..., description="区县名")
+    count: int = Field(0, description="数量")
+
+
+class DistrictCountOut(BaseModel):
+    """``/poi/stats/bank-density`` 与 ``/poi/stats/hot-regions`` 响应。"""
+
+    items: list[DistrictCountItem] = Field(default_factory=list)
+
+
+class PriceRangeItem(BaseModel):
+    """价格分档的一行。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    range: str = Field(..., description="区间标签，如 <2万 / 2-3万 / >8万")
+    count: int = Field(0, description="落在该区间的小区数")
+
+
+class PriceDistributionOut(BaseModel):
+    """``/poi/stats/price-distribution`` 响应。"""
+
+    items: list[PriceRangeItem] = Field(default_factory=list)
+
+
+class PriceCoverageOut(BaseModel):
+    """``/poi/stats/price-coverage`` 响应：房价来源三层覆盖率。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    total: int = Field(0, description="小区总数")
+    priced: int = Field(0, description="有均价（avg_price 非空）的小区数")
+    quotes: int = Field(0, description="已入库的原始采集凭证条数")
+    buckets: dict[str, int] = Field(default_factory=dict, description="按来源分桶计数")
+    ratios: dict[str, float] = Field(default_factory=dict, description="按来源分桶占比")
+    real_price_ratio: float = Field(0, description="（人工核实 + 合规实采）/ 有均价小区数")
+    note: str | None = Field(None, description="口径说明")
+
+
+class SourceStatItem(BaseModel):
+    """一个采集源的数量统计。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    key: str = Field(..., description="来源键，如 amap / baidu / osm")
+    label: str | None = Field(None, description="来源中文名")
+    kind: str | None = Field(None, description="来源类型")
+    available: bool | None = Field(None, description="当前是否可用（Key / 开关就绪）")
+    requires_key: bool | None = Field(None, description="是否需要外部 Key")
+    bank_count: int = Field(0, description="已入库银行数")
+    community_count: int = Field(0, description="已入库小区数")
+    total_records: int | None = Field(None, description="合计记录数")
+    task_count: int | None = Field(None, description="历史任务数")
+    last_crawl_at: str | None = Field(None, description="最近一次抓取完成时间（UTC）")
+
+
+class SourceStatsOut(BaseModel):
+    """``/poi/crawl/source-stats`` 响应。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    items: list[SourceStatItem] = Field(default_factory=list)
+    available_crawler_sources: int | None = Field(None, description="可用采集源数量")
+    total_sources: int | None = Field(None, description="登记来源总数")
+
+
+class ScheduleOut(BaseModel):
+    """``/poi/crawl/schedule`` 响应（回显的是**生效值**）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = Field(False, description="调度器当前是否真正生效")
+    interval_hours: float = Field(6.0, description="两轮定时抓取间隔（小时）")
+    note: str | None = Field(None, description="口径说明")
+
+
+class ScheduleUpdateOut(BaseModel):
+    """``PUT /poi/crawl/schedule`` 响应：区分「写入值」与「生效值」。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = Field(False, description="调度器生效状态")
+    requested: bool | None = Field(None, description="本次请求想要设置的值")
+    env_blocked: bool = Field(False, description="是否被 .env 的 SCHEDULE_CRAWL_ENABLED 硬闸门挡住")
+    interval_hours: float = Field(6.0, description="两轮定时抓取间隔（小时）")
+    detail: str | None = Field(None, description="未生效时的原因说明")
+
+
+class HealthOut(BaseModel):
+    """``/health`` 与 ``/api/health`` 响应。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    status: str = Field(..., description="ok / degraded")
+    app: str | None = Field(None, description="应用名")
+    version: str | None = Field(None, description="版本号")
+    db: str | None = Field(None, description="数据库连通性")
+    ai: str | None = Field(None, description="llm / rules")
+    auth: str | None = Field(None, description="token / demo / locked")
+    schema_ok: bool | None = Field(None, description="启动幂等迁移是否完成")
+    crawl: dict | None = Field(None, description="采集子系统状态（来源、配额、调度）")
+    manual_edit: dict | None = Field(None, description="人工编辑子系统状态")

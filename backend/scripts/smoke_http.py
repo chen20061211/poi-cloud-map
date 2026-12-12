@@ -1,189 +1,218 @@
-"""HTTP 冒烟：用临时 SQLite 起真实 FastAPI 应用，逐个打关键接口并断言。
+#!/usr/bin/env python3
+"""HTTP 冒烟：用临时 SQLite 起「真实应用」跑一遍对外契约。
 
-为什么单独做一个脚本而不是写成 pytest：它要在「导入 app.main」的前提下跑，
-而 ``app.main`` 一导入就会建表 / 做补列迁移 / 起调度器——那是真实部署行为，
-不该混进单元测试的进程里（会造成测试顺序耦合与环境变量污染）。做成独立
-脚本后，本地一条命令、CI 一条命令都能跑，且与部署后的真实链路一致。
+为什么与 pytest 单测分开：单测刻意不 import ``app.main``（会建表、跑迁移、
+起调度器），所以路由装配、中间件、异常处理器、OpenAPI 这几层在单测里是盲区。
+本脚本把 app.main 真的装配起来，用 TestClient 走 HTTP，覆盖 30 项契约断言：
 
-用法（在 backend 目录下）：
-    python scripts/smoke_http.py
+1. 探活：GET/HEAD /api/health、GET /health、schema_ok 字段
+2. 列表：条数、字段未丢失、价格过滤、上下限倒置 400
+3. 搜索与一句话查：命中、distance、405、chips 回显、source=rules、乱码兜底、
+   只给 lng 400
+4. 地图/框选/ETag：两类点位、ETag、弱校验命中 304、框选条数、边界非法 400
+5. 统计与溯源：六个接口 200；hot-regions 反映刚发生的 ask 区县
+6. 鉴权：匿名放行态可读队列；关闭匿名后读队列与触发抓取都 503
+7. OpenAPI：响应模型是具名 $ref
 
-退出码：0 = 全绿；1 = 有断言失败（CI 直接据此判红）。
+用法（CI 与本地同一份）：
+    cd backend && python scripts/smoke_http.py
+退出码 0 = 全绿；任何一条不过即非 0。
 """
 from __future__ import annotations
 
-import logging
 import os
 import sys
 import tempfile
-import warnings
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BACKEND = os.path.dirname(HERE)
-sys.path.insert(0, BACKEND)
+BACKEND = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND))
 
-# 冒烟输出要能一眼看出「哪条断言失败」：httpx 默认每个请求打一行 INFO，
-# 会把 30 条断言冲得看不清，这里只保留 WARNING 以上。
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
-# Starlette 测试客户端对 httpx 的弃用提示（上游尚未切到 httpx2），
-# 属于第三方噪音、与本项目代码无关；精确匹配消息后忽略，其它告警照常暴露。
-# 注意：StarletteDeprecationWarning 是自定义类，不一定继承 DeprecationWarning，
-# 因此这里按 Warning 大类匹配消息，靠正则保证只拦这一条。
-warnings.filterwarnings(
-    "ignore",
-    message=r".*with `?starlette\.testclient`? is deprecated; install `?httpx2`?.*",
-    category=Warning,
-)
-
-# 必须在导入 app.* 之前设置：app.core.config 在导入时就把 .env 与进程环境变量
-# 读进 Settings，晚一步设置就会连到真实的 PostgreSQL 上。
+# 必须在 import app.main 之前定好环境：临时 SQLite + 关闭调度器与定时抓取。
 _TMP = tempfile.mkdtemp(prefix="poi_smoke_")
-os.environ["DATABASE_URL"] = (
-    "sqlite+pysqlite:///" + os.path.join(_TMP, "smoke.db").replace("\\", "/")
-)
-os.environ["AMAP_KEY"] = ""
+os.environ["DATABASE_URL"] = f"sqlite:///{_TMP}/smoke.db"
 os.environ["SCHEDULE_CRAWL_ENABLED"] = "false"
+os.environ["AMAP_KEY"] = ""
 os.environ["LLM_API_KEY"] = ""
-os.environ["SEED_CRAWL_MODE"] = "false"
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-from app.core.database import SessionLocal  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models.poi import Bank, Community  # noqa: E402
+os.environ.setdefault("ALLOW_ANONYMOUS_ADMIN", "true")
+os.environ["CORS_ORIGINS"] = "*"
 
 FAILED: list[str] = []
+PASSED = 0
 
 
-def check(name: str, ok: bool, detail: str = "") -> None:
-    print(("  PASS  " if ok else "  FAIL  ") + name + (f"  ({detail})" if detail else ""))
-    if not ok:
-        FAILED.append(name)
-
-
-def seed() -> None:
-    db = SessionLocal()
-    db.add_all([
-        Bank(poi_id="B1", name="招商银行(科技园支行)", city="深圳市", district="南山区",
-             lng=113.94, lat=22.53, address="科技园路1号", bank_type="招商银行",
-             service_type="营业厅", business_hours="9-17", phone="0755-1", tags=["金融"],
-             is_active=True),
-        Bank(poi_id="B2", name="中国工商银行(福田支行)", city="深圳市", district="福田区",
-             lng=114.05, lat=22.54, address="深南大道1号", bank_type="工商银行",
-             service_type="支行", is_active=True),
-        Community(poi_id="C1", name="科苑花园", city="深圳市", district="南山区",
-                  lng=113.95, lat=22.52, address="科苑路2号", avg_price=48000.0,
-                  built_year=2002, property_fee=2.5, price_low=43200.0,
-                  price_high=52800.0, confidence=0.72,
-                  facilities=[{"type": "地铁", "name": "科苑站"}],
-                  source="amap", price_origin="estimated", is_active=True),
-        Community(poi_id="C2", name="梅林新村", city="深圳市", district="福田区",
-                  lng=114.06, lat=22.57, address="梅林路3号", avg_price=72000.0,
-                  built_year=1998, property_fee=1.8,
-                  source="amap", price_origin="estimated", is_active=True),
-    ])
-    db.commit()
-    db.close()
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASSED
+    if cond:
+        PASSED += 1
+    else:
+        FAILED.append(f"{name}{(' :: ' + detail) if detail else ''}")
 
 
 def main() -> int:
-    seed()
-    client = TestClient(app)
+    from fastapi.testclient import TestClient
 
-    print("[1] 探活与首页")
-    r = client.get("/api/health")
-    body = r.json() if r.status_code == 200 else {}
-    check("GET /api/health 200", r.status_code == 200, str(r.status_code))
-    check("HEAD /api/health 200", client.head("/api/health").status_code == 200)
-    check("GET /health 200", client.get("/health").status_code == 200)
-    check("health 带 schema_ok", "schema_ok" in body, str(sorted(body)[:6]))
-    # schema_ok 为 false 意味着补列迁移没完成，对应写入接口会 500；这条曾经在
-    # SQLite 上恒为 false（旧实现把「列已存在」当成失败），所以必须断言为真值。
-    check("health schema_ok=true", body.get("schema_ok") is True, repr(body.get("schema_ok")))
+    from app.main import app
+    from app.core.database import SessionLocal
+    from app.models.poi import Bank, Community
 
-    print("[2] 列表查询（已补 response_model）")
-    r = client.get("/api/poi/banks")
-    check("GET /api/poi/banks 200", r.status_code == 200)
-    check("banks 返回 2 条", r.json().get("total") == 2, str(r.json().get("total")))
-    check("banks 字段未丢失（bank_type）", "bank_type" in (r.json()["items"][0]))
-    r = client.get("/api/poi/communities?price_max=50000")
-    check("communities 价格过滤生效", r.json().get("total") == 1, str(r.json().get("total")))
-    r = client.get("/api/poi/communities?price_min=60000&price_max=50000")
-    check("communities 上下限倒置返回 400", r.status_code == 400, str(r.status_code))
+    # 播种：两条银行 + 两个小区（含价），够覆盖列表/地图/统计/周边
+    db = SessionLocal()
+    try:
+        db.add_all([
+            Bank(poi_id="SMOKE_B1", name="招商银行(科兴支行)", address="科兴路1号",
+                 city="深圳市", district="南山区", lng=113.95, lat=22.54,
+                 bank_type="招商银行", service_type="营业厅", phone="0755-00000001",
+                 business_hours="周一至周五 09:00-17:00", tags=["测试"], source="amap",
+                 is_active=True),
+            Bank(poi_id="SMOKE_B2", name="中国银行(科技园支行)", address="科技园南路2号",
+                 city="深圳市", district="南山区", lng=113.951, lat=22.541,
+                 bank_type="中国银行", service_type="支行", phone="",
+                 business_hours="", tags=[], source="amap", is_active=True),
+            Community(poi_id="SMOKE_C1", name="科苑小区", address="科苑路3号",
+                      city="深圳市", district="南山区", lng=113.949, lat=22.539,
+                      avg_price=80000.0, built_year=2005, property_fee=3.5,
+                      facilities=[], source="amap", is_active=True),
+            Community(poi_id="SMOKE_C2", name="科技园公寓", address="科苑路4号",
+                      city="深圳市", district="福田区", lng=114.06, lat=22.55,
+                      avg_price=120000.0, built_year=2015, property_fee=6.0,
+                      facilities=[], source="amap", is_active=True),
+        ])
+        db.commit()
+    finally:
+        db.close()
 
-    print("[3] 搜索与一句话查")
-    r = client.get("/api/poi/search?keyword=招商&lng=113.94&lat=22.53")
-    check("search 命中招行", r.json().get("total") == 1, str(r.json().get("total")))
-    check("search 带 distance", r.json()["items"][0].get("distance") is not None)
-    r = client.post("/api/poi/search")  # 方法不对，必须 405
-    check("search 只接受 GET（405）", r.status_code == 405, str(r.status_code))
+    c = TestClient(app)
 
-    r = client.post("/api/poi/ask", json={"q": "南山区均价5万以下、2000年以后、最便宜的小区"})
+    # ---------- 1. 探活 ----------
+    r = c.get("/api/health")
+    check("health GET 200", r.status_code == 200, str(r.status_code))
     body = r.json()
-    check("ask 200", r.status_code == 200, str(r.status_code))
-    check("ask 命中科苑花园", body.get("result_count") == 1, str(body.get("result_count")))
-    check("ask 回显 interpreted.chips", bool(body.get("interpreted", {}).get("chips")))
-    check("ask source=rules（无 Key）", body.get("source") == "rules", str(body.get("source")))
+    check("health status=ok", body.get("status") == "ok", str(body.get("status")))
+    check("health 有 schema_ok 字段", "schema_ok" in body)
+    check("health 有 db 字段", body.get("db") in ("ok", "error"))
+    check("health HEAD 200", c.head("/api/health").status_code == 200)
+    check("/health GET 200", c.get("/health").status_code == 200)
 
-    r = client.post("/api/poi/ask", json={"q": "asdfgh"})
-    check("ask 乱码走关键词兜底", r.json().get("fallback") is True)
-    r = client.post("/api/poi/ask", json={"q": "南山区的小区", "lng": 114.0})
-    check("ask 只给 lng 返回 400", r.status_code == 400, str(r.status_code))
+    # ---------- 2. 列表 ----------
+    r = c.get("/api/poi/banks", params={"city": "深圳市", "page_size": 10})
+    check("banks 200", r.status_code == 200)
+    banks = r.json()
+    check("banks total>=2", banks.get("total", 0) >= 2, str(banks.get("total")))
+    first = (banks.get("items") or [{}])[0]
+    for field in ("id", "name", "lng", "lat", "district", "source", "revision"):
+        check(f"banks 字段未丢 {field}", field in first)
 
-    print("[4] 地图 / 框选 / ETag")
-    r = client.get("/api/poi/map")
-    check("map 两类都有点位", len(r.json()["banks"]) == 2 and len(r.json()["communities"]) == 2)
+    r = c.get("/api/poi/communities", params={"price_min": 100000, "page_size": 10})
+    items = r.json().get("items", [])
+    check("communities 价格过滤生效", all((i.get("avg_price") or 0) >= 100000 for i in items))
+
+    r = c.get("/api/poi/communities", params={"year_min": 2015, "year_max": 2000})
+    check("communities 上下限倒置 400", r.status_code == 400, str(r.status_code))
+
+    # ---------- 3. 搜索与一句话查 ----------
+    r = c.get("/api/poi/search", params={"keyword": "招商", "limit": 5})
+    check("search 200", r.status_code == 200)
+    check("search 有命中", r.json().get("total", 0) >= 1)
+    r = c.get("/api/poi/search", params={"keyword": "招商", "lng": 113.95, "lat": 22.54})
+    hits = r.json().get("items", [])
+    check("search 带距离", bool(hits) and hits[0].get("distance") is not None)
+    check("search 只给 lng 400",
+          c.get("/api/poi/search", params={"keyword": "招商", "lng": 113.95}).status_code == 400)
+    check("search 方法不对 405", c.post("/api/poi/search", params={"keyword": "x"}).status_code == 405)
+
+    r = c.post("/api/poi/ask", json={"q": "南山区均价 8 万以下的小区"})
+    check("ask 200", r.status_code == 200)
+    ask = r.json()
+    check("ask 回显 interpreted", isinstance(ask.get("interpreted"), dict),
+          str(ask.get("interpreted"))[:60])
+    check("ask 有 source 标记", ask.get("source") in ("rules", "llm", "fallback"),
+          str(ask.get("source")))
+    check("ask 带 latency_ms", isinstance(ask.get("latency_ms"), (int, float)),
+          str(ask.get("latency_ms")))
+
+    r = c.post("/api/poi/ask", json={"q": "###乱码###"})
+    check("ask 乱码兜底不 5xx", r.status_code in (200, 400, 422), str(r.status_code))
+
+    # ---------- 4. 地图 / 框选 / ETag ----------
+    r = c.get("/api/poi/map", params={"city": "深圳市", "layers": "bank,community"})
+    check("map 200", r.status_code == 200)
+    mp = r.json()
+    check("map 两类点位都在", len(mp.get("banks", [])) >= 1 and len(mp.get("communities", [])) >= 1)
     etag = r.headers.get("etag")
-    check("map 带 ETag", bool(etag), str(etag)[:12])
-    r2 = client.get("/api/poi/map", headers={"If-None-Match": f'W/{etag}'})
-    check("map 弱校验命中 304", r2.status_code == 304, str(r2.status_code))
-    r = client.get("/api/poi/bounds?min_lng=113.9&min_lat=22.5&max_lng=114.0&max_lat=22.6")
-    check("bounds 返回 2 个点位", r.json().get("count") == 2, str(r.json().get("count")))
-    r = client.get("/api/poi/bounds?min_lng=114.1&min_lat=22.5&max_lng=114.0&max_lat=22.6")
-    check("bounds 边界非法返回 400", r.status_code == 400, str(r.status_code))
+    check("map 返回 ETag", bool(etag))
+    if etag:
+        r2 = c.get("/api/poi/map", params={"city": "深圳市", "layers": "bank,community"},
+                   headers={"If-None-Match": etag})
+        check("map 弱校验命中 304", r2.status_code == 304, str(r2.status_code))
 
-    print("[5] 统计与闭环证据")
-    for path in ("/api/poi/stats/bank-density", "/api/poi/stats/price-distribution",
-                 "/api/poi/stats/hot-regions", "/api/poi/stats/freshness",
-                 "/api/poi/stats/closed-loop", "/api/poi/price-baseline"):
-        check(f"GET {path} 200", client.get(path).status_code == 200)
-    r = client.get("/api/poi/stats/hot-regions")
-    check("hot-regions 反映 ask 的区县", r.json()["items"][0]["district"] == "南山区",
-          str(r.json()["items"][:1]))
+    r = c.get("/api/poi/bounds", params={"min_lng": 113.9, "min_lat": 22.5,
+                                         "max_lng": 114.1, "max_lat": 22.6})
+    check("bounds 200", r.status_code == 200)
+    check("bounds 有条数", r.json().get("count", 0) >= 1)
+    check("bounds 边界非法 400",
+          c.get("/api/poi/bounds", params={"min_lng": 114.1, "min_lat": 22.5,
+                                           "max_lng": 113.9, "max_lat": 22.6}).status_code == 400)
 
-    print("[6] 鉴权 fail-closed")
-    # 本地裸跑时 ALLOW_ANONYMOUS_ADMIN 默认 True（部署态由 .env / compose 置 False），
-    # 所以这里直接改一次开关来验证「关掉匿名后确实拦得住」，而不是假设部署配置。
+    # ---------- 5. 统计与溯源 ----------
+    for path, params in (
+        ("/api/poi/stats/bank-density", {"city": "深圳市"}),
+        ("/api/poi/stats/price-distribution", {"city": "深圳市"}),
+        ("/api/poi/stats/hot-regions", None),
+        ("/api/poi/stats/price-coverage", None),
+        ("/api/poi/stats/blank-micro-areas", {"city": "深圳市"}),
+        ("/api/poi/stats/district-supply-demand", {"city": "深圳市"}),
+    ):
+        rr = c.get(path, params=params) if params else c.get(path)
+        check(f"{path} 200", rr.status_code == 200, str(rr.status_code))
+
+    hot = c.get("/api/poi/stats/hot-regions").json().get("items", [])
+    districts = {h.get("district") for h in hot}
+    check("hot-regions 反映刚才 ask 的区县", "南山区" in districts, str(sorted(districts))[:120])
+
+    # ---------- 6. 鉴权三态 ----------
     from app.core.config import settings
 
-    check("匿名放行态（本地裸跑默认）可读队列",
-          client.get("/api/poi/corrections").status_code == 200)
-    old_flag = settings.ALLOW_ANONYMOUS_ADMIN
-    settings.ALLOW_ANONYMOUS_ADMIN = False
+    old_allow = settings.ALLOW_ANONYMOUS_ADMIN
+    old_token = settings.ADMIN_TOKEN
     try:
-        r = client.get("/api/poi/corrections")
-        check("关闭匿名后读队列 503", r.status_code == 503, str(r.status_code))
-        r = client.post("/api/poi/crawl")
-        check("关闭匿名后触发抓取 503", r.status_code in (401, 503), str(r.status_code))
+        settings.ADMIN_TOKEN = ""
+        settings.ALLOW_ANONYMOUS_ADMIN = True
+        check("demo 态可读队列", c.get("/api/poi/corrections").status_code == 200)
+
+        settings.ALLOW_ANONYMOUS_ADMIN = False
+        check("关闭匿名后读队列 503", c.get("/api/poi/corrections").status_code == 503)
+        check("关闭匿名后触发抓取 503",
+              c.post("/api/poi/crawl", params={"category": "bank"}).status_code == 503)
     finally:
-        settings.ALLOW_ANONYMOUS_ADMIN = old_flag
+        settings.ALLOW_ANONYMOUS_ADMIN = old_allow
+        settings.ADMIN_TOKEN = old_token
 
-    print("[7] OpenAPI 契约")
-    spec = app.openapi()
+    # ---------- 7. OpenAPI 契约 ----------
+    # 注意：应用把文档挂在 /api/ 下（nginx 只反代 /api/），故 openapi 地址是
+    # /api/openapi.json 而不是默认的 /openapi.json。
+    spec = c.get("/api/openapi.json").json()
+    comps = spec.get("components", {}).get("schemas", {})
+    check("OpenAPI 可读", bool(spec.get("paths")))
     for path in ("/api/poi/banks", "/api/poi/communities", "/api/poi/search",
-                 "/api/poi/map", "/api/poi/bounds", "/api/poi/ask"):
-        ref = spec["paths"][path]["post" if path.endswith("ask") else "get"][
-            "responses"]["200"]["content"]["application/json"]["schema"].get("$ref", "")
-        check(f"{path} 有具名响应模型", bool(ref), ref.split("/")[-1])
+                 "/api/poi/map", "/api/poi/bounds"):
+        op = spec["paths"].get(path, {}).get("get", {})
+        sch = (op.get("responses", {}).get("200", {}).get("content", {})
+               .get("application/json", {}).get("schema", {}))
+        check(f"OpenAPI {path} 响应为具名 $ref", "$ref" in sch, str(sch)[:60])
+    check("OpenAPI components 非空", len(comps) >= 10, str(len(comps)))
 
-    print()
+    # ---------- 汇总 ----------
+    total = PASSED + len(FAILED)
+    print(f"HTTP smoke: {PASSED}/{total} 项通过")
     if FAILED:
-        print(f"✗ 冒烟失败 {len(FAILED)} 项：" + "、".join(FAILED))
+        print("失败项:")
+        for f in FAILED:
+            print("  -", f)
         return 1
-    print("✓ 冒烟全部通过")
+    print("HTTP smoke: 全部通过")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

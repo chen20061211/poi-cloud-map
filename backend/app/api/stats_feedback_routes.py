@@ -8,6 +8,7 @@ from app.api.deps import (BatchReviewIn, CorrectionIn, ReviewIn,
                           admin_actor, correction_rate_limit,
                           poi_router as router, public_read_rate_limit,
                           require_admin)
+from app.api.schemas import DistrictCountOut, PriceDistributionOut
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redaction import redact_text
@@ -32,7 +33,7 @@ def _stats_cached(db: Session, name: str, city: str | None, compute):
 
 
 # ============ 统计图表 ============
-@router.get("/stats/bank-density", summary="各区县银行网点密度")
+@router.get("/stats/bank-density", summary="各区县银行网点密度", response_model=DistrictCountOut)
 def bank_density(city: str | None = Query(None, max_length=64),
                  __rl: None = Depends(public_read_rate_limit),
                  db: Session = Depends(get_db)):
@@ -73,7 +74,7 @@ def blank_micro_areas(city: str | None = Query(None, max_length=64),
     )
 
 
-@router.get("/stats/price-distribution", summary="小区均价分布")
+@router.get("/stats/price-distribution", summary="小区均价分布", response_model=PriceDistributionOut)
 def price_distribution(city: str | None = Query(None, max_length=64),
                        __rl: None = Depends(public_read_rate_limit),
                        db: Session = Depends(get_db)):
@@ -106,7 +107,7 @@ def data_versions(
     return {"items": poi_service.list_data_versions(db, limit)}
 
 
-@router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）")
+@router.get("/stats/hot-regions", summary="查询热点区域（驱动抓取策略）", response_model=DistrictCountOut)
 def hot_regions(city: str | None = Query(None, max_length=64),
                 __rl: None = Depends(public_read_rate_limit),
                 db: Session = Depends(get_db)):

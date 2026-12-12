@@ -12,6 +12,18 @@ if (-not (Test-Path -LiteralPath $py)) {
   $py = (Get-Command python).Source
 }
 
+# pip-audit 的 `--desc` 说明列含非 GBK 字符，Windows 默认控制台编码会抛
+# UnicodeDecodeError，看起来像「依赖扫描失败」其实是编码问题。统一成 UTF-8。
+# pip-audit 会建临时 venv 并 `pip install --upgrade pip` —— 部分公司网络用自签
+# 证书做 TLS 拦截，venv 里 pip 会因 CERTIFICATE_VERIFY_FAILED 失败，看起来像
+# 「依赖扫描失败」。这只是本机证书链问题，不是项目漏洞；CI（Linux）无此现象。
+# 下面两行让 pip 在这些机器上也能跑通依赖扫描（不影响安全结论：扫描的仍是
+# requirements.txt 的真实版本与公开漏洞库）。
+$env:PIP_TRUSTED_HOST = 'pypi.org files.pythonhosted.org'
+$env:PYTHONIOENCODING = 'utf-8'
+$env:PYTHONUTF8 = '1'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
 $failed = @()
 function Step($name, $block) {
   Write-Host ""
@@ -95,6 +107,9 @@ Step 'deploy: compose config + HA 静态断言 + shell syntax' {
   # Parse YAML only, do not start containers: this proves the YAML anchors (<<: *x)
   # in docker-compose.ha.yml really expand into two backend replicas.
   # 用 --project-name 而非 -p，避免被 COMPOSE_PROJECT_NAME 环境变量覆盖项目名。
+  # compose 里 POSTGRES_PASSWORD 用 :? 断言强密码，本机 .env 没有该项时
+  # `config` 会因插值失败而报错——这一步只解析 YAML、不启动容器，给占位值即可。
+  $env:POSTGRES_PASSWORD = 'ci-placeholder-not-a-real-secret'
   docker compose --project-name poi-yuntu -f docker-compose.yml config --quiet
   if ($LASTEXITCODE -ne 0) { $code = 1 }
   docker compose --project-name poi-ha -f docker-compose.ha.yml config --quiet

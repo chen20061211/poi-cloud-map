@@ -191,14 +191,39 @@ def test_task_detail_missing_returns_404(client):
 
 
 def test_schedule_get_and_put(client, monkeypatch):
+    """PUT 回显生效值，而不是「刚写入的值」。
+
+    回归背景：曾经 PUT 返回 set_schedule_enabled() 的入参，而 get 读的是
+    「.env 硬闸门 + 库内覆盖」的生效值。当 .env 里 SCHEDULE_CRAWL_ENABLED=false
+    时，运营页会显示「已开启」而调度器根本不动——假成功比明确失败更难排查。
+    """
     c, _ = client
+    # 真实场景：.env 的硬闸门是 false，界面开关写了也生效不了
+    monkeypatch.setattr(settings, "SCHEDULE_CRAWL_ENABLED", False)
     monkeypatch.setattr(crawler, "get_schedule_enabled", lambda: False)
     monkeypatch.setattr(crawler, "set_schedule_enabled", lambda value: value)
     assert c.get("/api/poi/crawl/schedule").json()["enabled"] is False
     resp = c.put("/api/poi/crawl/schedule", json={"enabled": True})
     assert resp.status_code == 200
-    assert resp.json()["enabled"] is True
-    assert resp.json()["interval_hours"] == 6
+    body = resp.json()
+    assert body["requested"] is True        # 本次请求想设的值已落库
+    assert body["enabled"] is False         # 但生效值仍是被闸门挡住的 False
+    assert body["env_blocked"] is True      # 明确告知「被 .env 挡住」
+    assert "SCHEDULE_CRAWL_ENABLED" in (body.get("detail") or "")
+    assert body["interval_hours"] == 6
+
+
+def test_schedule_put_reports_enabled_when_gate_open(client, monkeypatch):
+    """闸门打开时 enabled 与 requested 都为 True，且不带 env_blocked 说明。"""
+    c, _ = client
+    monkeypatch.setattr(settings, "SCHEDULE_CRAWL_ENABLED", True)
+    monkeypatch.setattr(crawler, "get_schedule_enabled", lambda: True)
+    monkeypatch.setattr(crawler, "set_schedule_enabled", lambda value: value)
+    body = c.put("/api/poi/crawl/schedule", json={"enabled": True}).json()
+    assert body["enabled"] is True
+    assert body["requested"] is True
+    assert body["env_blocked"] is False
+    assert not body.get("detail")  # 生效时不带原因说明（字段存在但为空）
 
 
 def test_openapi_declares_all_new_crawl_routes(client):

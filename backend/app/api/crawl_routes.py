@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import CancelIn, ScheduleIn, crawl_rate_limit, poi_router as router, require_admin
+from app.api.schemas import (ScheduleOut, ScheduleUpdateOut, SourceStatsOut)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redaction import redact_text
@@ -60,7 +61,7 @@ def list_crawl_sources():
     return source_registry.as_payload()
 
 
-@router.get("/crawl/source-stats", summary="按数据源统计已入库记录与最近采集时间")
+@router.get("/crawl/source-stats", summary="按数据源统计已入库记录与最近采集时间", response_model=SourceStatsOut)
 def get_crawl_source_stats(db: Session = Depends(get_db)):
     """聚合 banks / communities / price_quotes / crawl_tasks 各数据源的实时覆盖统计。
 
@@ -148,7 +149,7 @@ def get_crawl_source_stats(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/crawl/schedule", summary="查询定时自动抓取开关")
+@router.get("/crawl/schedule", summary="查询定时自动抓取开关", response_model=ScheduleOut)
 def get_crawl_schedule():
     """自动抓取状态：开关与周期均落库（system_state），重启不丢失。
 
@@ -165,15 +166,34 @@ def get_crawl_schedule():
     }
 
 
-@router.put("/crawl/schedule", summary="开启或关闭定时自动抓取")
+@router.put("/crawl/schedule", summary="开启或关闭定时自动抓取", response_model=ScheduleUpdateOut)
 def update_crawl_schedule(body: ScheduleIn, _: None = Depends(require_admin)):
-    """把手动 / 自动两种触发方式都做成界面可控，而不是只写死在 .env。"""
-    from app.services import crawl_config_service
+    """把手动 / 自动两种触发方式都做成界面可控，而不是只写死在 .env。
 
-    return {
-        "enabled": crawler.set_schedule_enabled(body.enabled),
+    返回的是**生效值**而不是「刚写入的值」：`.env` 的
+    ``SCHEDULE_CRAWL_ENABLED=false`` 是面向 HA / 额度保护的安全硬闸门，
+    它会盖过界面开关。若只回显写入值，运营页会显示「已开启」而调度器
+    实际不动——这种「假成功」比明确失败更难排查，故这里回显生效状态并
+    回传 ``env_blocked`` 说明原因。
+    """
+    from app.services import crawl_config_service
+    from app.core.config import settings
+
+    stored = crawler.set_schedule_enabled(body.enabled)
+    effective = crawler.get_schedule_enabled()
+    env_blocked = bool(body.enabled) and not effective and not settings.SCHEDULE_CRAWL_ENABLED
+    result = {
+        "enabled": effective,
+        "requested": stored,
+        "env_blocked": env_blocked,
         "interval_hours": crawl_config_service.get_schedule_interval_hours(),
     }
+    if env_blocked:
+        result["detail"] = (
+            "界面开关已写入，但 .env 的 SCHEDULE_CRAWL_ENABLED=false 是安全硬闸门，"
+            "调度器不会启动；如需开启请先把该环境变量改为 true 并重启后端"
+        )
+    return result
 
 
 @router.post("/crawl", summary="触发一次 POI 抓取任务")

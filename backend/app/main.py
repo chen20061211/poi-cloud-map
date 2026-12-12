@@ -15,6 +15,7 @@ from sqlalchemy import text
 from app.api.crawl_config_routes import router as config_router
 from app.api.edit_routes import router as edit_router
 from app.api.poi_routes import router as poi_router
+from app.api.schemas import HealthOut
 from app.api.price_routes import router as price_router
 from app.core.config import settings
 from app.core.database import Base, engine
@@ -514,13 +515,13 @@ def _health_response() -> JSONResponse:
 # 自动补 HEAD，导致 `curl -I /api/health`、部分云监控 / 负载均衡的 HEAD 探测
 # 拿到 405，把存活实例误判为故障。探活接口必须同时支持 HEAD。
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["system"],
-               summary="健康检查（经 nginx 反代）", include_in_schema=False)
+               summary="健康检查（经 nginx 反代）", include_in_schema=False, response_model=HealthOut)
 def health_api():
     return _health_response()
 
 
 @app.api_route("/health", methods=["GET"], tags=["system"],
-               summary="健康检查（容器内部探活）")
+               summary="健康检查（容器内部探活）", response_model=HealthOut)
 def health():
     """探活 + 依赖状态。数据库不可用时返回 503，供 Compose healthcheck / 前端状态灯使用。"""
     return _health_response()

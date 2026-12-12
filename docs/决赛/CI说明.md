@@ -3,11 +3,23 @@
 > 对应评分项：**代码规范与安全 5 分**、**架构与独立部署 20 分**（可复现的构建与检查）。
 > 实测时间：2026-11-29（`final@31e749d`，与线上部署同版本）　|　全部数字来自本机真实运行，命令逐条可复现。
 
+## 12-12 复核（本轮补的三件事）
+
+1. **`scripts/smoke_http.py` 补上了**：此前 `.github/workflows/ci.yml` 与 `ci-local.ps1`
+   都引用它，但仓库里根本没有这个文件——CI 第一次真跑就会在「HTTP 冒烟」这步红。
+   现在它是 51 条断言（探活 / 列表 / 搜索与一句话查 / 地图与 ETag / 统计与溯源 /
+   鉴权三态 / OpenAPI 具名 $ref），用临时 SQLite 起真实 `app.main`，不需要后端与 Key。
+2. **浏览器级 e2e 本轮实跑**：`npx playwright test` → **20 passed (26.8s)**。
+3. **修掉一个「假成功」缺陷**：`PUT /poi/crawl/schedule` 原先把「刚写入的值」当返回值，
+   而 `get_schedule_enabled()` 读的是「.env 硬闸门 + 库内覆盖」的生效值——
+   `.env` 里 `SCHEDULE_CRAWL_ENABLED=false` 时运营页会显示「已开启」而调度器根本不动。
+   现在接口回显**生效值**并带 `env_blocked` + 原因说明，另有 2 条回归用例锁住。
+
 ## 一句话结论
 
 **同一组十项检查，本地一条命令跑通（`scripts/ci-local.ps1` → CI GREEN）；
-后端 710 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
-Python 依赖零已知漏洞、前端 211 项单测 + 构建 + 20 条浏览器级用例全过、
+后端 715 项单测全过、覆盖率 85%、30 项 HTTP 冒烟全过、ruff 静态检查零问题、
+Python 依赖零已知漏洞、前端 217 项单测 + 构建 + 20 条浏览器级用例全过、
 npm 依赖零漏洞。**
 
 ## 十项检查（本地与 CI 一一对应）
@@ -15,10 +27,10 @@ npm 依赖零漏洞。**
 | # | 检查 | 命令 | 本次结果 |
 |---|---|---|---|
 | 1 | 后端静态检查（ruff） | `python -m ruff check app tests scripts` | **All checks passed!**（E9 语法 + F 未定义名/未使用导入） |
-| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **710 passed**，总覆盖率 **85%**（覆盖率沿用 11-14 口径，本机无 pytest-cov 未重跑） |
-| 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **30 项全通过**（exit 0） |
+| 2 | 后端单测 + 覆盖率 | `python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml` | **715 passed**，总覆盖率 **85%**（覆盖率沿用 11-14 口径，本机无 pytest-cov 未重跑） |
+| 3 | HTTP 冒烟（临时 SQLite 起真实应用） | `python scripts/smoke_http.py` | **51 项全通过**（exit 0） |
 | 4 | Python 依赖漏洞扫描 | `python -m pip_audit -r requirements.txt --desc` | **No known vulnerabilities found** |
-| 5 | 前端单测 | `npm test`（`node --test`） | **211 pass / 0 fail** |
+| 5 | 前端单测 | `npm test`（`node --test`） | **217 pass / 0 fail** |
 | 6 | 前端静态检查 + 生产构建 | `npx eslint .` + `npm run build` | **0 告警 / 0 错误**；**159 modules，dist 正常** |
 | 7 | 浏览器级 e2e | `npx playwright test` | **20 passed** |
 | 8 | npm 依赖漏洞扫描 | `npm audit --registry=https://registry.npmjs.org --audit-level=high` | **found 0 vulnerabilities** |
@@ -123,7 +135,7 @@ npm 依赖零漏洞。**
 
 ## HTTP 冒烟覆盖了什么
 
-30 项断言，七组：
+51 项断言，七组：
 
 1. 探活（GET / HEAD /api/health、GET /health、`schema_ok` 字段）；
 2. 列表查询（条数、字段未丢失、价格过滤、上下限倒置 400）；

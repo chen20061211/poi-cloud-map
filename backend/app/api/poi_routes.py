@@ -57,7 +57,8 @@ from app.api.crawl_routes import (
     trigger_crawl,
     update_crawl_schedule,
 )
-from app.api.schemas import (BankPageOut, BoundsOut, CommunityPageOut, MapPointsOut,
+from app.api.schemas import (BankPageOut, BoundsOut, CitiesOut, CommunityPageOut,
+                             MapPointsOut, NearbyBanksOut, NearbyCommunitiesOut,
                              SearchOut)
 from app.core.database import get_db
 from app.services import (ask_service, crawler, estate_service, poi_service,
@@ -269,7 +270,7 @@ def assess_site(
 
 
 # ============ 组合关联查询（PostGIS / Haversine）============
-@router.get("/community/{community_id}/nearby-banks", summary="某小区周边银行")
+@router.get("/community/{community_id}/nearby-banks", summary="某小区周边银行", response_model=NearbyBanksOut)
 def nearby_banks(
     community_id: int,
     radius: int = Query(1000, ge=100, le=50000, description="搜索半径（米）"),
@@ -357,7 +358,7 @@ def community_price_explain(community_id: int, db: Session = Depends(get_db)):
     }
 
 
-@router.get("/bank/{bank_id}/nearby-communities", summary="某银行服务范围内小区")
+@router.get("/bank/{bank_id}/nearby-communities", summary="某银行服务范围内小区", response_model=NearbyCommunitiesOut)
 def nearby_communities(
     bank_id: int,
     radius: int = Query(2000, ge=100, le=50000, description="搜索半径（米）"),
@@ -371,7 +372,7 @@ def nearby_communities(
 
 
 # ============ 多城市元信息（公开只读，供前端城市切换器与动态区县下拉使用） ============
-@router.get("/cities", summary="已支持城市清单（含地图中心、行政区与实时数据量）")
+@router.get("/cities", summary="已支持城市清单（含地图中心、行政区与实时数据量）", response_model=CitiesOut)
 def get_cities(db: Session = Depends(get_db)):
     """返回已登记城市列表及库内各城市当前活跃银行 / 小区条数。
 

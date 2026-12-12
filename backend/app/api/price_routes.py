@@ -18,6 +18,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.schemas import PriceCoverageOut
+
 from app.api.poi_routes import (crawl_rate_limit, export_rate_limit,
                                 public_read_rate_limit, require_admin,
                                 _task_payload)
@@ -167,7 +169,7 @@ def community_price_trace(community_id: int, db: Session = Depends(get_db)):
 
 
 # ============ 统计 ============
-@router.get("/stats/price-coverage", summary="房价三层来源覆盖率")
+@router.get("/stats/price-coverage", summary="房价三层来源覆盖率", response_model=PriceCoverageOut)
 def price_coverage(city: str | None = Query(None, max_length=64),
                    __rl: None = Depends(public_read_rate_limit),
                    db: Session = Depends(get_db)):
