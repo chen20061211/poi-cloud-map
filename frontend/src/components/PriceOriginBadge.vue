@@ -19,8 +19,9 @@
     </button>
 
     <Teleport to="body">
-      <div v-if="open" class="po-pop" data-overlay :style="popStyle" role="dialog"
-           aria-label="房价来源与原始采集凭证" @click.stop>
+      <Transition name="pop-float">
+        <div v-if="open" class="po-pop" data-overlay :style="popStyle" role="dialog"
+             aria-label="房价来源与原始采集凭证" @click.stop>
         <header class="po-head">
           <div>
             <strong>房价来源与原始凭证</strong>
@@ -63,13 +64,10 @@
               <h5>口径边界</h5>
               <ul class="po-caveats"><li v-for="(c, i) in trace.caveats" :key="i">{{ c }}</li></ul>
             </section>
-            <footer class="po-foot">
-              可复核：<span class="mono">GET /api/poi/community/{{ communityId }}/price-trace</span><br />
-              全量凭证：<span class="mono">GET /api/poi/prices/quotes</span>
-            </footer>
           </template>
         </div>
-      </div>
+        </div>
+      </Transition>
     </Teleport>
   </span>
 </template>

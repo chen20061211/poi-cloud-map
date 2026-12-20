@@ -68,20 +68,17 @@
           <template v-if="c.status === 'pending'">
             <button class="btn ok" :disabled="reviewingId === c.id" title="通过该纠错" @click="review(c.id, true)">通过</button>
             <button class="btn reject" :disabled="reviewingId === c.id" title="拒绝该纠错" @click="review(c.id, false)">拒绝</button>
-            <span class="corr-status-text">当前状态：{{ statusText(c.status) }}</span>
           </template>
           <span v-else class="corr-status" :class="c.status">{{ statusText(c.status) }}</span>
         </div>
       </div>
 
-      <p v-if="corrLoading" class="state-line" role="status">正在加载审核队列…</p>
+      <p v-if="corrLoading" class="state-line" role="status">加载中…</p>
       <div v-else-if="corrError" class="state-line err" role="alert">
         <span>{{ corrError }}</span>
         <button class="btn btn-ghost" title="重新加载审核队列" @click="reload">重试</button>
       </div>
-      <p v-else-if="!corrections.length" class="state-line empty">
-        审核队列是空的：用户提交的纠错或「新增 POI 申请」会排到这里，通过后系统会按名称重新采集补齐字段。
-      </p>
+      <p v-else-if="!corrections.length" class="state-line empty">暂无待审记录</p>
     </div>
   </div>
 </template>

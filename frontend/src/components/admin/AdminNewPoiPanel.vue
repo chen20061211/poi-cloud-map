@@ -10,7 +10,7 @@
         v-model="newName"
         class="inp"
         maxlength="200"
-        placeholder="输入银行或小区名称，如「招商银行科技园支行」"
+        placeholder="输入银行或小区名称"
         aria-label="名称"
         @keyup.enter="doSubmitNew"
       />
@@ -27,12 +27,9 @@
       v-model="newNote"
       class="inp full"
       maxlength="500"
-      placeholder="补充说明（可选）：地址、所属区县等，便于审核判断"
+      placeholder="补充说明（可选）"
       aria-label="补充说明"
     />
-    <p class="hint">
-      提交后进入审核队列，审核通过会按该名称自动重新抓取，用合规采集补全真实坐标与字段。若已掌握完整信息，也可到「列表查询」页用「＋ 人工录入」直接建档，两种方式都会逐字段留痕、标注数据来源。
-    </p>
   </div>
 </template>
 

@@ -16,43 +16,42 @@
       </template>
     </button>
 
-    <div v-if="open" class="fs-box" @click.stop>
-      <p v-if="loading" class="fs-msg">正在分析 1km 内银行配套…</p>
-      <p v-else-if="error" class="fs-msg err">{{ error }}</p>
-      <template v-else-if="data">
-        <div class="fs-head">
-          <span class="fs-score" :class="gradeClass">{{ data.score }}<em>/100</em></span>
-          <span class="fs-grade" :class="gradeClass">{{ data.grade }}</span>
-          <span class="fs-summary">
-            1km 内 {{ data.bank_count }} 家银行（{{ data.brand_count }} 个品牌）
-          </span>
-        </div>
-        <div class="fs-bars">
-          <div class="fs-bar-row">
-            <span>网点密度</span>
-            <div class="fs-track"><i :style="{ width: pct(data.breakdown?.density_score, data.breakdown?.density_max) }"></i></div>
-            <b class="mono">{{ data.breakdown?.density_score ?? 0 }}/{{ data.breakdown?.density_max ?? 40 }}</b>
+    <Transition name="acc-fade">
+      <div v-if="open" class="fs-box" @click.stop>
+        <p v-if="loading" class="fs-msg">评分计算中…</p>
+        <p v-else-if="error" class="fs-msg err">{{ error }}</p>
+        <template v-else-if="data">
+          <div class="fs-head">
+            <span class="fs-score" :class="gradeClass">{{ data.score }}<em>/100</em></span>
+            <span class="fs-grade" :class="gradeClass">{{ data.grade }}</span>
+            <span class="fs-summary">
+              1km 内 {{ data.bank_count }} 家银行（{{ data.brand_count }} 品牌）
+            </span>
           </div>
-          <div class="fs-bar-row">
-            <span>品牌多样</span>
-            <div class="fs-track"><i :style="{ width: pct(data.breakdown?.diversity_score, data.breakdown?.diversity_max) }"></i></div>
-            <b class="mono">{{ data.breakdown?.diversity_score ?? 0 }}/{{ data.breakdown?.diversity_max ?? 35 }}</b>
+          <div class="fs-bars">
+            <div class="fs-bar-row">
+              <span>网点密度</span>
+              <div class="fs-track"><i :style="{ width: pct(data.breakdown?.density_score, data.breakdown?.density_max) }"></i></div>
+              <b class="mono">{{ data.breakdown?.density_score ?? 0 }}/{{ data.breakdown?.density_max ?? 40 }}</b>
+            </div>
+            <div class="fs-bar-row">
+              <span>品牌多样</span>
+              <div class="fs-track"><i :style="{ width: pct(data.breakdown?.diversity_score, data.breakdown?.diversity_max) }"></i></div>
+              <b class="mono">{{ data.breakdown?.diversity_score ?? 0 }}/{{ data.breakdown?.diversity_max ?? 35 }}</b>
+            </div>
+            <div class="fs-bar-row">
+              <span>步行可达</span>
+              <div class="fs-track"><i :style="{ width: pct(data.breakdown?.proximity_score, data.breakdown?.proximity_max) }"></i></div>
+              <b class="mono">{{ data.breakdown?.proximity_score ?? 0 }}/{{ data.breakdown?.proximity_max ?? 25 }}</b>
+            </div>
           </div>
-          <div class="fs-bar-row">
-            <span>步行可达</span>
-            <div class="fs-track"><i :style="{ width: pct(data.breakdown?.proximity_score, data.breakdown?.proximity_max) }"></i></div>
-            <b class="mono">{{ data.breakdown?.proximity_score ?? 0 }}/{{ data.breakdown?.proximity_max ?? 25 }}</b>
-          </div>
-        </div>
-        <p v-if="data.nearest_bank" class="fs-nearest">
-          最近网点：{{ data.nearest_bank }}（直线约 {{ Math.round(data.nearest_distance_m || 0) }} 米）
-        </p>
-        <p v-else class="fs-nearest">1km 范围内暂未检索到银行网点</p>
-        <p class="fs-caveat">
-          口径说明：基于本库已收录网点按 1km 直线距离加权计算（密度 40 + 品牌多样性 35 + 距离分 25），为启发式便利度参考，非实测道路步行耗时。
-        </p>
-      </template>
-    </div>
+          <p v-if="data.nearest_bank" class="fs-nearest">
+            最近：{{ data.nearest_bank }}（{{ Math.round(data.nearest_distance_m || 0) }}m）
+          </p>
+          <p v-else class="fs-nearest">1km 内暂无银行网点</p>
+        </template>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -193,12 +192,13 @@ async function toggle() {
 }
 .fs-bar-row b { text-align: right; font-size: 11px; color: var(--t1); }
 .fs-nearest { margin: 7px 0 0; font-size: 11.5px; color: var(--t3); }
-.fs-caveat {
-  margin: 6px 0 0;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--t3);
+.acc-fade-enter-active,
+.acc-fade-leave-active {
+  transition: opacity 0.18s var(--ease-out), transform 0.2s var(--ease-spring);
+}
+.acc-fade-enter-from,
+.acc-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 </style>

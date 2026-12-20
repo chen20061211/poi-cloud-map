@@ -98,7 +98,6 @@
      「所有地图浮层保持非不透明」统一护栏根治，不必再削减候选条数。 */
   max-height: 260px;
   overflow-y: auto;
-  animation: pop-in 0.24s var(--ease-spring) both;
 }
 .search-more {
   padding: 8px 10px 5px;
@@ -358,6 +357,9 @@
   transform: translateY(-1px);
   box-shadow: 0 3px 8px rgba(15, 23, 42, 0.08), 0 10px 20px rgba(15, 23, 42, 0.08);
 }
+.layer-btn:active {
+  transform: scale(0.97);
+}
 .layer-btn.on {
   border-color: rgba(37, 99, 235, 0.42);
   color: var(--brand-600);
@@ -365,13 +367,33 @@
   background: linear-gradient(180deg, #ffffff 0%, #ebf2ff 100%);
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.14), 0 6px 16px rgba(37, 99, 235, 0.16);
 }
+.layer-btn.on .dot.bank {
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+}
+.layer-btn.on .dot.community {
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.24);
+}
 .layer-btn.ghost {
   color: var(--t3);
 }
 .layer-btn.box.active {
-  border-color: rgba(37, 99, 235, 0.35);
+  border-color: rgba(37, 99, 235, 0.55);
   color: var(--brand-600);
-  background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
+  font-weight: 600;
+  background: linear-gradient(180deg, #ffffff 0%, #e7f0ff 100%);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14), 0 6px 16px rgba(37, 99, 235, 0.16);
+}
+.tool-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: tool-ring 1.5s ease-out infinite;
+}
+@keyframes tool-ring {
+  0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.5); }
+  70% { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
 }
 .box-panel {
   right: 16px;
@@ -436,7 +458,6 @@
   /* 小区卡片字段较多，短屏幕 / 贴面板时保证底部不被裁切 */
   max-height: calc(100% - 24px);
   overflow-y: auto;
-  animation: pop-in 0.18s var(--ease-out) both;
 }
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(6px) scale(0.99); }
@@ -698,7 +719,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: pop-in 0.18s var(--ease-out) both;
 }
 /* 底部渐隐：67 个点位远超面板高度，原来列表是被硬边「切断」的，
    缩略图里看着像渲染坏了。加一层 24px 渐变提示「下面还有，可滚动」。 */
@@ -857,6 +877,12 @@
   padding: 20px;
   font-size: 13px;
 }
+.loading-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
 .loading-mask {
   position: absolute;
   inset: 0;
@@ -864,10 +890,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   z-index: 30;
   color: var(--t2);
   font-size: 13px;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
 }
 
 /* 非阻塞更新 chip：右上角视野读数下方的小徽标，地图保持可交互 */
@@ -921,8 +948,7 @@
 }
 .map-readout .z {
   color: var(--brand);
-  border-left: 1px solid var(--border);
-  padding-left: 8px;
+  font-weight: 600;
 }
 .map-readout .cnt {
   display: inline-flex;
@@ -997,16 +1023,15 @@
   position: absolute;
   right: 0;
   bottom: calc(100% + 8px);
-  width: 214px;
-  padding: 8px;
-  border-radius: 14px;
+  width: 164px;
+  padding: 6px;
+  border-radius: 13px;
   background: var(--glass);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-3);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  animation: pop-in 0.16s var(--ease-out) both;
+  gap: 3px;
 }
 .bm-pop-title {
   padding: 2px 6px 4px;
@@ -1270,9 +1295,96 @@
 
 .hm-fade-enter-active,
 .hm-fade-leave-active {
-  transition: opacity 0.2s ease;
+  transition: opacity 0.22s var(--ease-out), transform 0.24s var(--ease-spring);
 }
 .hm-fade-enter-from,
 .hm-fade-leave-to {
   opacity: 0;
+  transform: translate(-50%, 8px);
+}
+
+/* 地图浮层统一微动效（信息卡 / 侧边评估面板 / 下拉列表 / 底图菜单 / 状态胶囊） */
+.popup-pop-enter-active,
+.popup-pop-leave-active {
+  transition: opacity 0.18s var(--ease-out), transform 0.22s var(--ease-spring);
+}
+.popup-pop-enter-from,
+.popup-pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.975);
+}
+
+.panel-slide-enter-active {
+  transition: opacity 0.2s var(--ease-out), transform 0.24s var(--ease-spring);
+}
+.panel-slide-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.panel-slide-enter-from,
+.panel-slide-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+}
+
+.drop-fade-enter-active,
+.drop-fade-leave-active {
+  transition: opacity 0.16s var(--ease-out), transform 0.2s var(--ease-spring);
+  transform-origin: top center;
+}
+.drop-fade-enter-from,
+.drop-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-5px) scale(0.985);
+}
+
+.pop-up-enter-active,
+.pop-up-leave-active {
+  transition: opacity 0.16s var(--ease-out), transform 0.2s var(--ease-spring);
+  transform-origin: bottom right;
+}
+.pop-up-enter-from,
+.pop-up-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+}
+
+.chip-fade-enter-active,
+.chip-fade-leave-active {
+  transition: opacity 0.18s var(--ease-out), transform 0.22s var(--ease-spring);
+}
+.chip-fade-enter-from,
+.chip-fade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -6px);
+}
+.update-chip.chip-fade-enter-from,
+.update-chip.chip-fade-leave-to {
+  transform: translateY(-6px);
+}
+
+@media (max-width: 720px) {
+  .hm-fade-enter-from,
+  .hm-fade-leave-to {
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-pulse {
+    animation: none !important;
+  }
+  .popup-pop-enter-active,
+  .popup-pop-leave-active,
+  .panel-slide-enter-active,
+  .panel-slide-leave-active,
+  .drop-fade-enter-active,
+  .drop-fade-leave-active,
+  .pop-up-enter-active,
+  .pop-up-leave-active,
+  .chip-fade-enter-active,
+  .chip-fade-leave-active,
+  .hm-fade-enter-active,
+  .hm-fade-leave-active {
+    transition: none !important;
+  }
 }

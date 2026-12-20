@@ -434,7 +434,7 @@ async function doSearch() {
     if (!searchGate.isCurrent(seq)) return // 已有更新请求 / 已被 invalidate，丢弃本次结果
     search.results = res.items || []
     if (!search.results.length) {
-      search.error = `本地库暂无匹配「${kw}」的地址或名称，可换小区名、银行名、街道名或拼音首字母试试`
+      search.error = `未找到「${kw}」相关点位`
     }
   } catch (e) {
     if (searchGate.isCurrent(seq)) {
@@ -696,7 +696,7 @@ async function fetchLayers(kinds, seq) {
   const empty = updatedKinds.filter((k) => !layerCache[k].rows.length)
   if (empty.length) {
     const names = empty.map((k) => (k === 'bank' ? '银行' : '小区')).join(' / ')
-    mapHint.value = `「${names}」图层未返回点位：请确认服务器已抓取该类数据，或该城市暂无数据`
+    mapHint.value = `「${names}」暂无点位数据`
   }
   renderFromIndex()
   if (showHeatmap.value) updateHeatmap()
@@ -718,7 +718,7 @@ async function loadPoints() {
   // 两个图层都关闭：允许显示空地图 + 引导提示，无需请求
   if (!kinds.length) {
     clearMarkers()
-    mapHint.value = '当前未开启任何图层，点击左上角「银行」或「小区」即可显示点位'
+    mapHint.value = '选择左上角图层显示点位'
     return
   }
   const pending = kinds.filter((k) => !layerCache[k].loaded)
@@ -1411,8 +1411,7 @@ function openClusterPopup(p, offset = 0) {
   const hasNext = offset + pageSize < total
   openPopup('cluster', {
     lng: p.lng, lat: p.lat,
-    title: `${clusterType === 'bank' ? '银行网点' : '小区'} · 该区域 ${p.clusterCountText} 个点位`,
-    subtitle: '点名称看详情，可翻页，或放大地图拆分',
+    title: `${clusterType === 'bank' ? '银行' : '小区'} · ${p.clusterCountText} 个点位`,
     items,
     more: Math.max(0, total - offset - items.length),
     clusterId,

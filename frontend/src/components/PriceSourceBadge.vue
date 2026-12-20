@@ -21,15 +21,16 @@
     <!-- Teleport 到 body：地图信息卡有 overflow-y:auto，浮层放里面会被裁切。
          fixed 定位按徽章位置摆放，下方空间不足时改贴上方。 -->
     <Teleport to="body">
-      <div
-        v-if="open"
-        class="ps-pop"
-        data-overlay
-        :style="popStyle"
-        role="dialog"
-        aria-label="房价数据来源与口径"
-        @click.stop
-      >
+      <Transition name="pop-float">
+        <div
+          v-if="open"
+          class="ps-pop"
+          data-overlay
+          :style="popStyle"
+          role="dialog"
+          aria-label="房价数据来源与口径"
+          @click.stop
+        >
         <header class="ps-head">
           <div>
             <strong>房价数据来源</strong>
@@ -85,14 +86,10 @@
                 <li v-for="(c, i) in info.caveats" :key="i">{{ c }}</li>
               </ul>
             </section>
-
-            <footer class="ps-foot">
-              完整登记：<span class="mono">{{ info.docPath }}</span><br />
-              可复核：<span class="mono">GET /api/poi/price-baseline</span>
-            </footer>
           </template>
         </div>
-      </div>
+        </div>
+      </Transition>
     </Teleport>
   </span>
 </template>

@@ -2,10 +2,9 @@
   <!-- 注意：.admin-view 自己就是滚动容器（overflow-y: auto；App 的 .drawer-body 只负责定高），
        所以粘性分区导航必须放在它内部，滚动监听的 root 也得用这个元素，不能用 window。 -->
   <div ref="scrollRoot" class="admin-view">
-    <!-- 友好只读提示条：未填令牌时温和引导，不让普通访客看到满屏报错 -->
     <div v-if="showReadonlyBanner" class="readonly-banner" role="note">
-      <span>当前为<strong>只读预览模式</strong>，可浏览审核队列与历史记录；如需执行审核、采集或恢复操作，请先输入管理口令。</span>
-      <button type="button" class="btn btn-ghost readonly-btn" @click="activeGroup = 'system'">设置管理口令 →</button>
+      <span>当前为<strong>只读预览</strong>，写操作需先设置管理口令。</span>
+      <button type="button" class="btn btn-ghost readonly-btn" @click="activeGroup = 'system'">设置口令 →</button>
     </div>
 
     <!-- 四分组工作台导航（默认聚焦单组，也可切「全部展开」保留 8 区滚动视图） -->
@@ -51,9 +50,9 @@
       </button>
     </nav>
 
-    <!-- 管理令牌：仅本次会话（sessionStorage），公网启用 ADMIN_TOKEN 后填写 -->
+    <!-- 管理令牌：仅本次会话（sessionStorage） -->
     <div v-show="showSection('token')" class="panel" data-section="token">
-      <h4>管理令牌（仅本次会话）</h4>
+      <h4>管理令牌</h4>
       <div class="token-controls">
         <input
           v-model="adminTokenInput"
@@ -66,16 +65,7 @@
         />
         <button class="btn btn-primary" :disabled="!adminTokenInput.trim()" title="保存到本次会话" @click="saveAdminToken">保存</button>
       </div>
-      <p class="hint">
-        公网部署启用 ADMIN_TOKEN 后，在此填写令牌，抓取 / 审核等写操作才会附带 X-Admin-Token 请求头。
-        <strong>这不是唯一入口</strong>：授权失败时页面底部会自动弹出引导条，也可以直接在那里填写并保存，
-        保存后本页会自动重新加载管理数据，不用手动刷新。
-      </p>
-      <p class="hint">令牌只保存在<strong>当前标签页</strong>（sessionStorage），不写入 localStorage，关闭标签页即失效。</p>
-      <p v-if="!adminTokenInput.trim()" class="hint note">
-        未填写令牌时，采集 / 编辑 / 导入等写操作会被后端拒绝（这是 fail-closed 的安全默认值，不是系统故障）。
-      </p>
-      <p v-if="tokenSaved" class="hint ok">已保存，当前会话生效。</p>
+      <p v-if="tokenSaved" class="hint ok">当前会话已生效</p>
     </div>
 
     <!-- 数据采集控制台：来源可配置 / 手动与自动触发 / 过程与内容可见 -->
@@ -134,44 +124,35 @@
         >
           {{ crawling ? '启动中…' : polling ? '抓取中…' : '手动触发抓取' }}
         </button>
-        <button class="btn btn-ghost" :disabled="scheduleLoading" title="切换定时自动抓取（60 秒内生效，重启不丢失）" @click="toggleSchedule">
-          {{ scheduleLoading ? '切换中…' : scheduleEnabled ? '关闭自动抓取' : '开启自动抓取' }}
+        <button class="btn btn-ghost" :disabled="scheduleLoading" :title="scheduleNote || `每 ${scheduleIntervalHours} 小时自动抓取`" @click="toggleSchedule">
+          {{ scheduleLoading ? '切换中…' : scheduleEnabled ? `关闭自动 (${scheduleIntervalHours}h)` : '开启自动抓取' }}
         </button>
       </div>
-      <p class="hint">
-        触发方式：<strong>{{ scheduleEnabled ? '自动抓取已开启' : '自动抓取已关闭' }}</strong>
-        · 每 {{ scheduleIntervalHours }} 小时按数据新鲜度与查询热点定向增量重抓（周期可在下方「全局采集配置」里改，改完下一轮即生效）；也可随时手动触发。{{ scheduleNote }}
-      </p>
 
       <div v-if="activeSource" class="source-card">
         <div class="source-head">
           <span class="source-kind">{{ kindText(activeSource.kind) }}</span>
           <span class="source-name">{{ activeSource.label }}</span>
           <span v-if="activeSource.requires_key" class="source-tag">需配置 Key</span>
-          <span v-if="!activeSource.available" class="source-tag warn">当前不可用</span>
+          <span v-if="!activeSource.available" class="source-tag warn">不可用</span>
         </div>
-        <p class="source-desc">{{ activeSource.description }}</p>
         <details class="source-compliance">
-          <summary>合规护栏（{{ activeSource.compliance.length }} 条，点击展开）</summary>
+          <summary>合规护栏（{{ activeSource.compliance.length }} 条）</summary>
           <ul><li v-for="(c, i) in activeSource.compliance" :key="i">{{ c }}</li></ul>
         </details>
       </div>
 
       <details class="adv-crawl">
-        <summary>高级采集参数与全局配置（城市 / 区县 / 页数 / 间隔 / 目标 URL / 定时周期）</summary>
+        <summary>高级采集参数与全局配置</summary>
         <div class="crawl-config">
           <label class="cfg-item"><span>城市</span><input v-model="crawlCity" class="inp" placeholder="默认 深圳" aria-label="城市" /></label>
           <label class="cfg-item"><span>区县</span><input v-model="crawlDistrict" class="inp" placeholder="留空 = 全市" aria-label="区县" /></label>
-          <label class="cfg-item"><span>关键词</span><input v-model="crawlKeyword" class="inp" placeholder="留空 = 按类别全量" aria-label="关键词" /></label>
+          <label class="cfg-item"><span>关键词</span><input v-model="crawlKeyword" class="inp" placeholder="留空 = 全量" aria-label="关键词" /></label>
           <label class="cfg-item"><span>最大页数</span><input v-model.number="maxPages" type="number" min="1" max="100" class="inp" aria-label="最大页数" /></label>
           <label class="cfg-item"><span>页间间隔 (ms)</span><input v-model.number="intervalMs" type="number" min="500" max="60000" step="500" class="inp" aria-label="页间间隔" /></label>
-          <!-- P2 合同项：deep（深度全覆盖）此前只有后端参数，运营页从不发送。
-               仅银行 · 未指定区县 · 高德/种子源时生效：深圳按区县逐一检索，
-               低密度区补得进来，耗时约 9 倍；小区一直按区县拆分，无需勾选。 -->
-          <label class="cfg-item cfg-check"><span>深度全覆盖</span><input v-model="deepCrawl" type="checkbox" :disabled="!deepApplicable" aria-label="深度全覆盖" /><small>仅银行 · 未指定区县 · 高德/种子源时生效（深圳按区县逐一检索，耗时约 9 倍）</small></label>
-          <label class="cfg-item cfg-wide"><span>目标页面 URL（分号分隔；留空使用内置离线演示镜像）</span><input v-model="crawlTargets" class="inp" placeholder="留空 = 随仓库分发的离线镜像，无需外网" aria-label="目标页面" /></label>
+          <label class="cfg-item cfg-check" title="仅银行 · 未指定区县 · 高德/种子源时生效"><span>深度全覆盖</span><input v-model="deepCrawl" type="checkbox" :disabled="!deepApplicable" aria-label="深度全覆盖" /></label>
+          <label class="cfg-item cfg-wide"><span>目标页面 URL</span><input v-model="crawlTargets" class="inp" placeholder="分号分隔；留空使用内置演示镜像" aria-label="目标页面" /></label>
         </div>
-        <p class="hint">合规旋钮只能调得更保守：实际间隔取 robots.txt 的 Crawl-delay 与服务端下限的较大者，页数与体积均有上限，禁止暴力抓取。</p>
 
         <!-- 全局采集配置子组件（落库 · 热更新） -->
         <AdminGlobalConfigPanel ref="globalCfgRef" @saved="loadSchedule" />
@@ -230,9 +211,7 @@
         <span>{{ tasksError }}</span>
         <button class="btn btn-ghost" title="重新加载任务列表" @click="loadTasks">重试</button>
       </div>
-      <p v-else-if="!tasks.length" class="state-line empty">
-        还没有采集任务，点上方「手动触发抓取」开始一次；跑起来后点任务行就能看过程与抓取内容。
-      </p>
+      <p v-else-if="!tasks.length" class="state-line empty">暂无采集任务</p>
     </div>
 
     <!-- 独立分区子组件：data-section 均通过属性透传挂在各自单根 .panel 上，用 v-show 保持 ref 与锚点常驻 -->

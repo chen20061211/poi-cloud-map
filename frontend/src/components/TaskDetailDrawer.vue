@@ -93,30 +93,30 @@
 
               <div class="live-grid">
                 <div class="live-col">
-                  <h5>本次抓取内容（{{ itemNames.length }} 条）</h5>
+                  <h5>抓取内容（{{ itemNames.length }}）</h5>
                   <div class="item-chips">
                     <span v-for="(n, i) in itemNames.slice(-12)" :key="i" class="item-chip">{{ n }}</span>
                   </div>
-                  <p v-if="!itemNames.length" class="state-line empty">还没有抓到数据，稍等片刻…</p>
+                  <p v-if="!itemNames.length" class="state-line empty">暂无抓取数据</p>
                 </div>
                 <div class="live-col">
-                  <h5>逐页日志 / 合规检查</h5>
+                  <h5>逐页日志</h5>
                   <div class="log-box">
                     <div v-for="(l, i) in logs" :key="i" class="log-line">{{ l }}</div>
                   </div>
-                  <p v-if="!logs.length" class="state-line empty">等待任务启动…</p>
+                  <p v-if="!logs.length" class="state-line empty">暂无日志</p>
                 </div>
               </div>
 
               <details v-if="config" class="cfg-echo">
-                <summary>本次任务配置（核对「爬了什么、怎么爬的」）</summary>
+                <summary>任务配置</summary>
                 <pre>{{ JSON.stringify(config, null, 2) }}</pre>
               </details>
 
-              <!-- 逐条明细：原始值 → 清洗后值 + 动作 + 跳过原因，是「抓到了什么」的可核对证据 -->
+              <!-- 逐条明细 -->
               <details class="items-detail" @toggle="emit('toggle-items', $event)">
                 <summary>
-                  抓取内容明细（{{ itemsTotal ? `共 ${itemsTotal} 条` : '点击加载' }}，可按动作 / 页号筛选）
+                  抓取明细（{{ itemsTotal ? `${itemsTotal} 条` : '点击加载' }}）
                 </summary>
                 <div class="items-filters">
                   <select
@@ -183,12 +183,12 @@
                   </div>
                 </div>
                 <p v-else class="state-line empty">
-                  {{ itemsLoading ? '正在读取明细…' : '该任务还没有落明细（旧任务只有条名与日志，新抓取会自动逐条记录）' }}
+                  {{ itemsLoading ? '加载中…' : '暂无明细记录' }}
                 </p>
               </details>
             </template>
 
-            <p v-else class="state-line empty">还没有选中的任务，点任务历史里的任意一行查看过程。</p>
+            <p v-else class="state-line empty">请选择任务查看详情</p>
           </div>
         </aside>
       </div>
@@ -444,13 +444,13 @@ onBeforeUnmount(() => {
 
 /* 抽屉滑入 / 滑出 */
 .td-slide-enter-active,
-.td-slide-leave-active { transition: opacity 0.2s ease; }
+.td-slide-leave-active { transition: opacity 0.22s var(--ease-out); }
 .td-slide-enter-active .td-panel,
-.td-slide-leave-active .td-panel { transition: transform 0.24s ease; }
+.td-slide-leave-active .td-panel { transition: transform 0.3s var(--ease-spring); }
 .td-slide-enter-from,
 .td-slide-leave-to { opacity: 0; }
 .td-slide-enter-from .td-panel,
-.td-slide-leave-to .td-panel { transform: translateX(28px); }
+.td-slide-leave-to .td-panel { transform: translateX(32px); }
 
 /* ===== 以下为从运营页搬过来的详情样式（保持原视觉不变） ===== */
 .live-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }

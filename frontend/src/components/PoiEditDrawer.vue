@@ -1,109 +1,96 @@
 <template>
   <Teleport to="body">
-    <div v-if="open" class="ped-mask" data-overlay @click.self="close">
-      <aside
-        ref="drawerEl"
-        class="ped-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ped-title"
-        :aria-label="title"
-        tabindex="-1"
-      >
-        <header class="ped-head">
-          <div>
-            <!-- 打开时焦点先落在这里：读屏会先播报标题，Tab 再进入第一个字段，
-                 比直接把焦点丢到「×」上更符合「先知道这是什么」的阅读顺序 -->
+    <Transition name="sheet-right">
+      <div v-if="open" class="ped-mask" data-overlay @click.self="close">
+        <aside
+          ref="drawerEl"
+          class="ped-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ped-title"
+          :aria-label="title"
+          tabindex="-1"
+        >
+          <header class="ped-head">
             <h3 id="ped-title" ref="titleEl" class="ped-title" tabindex="-1">{{ title }}</h3>
-            <p class="ped-sub">{{ mode === 'create' ? '人工录入将写入主表并标记来源为 manual' : '逐字段修改，改前 / 改后自动写入变更审计' }}</p>
-          </div>
-          <button class="ped-x" aria-label="关闭编辑抽屉" @click="close">×</button>
-        </header>
+            <button class="ped-x" aria-label="关闭编辑抽屉" @click="close">×</button>
+          </header>
 
-        <div class="ped-body">
-          <!-- 数据来源说明：直接回答「这条数据是爬虫来的还是人工录入的」 -->
-          <div class="ped-notice">
-            <span class="ped-notice-tag">{{ mode === 'create' ? '数据来源' : '当前来源' }}</span>
-            <span>{{ mode === 'create' ? '人工录入 / 直接编辑（manual）' : sourceLabel }}</span>
-          </div>
-          <p v-if="mode === 'edit' && item && item.poi_id" class="ped-poi-id mono">POI 编号：{{ item.poi_id }}</p>
-          <!-- 部署态 fail-closed 且未配 ADMIN_TOKEN 时，先给可操作的指引，
-               别让评委点了保存才知道是鉴权配置问题 -->
-          <div v-if="effectiveAuth === 'locked'" class="ped-warn" role="status">
-            当前后端为 fail-closed 模式且未配置 ADMIN_TOKEN：请到「数据运营」页填写管理令牌后再保存；编辑入口与字段清单本身已就绪。
-          </div>
-
-          <div v-if="loadingSchema" class="ped-state">正在加载可编辑字段…</div>
-          <div v-else-if="schemaError" class="ped-state err" role="alert">
-            <span>{{ schemaError }}</span>
-            <button class="ped-link" @click="loadSchema">重试</button>
-          </div>
-          <template v-else>
-            <div v-for="f in fields" :key="f.key" class="ped-field">
-              <label :for="`ped-${f.key}`" class="ped-label">
-                {{ f.label }}<em v-if="f.required" class="ped-req">必填</em>
-                <span v-if="dirtyKeys.includes(f.key)" class="ped-dirty">{{ mode === 'create' ? '将录入' : '已改动' }}</span>
-              </label>
-              <select v-if="f.type === 'bool'" :id="`ped-${f.key}`" v-model="form[f.key]" class="ped-inp">
-                <option :value="true">是（有效）</option>
-                <option :value="false">否（停用）</option>
-              </select>
-              <input v-else :id="`ped-${f.key}`" v-model="form[f.key]" class="ped-inp"
-                     :type="f.type === 'number' ? 'number' : 'text'"
-                     :step="f.key === 'built_year' ? '1' : 'any'"
-                     :placeholder="f.hint" :aria-label="f.label" />
-              <p class="ped-hint">{{ f.hint }}</p>
+          <div class="ped-body">
+            <div class="ped-notice">
+              <span class="ped-notice-tag">{{ mode === 'create' ? '来源' : '当前来源' }}</span>
+              <span>{{ mode === 'create' ? '人工录入（manual）' : sourceLabel }}</span>
             </div>
-          </template>
+            <p v-if="mode === 'edit' && item && item.poi_id" class="ped-poi-id mono">POI 编号：{{ item.poi_id }}</p>
+            <div v-if="effectiveAuth === 'locked'" class="ped-warn" role="status">
+              请先到「数据运营」页填写管理令牌后再保存。
+            </div>
 
-          <div class="ped-field">
-            <label for="ped-reason" class="ped-label">修改说明</label>
-            <textarea id="ped-reason" v-model="reason" class="ped-inp ped-area" rows="2"
-                      placeholder="如「现场核实营业时间」，会写入变更审计便于回溯" aria-label="修改说明"></textarea>
+            <div v-if="loadingSchema" class="ped-state">加载中…</div>
+            <div v-else-if="schemaError" class="ped-state err" role="alert">
+              <span>{{ schemaError }}</span>
+              <button class="ped-link" @click="loadSchema">重试</button>
+            </div>
+            <template v-else>
+              <div v-for="f in fields" :key="f.key" class="ped-field">
+                <label :for="`ped-${f.key}`" class="ped-label">
+                  {{ f.label }}<em v-if="f.required" class="ped-req">必填</em>
+                  <span v-if="dirtyKeys.includes(f.key)" class="ped-dirty">{{ mode === 'create' ? '将录入' : '已改动' }}</span>
+                </label>
+                <select v-if="f.type === 'bool'" :id="`ped-${f.key}`" v-model="form[f.key]" class="ped-inp">
+                  <option :value="true">是（有效）</option>
+                  <option :value="false">否（停用）</option>
+                </select>
+                <input v-else :id="`ped-${f.key}`" v-model="form[f.key]" class="ped-inp"
+                       :type="f.type === 'number' ? 'number' : 'text'"
+                       :step="f.key === 'built_year' ? '1' : 'any'"
+                       :placeholder="f.hint" :aria-label="f.label" />
+              </div>
+            </template>
+
+            <div class="ped-field">
+              <label for="ped-reason" class="ped-label">修改说明</label>
+              <textarea id="ped-reason" v-model="reason" class="ped-inp ped-area" rows="2"
+                        placeholder="说明修改原因（可选）" aria-label="修改说明"></textarea>
+            </div>
+
+            <!-- 单条 POI 的变更历史 -->
+            <div v-if="mode === 'edit'" class="ped-history">
+              <button class="ped-link" :disabled="historyLoading" @click="toggleHistory">
+                {{ historyOpen ? '收起' : '查看' }}变更历史{{ history.length ? `（${history.length}）` : '' }}
+              </button>
+              <p v-if="historyError" class="ped-hint err">{{ historyError }}</p>
+              <ul v-if="historyOpen && history.length" class="ped-history-list">
+                <li v-for="h in history" :key="h.id">
+                  <span class="ped-h-action" :class="h.action">{{ h.action === 'create' ? '录入' : '编辑' }}</span>
+                  <span class="mono">{{ fmtTime(h.created_at) }}</span>
+                  <span>{{ h.actor || 'admin' }}<template v-if="h.reason"> · {{ h.reason }}</template></span>
+                  <span v-for="c in h.changes" :key="c.field" class="ped-h-change">
+                    {{ c.label }}：{{ c.old == null || c.old === '' ? '空' : c.old }} → {{ c.new == null || c.new === '' ? '空' : c.new }}
+                  </span>
+                </li>
+              </ul>
+              <p v-else-if="historyOpen && !history.length && !historyError" class="ped-hint">暂无变更记录</p>
+            </div>
           </div>
 
-          <p class="ped-tip">
-            {{ mode === 'create'
-              ? '人工录入的均价会被标记为「人工核实价」，优先级高于实采价与兜底预估；原始采集凭证不会被删除。'
-              : '只有真正变化的字段才会提交；每次改动都会记录「谁、何时、把哪个字段从什么改成什么」。' }}
-          </p>
-
-          <!-- 单条 POI 的变更历史：评委可就地核对「这条数据怎么来的」 -->
-          <div v-if="mode === 'edit'" class="ped-history">
-            <button class="ped-link" :disabled="historyLoading" @click="toggleHistory">
-              {{ historyOpen ? '收起' : '查看' }}该记录的变更历史{{ history.length ? `（${history.length}）` : '' }}
-            </button>
-            <p v-if="historyError" class="ped-hint err">{{ historyError }}</p>
-            <ul v-if="historyOpen && history.length" class="ped-history-list">
-              <li v-for="h in history" :key="h.id">
-                <span class="ped-h-action" :class="h.action">{{ h.action === 'create' ? '录入' : '编辑' }}</span>
-                <span class="mono">{{ fmtTime(h.created_at) }}</span>
-                <span>{{ h.actor || 'admin' }}<template v-if="h.reason"> · {{ h.reason }}</template></span>
-                <span v-for="c in h.changes" :key="c.field" class="ped-h-change">
-                  {{ c.label }}：{{ c.old == null || c.old === '' ? '空' : c.old }} → {{ c.new == null || c.new === '' ? '空' : c.new }}
-                </span>
-              </li>
-            </ul>
-            <p v-else-if="historyOpen && !history.length && !historyError" class="ped-hint">暂无人工录入 / 编辑记录（可能来自官方 API 或合规采集）。</p>
-          </div>
-        </div>
-
-        <p v-if="conflicted" class="ped-warn" role="status">检测到版本冲突：请关闭抽屉并刷新列表后重新编辑。</p>
-        <footer class="ped-foot">
-          <span class="ped-changed">{{ dirtyKeys.length ? `待保存 ${dirtyKeys.length} 个字段` : '暂无改动' }}</span>
-          <div class="ped-actions">
-            <button v-if="mode === 'edit' && item && item.id" class="ped-btn danger"
-                    :disabled="saving || deactivating" title="停用后可在运营页恢复"
-                    @click="deactivate">{{ deactivating ? '停用中…' : '停用此记录' }}</button>
-            <button class="ped-btn ghost" @click="close">取消</button>
-            <button class="ped-btn primary" :disabled="saving || loadingSchema || conflicted" @click="save">
-              {{ saving ? '保存中…' : (mode === 'create' ? '确认录入' : '保存修改') }}
-            </button>
-          </div>
-        </footer>
-        <p v-if="errorMsg" class="ped-error" role="alert">{{ errorMsg }}</p>
-      </aside>
-    </div>
+          <p v-if="conflicted" class="ped-warn" role="status">检测到版本冲突，请关闭后刷新列表重新编辑。</p>
+          <footer class="ped-foot">
+            <span class="ped-changed">{{ dirtyKeys.length ? `待保存 ${dirtyKeys.length} 项` : '暂无改动' }}</span>
+            <div class="ped-actions">
+              <button v-if="mode === 'edit' && item && item.id" class="ped-btn danger"
+                      :disabled="saving || deactivating" title="停用后可在运营页恢复"
+                      @click="deactivate">{{ deactivating ? '停用中…' : '停用' }}</button>
+              <button class="ped-btn ghost" @click="close">取消</button>
+              <button class="ped-btn primary" :disabled="saving || loadingSchema || conflicted" @click="save">
+                {{ saving ? '保存中…' : (mode === 'create' ? '确认录入' : '保存') }}
+              </button>
+            </div>
+          </footer>
+          <p v-if="errorMsg" class="ped-error" role="alert">{{ errorMsg }}</p>
+        </aside>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 

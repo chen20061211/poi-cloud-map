@@ -284,6 +284,62 @@ table {
   }
 }
 
+/* 通用过渡原语：模态框 / 右侧抽屉 / 悬浮胶囊 / 下拉菜单（遵循 prefers-reduced-motion） */
+.modal-fade-enter-active,
+.modal-fade-leave-active {
+  transition: opacity 0.22s var(--ease-out);
+}
+.modal-fade-enter-active > *,
+.modal-fade-leave-active > * {
+  transition: transform 0.26s var(--ease-spring), opacity 0.22s var(--ease-out);
+}
+.modal-fade-enter-from,
+.modal-fade-leave-to {
+  opacity: 0;
+}
+.modal-fade-enter-from > *,
+.modal-fade-leave-to > * {
+  opacity: 0;
+  transform: translateY(10px) scale(0.975);
+}
+
+.sheet-right-enter-active,
+.sheet-right-leave-active {
+  transition: opacity 0.22s var(--ease-out);
+}
+.sheet-right-enter-active > *,
+.sheet-right-leave-active > * {
+  transition: transform 0.3s var(--ease-spring);
+}
+.sheet-right-enter-from,
+.sheet-right-leave-to {
+  opacity: 0;
+}
+.sheet-right-enter-from > *,
+.sheet-right-leave-to > * {
+  transform: translateX(32px);
+}
+
+.pill-pop-enter-active,
+.pill-pop-leave-active {
+  transition: transform 0.28s var(--ease-bounce), opacity 0.2s var(--ease-out);
+}
+.pill-pop-enter-from,
+.pill-pop-leave-to {
+  opacity: 0;
+  transform: translateY(12px) scale(0.92);
+}
+
+.pop-float-enter-active,
+.pop-float-leave-active {
+  transition: opacity 0.16s var(--ease-out), transform 0.18s var(--ease-spring);
+}
+.pop-float-enter-from,
+.pop-float-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+}
+
 /* 页面淡入动画 */
 @keyframes fade-up {
   from {
@@ -296,7 +352,7 @@ table {
   }
 }
 .fade-up {
-  animation: fade-up 0.35s ease both;
+  animation: fade-up 0.3s var(--ease-out) both;
 }
 
 /* ============ 地图浮层 / 高德 canvas 合成层护栏（2026-11-09） ============
@@ -442,7 +498,15 @@ body > :not(#app) {
   .app > .drawer.drawer-enter-active,
   .app > .drawer.drawer-leave-active,
   .drawer-enter-active,
-  .drawer-leave-active {
+  .drawer-leave-active,
+  .modal-fade-enter-active,
+  .modal-fade-leave-active,
+  .sheet-right-enter-active,
+  .sheet-right-leave-active,
+  .pill-pop-enter-active,
+  .pill-pop-leave-active,
+  .pop-float-enter-active,
+  .pop-float-leave-active {
     transition: none !important;
   }
 

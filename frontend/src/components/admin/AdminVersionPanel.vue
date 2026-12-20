@@ -9,14 +9,12 @@
         <span class="v-time">{{ fmtTime(v.created_at) }}</span>
       </div>
     </div>
-    <p v-if="verLoading" class="state-line" role="status">正在加载版本记录…</p>
+    <p v-if="verLoading" class="state-line" role="status">加载中…</p>
     <div v-else-if="verError" class="state-line err" role="alert">
       <span>{{ verError }}</span>
       <button class="btn btn-ghost" title="重新加载版本记录" @click="reload">重试</button>
     </div>
-    <p v-else-if="!versions.length" class="state-line empty">
-      暂无版本记录：完成一次采集、审核或人工编辑后，这里会记下「哪次操作改了多少条」。
-    </p>
+    <p v-else-if="!versions.length" class="state-line empty">暂无版本记录</p>
   </div>
 </template>
 

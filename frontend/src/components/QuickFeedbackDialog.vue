@@ -1,22 +1,20 @@
 <template>
   <Teleport to="body">
-    <div
-      v-if="open"
-      class="qf-mask"
-      data-overlay
-      role="dialog"
-      aria-modal="true"
-      aria-label="补充网点或反馈纠错"
-      @click.self="close"
-    >
-      <div class="qf-card">
-        <header class="qf-head">
-          <div>
+    <Transition name="modal-fade">
+      <div
+        v-if="open"
+        class="qf-mask"
+        data-overlay
+        role="dialog"
+        aria-modal="true"
+        aria-label="补充网点或反馈纠错"
+        @click.self="close"
+      >
+        <div class="qf-card">
+          <header class="qf-head">
             <h3>反馈与补充</h3>
-            <p>提交后立刻生成回执编号，无需登录即可随时查询审核进度。</p>
-          </div>
-          <button type="button" class="qf-close" aria-label="关闭" @click="close">×</button>
-        </header>
+            <button type="button" class="qf-close" aria-label="关闭" @click="close">×</button>
+          </header>
 
         <div class="qf-tabs" role="tablist" aria-label="反馈模式切换">
           <button
@@ -100,20 +98,16 @@
               class="inp area"
               rows="2"
               maxlength="400"
-              placeholder="可填写大概地址、周边地标或参考均价，方便审核人员核实"
+              placeholder="地址、地标或参考均价"
             ></textarea>
           </label>
 
-          <div class="qf-tip">
-            提交后进入审核队列并生成<strong>回执编号</strong>；审核通过即自动补全真实坐标并上线。如需修改已有记录字段，可在列表页点「纠错 / 补充」。
-          </div>
-
           <footer class="qf-foot">
-            <button type="button" class="link-btn" @click="gotoList">去列表页纠错已有记录 →</button>
+            <button type="button" class="link-btn" @click="gotoList">去列表纠错已有记录 →</button>
             <div class="qf-actions">
               <button type="button" class="btn btn-ghost" @click="close">取消</button>
               <button type="submit" class="btn btn-primary" :disabled="submitting || !poiName.trim()">
-                {{ submitting ? '提交中…' : '提交反馈' }}
+                {{ submitting ? '提交中…' : '提交' }}
               </button>
             </div>
           </footer>
@@ -127,7 +121,7 @@
               class="inp"
               type="number"
               min="1"
-              placeholder="输入回执编号（如 12）查询审核状态"
+              placeholder="输入回执编号查询状态"
               @keyup.enter="queryById"
             />
             <button type="button" class="btn btn-primary" :disabled="checking || !String(lookupId).trim()" @click="queryById">
@@ -145,9 +139,9 @@
 
           <div v-if="receipts.length" class="qf-receipt-list">
             <div class="qr-list-head">
-              <span>本机近期提交（{{ receipts.length }}）</span>
+              <span>近期提交（{{ receipts.length }}）</span>
               <button type="button" class="link-btn" :disabled="checking" @click="refreshAllReceipts">
-                {{ checking ? '刷新中…' : '刷新全部状态' }}
+                {{ checking ? '刷新中…' : '刷新状态' }}
               </button>
             </div>
             <div v-for="r in receipts" :key="r.id" class="qf-receipt-row">
@@ -158,10 +152,11 @@
               </div>
             </div>
           </div>
-          <p v-else class="qf-empty">本机暂无提交记录；可在上方输入回执编号查询进度，或切回「提交新补充」。</p>
+          <p v-else class="qf-empty">暂无提交记录</p>
+        </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 

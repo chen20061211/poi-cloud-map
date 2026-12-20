@@ -27,12 +27,12 @@
           aria-controls="search-drop"
           :aria-activedescendant="searchActiveDescendant"
           :placeholder="ask.enabled
-            ? '说一句话，如：南山区均价5万以下、2000年后的小区'
-            : '搜索地址或名称，如：招商银行 / zs（按 / 快捷聚焦）'"
+            ? '说一句话，如：南山区均价5万以下小区'
+            : '搜索名称或地址'"
           :aria-label="ask.enabled ? '用一句话描述要找的银行或小区' : '按地址或名称搜索点位'"
           :title="ask.enabled
-            ? '按 Enter 解析这句话；解析失败会自动降级，并在结果上方显示系统理解成了什么'
-            : '检索本地已采集的银行与小区：支持名称、地址、银行简称与拼音（zs / zhaos），不调用高德接口'"
+            ? '按 Enter 解析自然语言查询'
+            : '支持名称、地址与拼音首字母检索（按 / 聚焦）'"
           @keydown="onSearchInputKeydown"
           @keyup.enter="runSearch"
           @focus="onSearchFocus"
@@ -61,94 +61,95 @@
         <svg v-if="!locating" class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ locating ? '定位中…' : '我的位置' }}
       </button>
 
-      <!-- 快捷示例胶囊 + 本地搜索历史：输入框聚焦且尚无结果时出现，降低「一句话查」上手门槛 -->
-      <div
-        v-if="quickOpen && !search.keyword.trim() && !search.results.length && !search.error"
-        class="search-quick"
-        role="region"
-        aria-label="快捷示例与搜索历史"
-      >
-        <div class="sq-section">
-          <span class="sq-label">试试一句话查：</span>
-          <div class="sq-chips">
-            <button
-              v-for="q in quickAskExamples"
-              :key="q"
-              type="button"
-              class="sq-chip"
-              @mousedown.prevent="runQuickAsk(q)"
-            >
-              {{ q }}
-            </button>
+      <!-- 快捷示例胶囊 + 本地搜索历史 -->
+      <Transition name="drop-fade">
+        <div
+          v-if="quickOpen && !search.keyword.trim() && !search.results.length && !search.error"
+          class="search-quick"
+          role="region"
+          aria-label="快捷示例与搜索历史"
+        >
+          <div class="sq-section">
+            <span class="sq-label">示例</span>
+            <div class="sq-chips">
+              <button
+                v-for="q in quickAskExamples"
+                :key="q"
+                type="button"
+                class="sq-chip"
+                @mousedown.prevent="runQuickAsk(q)"
+              >
+                {{ q }}
+              </button>
+            </div>
+          </div>
+          <div v-if="searchHistory.length" class="sq-section">
+            <div class="sq-row-head">
+              <span class="sq-label">历史</span>
+              <button type="button" class="sq-clear" @mousedown.prevent="clearHistory">清空</button>
+            </div>
+            <div class="sq-chips">
+              <button
+                v-for="h in searchHistory"
+                :key="h"
+                type="button"
+                class="sq-chip hist"
+                @mousedown.prevent="runHistoryQuery(h)"
+              >
+                {{ h }}
+              </button>
+            </div>
           </div>
         </div>
-        <div v-if="searchHistory.length" class="sq-section">
-          <div class="sq-row-head">
-            <span class="sq-label">最近搜索：</span>
-            <button type="button" class="sq-clear" @mousedown.prevent="clearHistory">清空</button>
-          </div>
-          <div class="sq-chips">
-            <button
-              v-for="h in searchHistory"
-              :key="h"
-              type="button"
-              class="sq-chip hist"
-              @mousedown.prevent="runHistoryQuery(h)"
-            >
-              {{ h }}
-            </button>
-          </div>
-        </div>
-      </div>
+      </Transition>
 
       <!-- 搜索结果候选：点一条即飞到该点位并打开弹窗 -->
-      <ul v-if="search.open && (search.results.length || search.error || askAiAnswerText)" id="search-drop" class="search-drop" role="listbox" aria-label="搜索结果">
-        <!-- 一句话查的「理解结果」：先告诉用户系统听懂了什么，再列结果。
-             这是可解释性最直接的落点——理解错了当场看得见，而不是查出一堆莫名其妙的数据。 -->
-        <li v-if="ask.data" class="ask-interp" role="presentation">
-          <div class="ask-line">
-            <span class="ask-badge" :class="ask.data.source">{{ askStatusText(ask.data) }}</span>
-            <span v-if="askSourceLabel" class="ask-badge ext" :class="ask.data.result_source">{{ askSourceLabel }}</span>
-            <span class="ask-meta">{{ askHint }}<template v-if="askLatency"> · {{ askLatency }}</template></span>
-          </div>
-          <div v-if="askChipList.length" class="ask-chips">
-            <span v-for="c in askChipList" :key="c" class="ask-chip">{{ c }}</span>
-          </div>
-          <div v-if="ask.truncated" class="ask-notes">输入超过 120 字，已按前 120 字查询；缩短问题可获得更精确的理解。</div>
-          <div v-if="askNoteText" class="ask-notes">{{ askNoteText }}</div>
-        </li>
-        <li v-if="askAiAnswerText" class="ask-ai-box" role="presentation">
-          <div class="ask-ai-head">
-            <span class="ask-ai-title">AI 扩展参考</span>
-            <span class="ask-ai-sub">通用知识 / 在线导览，非本地实测入库数据</span>
-          </div>
-          <div class="ask-ai-body">{{ askAiAnswerText }}</div>
-        </li>
-        <li v-if="search.error" class="search-empty">{{ search.error }}</li>
-        <li
-          v-for="(r, idx) in dropView.items"
-          :id="`search-opt-${idx}`"
-          :key="r.type + ':' + (r.id ?? r.poi_id ?? idx)"
-          class="search-item"
-          :class="{ active: idx === searchActiveIdx }"
-          role="option"
-          :aria-selected="idx === searchActiveIdx"
-          tabindex="0"
-          @click="pickResult(r)"
-          @keyup.enter="pickResult(r)"
-        >
-          <span class="s-dot" :class="r.type" aria-hidden="true"></span>
-          <span class="s-name">
-            {{ r.name }}
-            <span v-if="r.online" class="s-online-tag">在线</span>
-          </span>
-          <span class="s-addr">{{ r.address || r.district }}</span>
-          <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
-        </li>
-        <li v-if="dropView.hiddenCount" class="search-more" role="presentation">
-          {{ searchDropHint(dropView.hiddenCount) }}
-        </li>
-      </ul>
+      <Transition name="drop-fade">
+        <ul v-if="search.open && (search.results.length || search.error || askAiAnswerText)" id="search-drop" class="search-drop" role="listbox" aria-label="搜索结果">
+          <li v-if="ask.data" class="ask-interp" role="presentation">
+            <div class="ask-line">
+              <span class="ask-badge" :class="ask.data.source">{{ askStatusText(ask.data) }}</span>
+              <span v-if="askSourceLabel" class="ask-badge ext" :class="ask.data.result_source">{{ askSourceLabel }}</span>
+              <span class="ask-meta">{{ askHint }}<template v-if="askLatency"> · {{ askLatency }}</template></span>
+            </div>
+            <div v-if="askChipList.length" class="ask-chips">
+              <span v-for="c in askChipList" :key="c" class="ask-chip">{{ c }}</span>
+            </div>
+            <div v-if="ask.truncated" class="ask-notes">已按前 120 字查询</div>
+            <div v-if="askNoteText" class="ask-notes">{{ askNoteText }}</div>
+          </li>
+          <li v-if="askAiAnswerText" class="ask-ai-box" role="presentation">
+            <div class="ask-ai-head">
+              <span class="ask-ai-title">AI 参考</span>
+            </div>
+            <div class="ask-ai-body">{{ askAiAnswerText }}</div>
+          </li>
+          <li v-if="search.error" class="search-empty">{{ search.error }}</li>
+          <li
+            v-for="(r, idx) in dropView.items"
+            :id="`search-opt-${idx}`"
+            :key="r.type + ':' + (r.id ?? r.poi_id ?? idx)"
+            class="search-item"
+            :class="{ active: idx === searchActiveIdx }"
+            role="option"
+            :aria-selected="idx === searchActiveIdx"
+            tabindex="0"
+            @click="pickResult(r)"
+            @keyup.enter="pickResult(r)"
+          >
+            <span class="s-dot" :class="r.type" aria-hidden="true"></span>
+            <span class="s-name">
+              {{ r.name }}
+              <span v-if="r.online" class="s-online-tag">在线</span>
+            </span>
+            <span class="s-addr">{{ r.address || r.district }}</span>
+            <span v-if="r.distance != null" class="s-dist">{{ (r.distance / 1000).toFixed(2) }}km</span>
+          </li>
+          <li v-if="dropView.hiddenCount" class="search-more" role="presentation">
+            {{ searchDropHint(dropView.hiddenCount) }}
+          </li>
+        </ul>
+      </Transition>
     </div>
 
     <!-- 图层切换 -->
@@ -188,104 +189,101 @@
         class="layer-btn box"
         :class="{ active: boxing }"
         :aria-pressed="boxing"
-        title="框选评估：在地图上拖动矩形，即时生成片区选址快评与供需诊断"
+        title="框选评估：拖动矩形生成片区选址快评"
         @click="toggleBoxSelect"
       >
-        框选评估
+        <span v-if="boxing" class="tool-pulse" aria-hidden="true"></span>框选评估
       </button>
       <button
         class="layer-btn box"
         :class="{ active: pickingSite }"
         :aria-pressed="pickingSite"
-        title="选点测算：点击地图任意意向位置，即时测算方圆 1km 商圈客群与竞对网点"
+        title="选点测算：点击地图测算 1km 商圈"
         @click="toggleSitePick"
       >
-        {{ pickingSite ? '点击地图选点…' : '选点测算' }}
+        <span v-if="pickingSite" class="tool-pulse" aria-hidden="true"></span>{{ pickingSite ? '点击地图选点…' : '选点测算' }}
       </button>
     </div>
 
-    <!-- 选点测算模式提示 -->
-    <div v-if="pickingSite" class="map-hint" role="status">
-      点击地图选点，测算该位置 1km 商圈（再次点击按钮取消）
-    </div>
-
-    <!-- 框选评估模式提示（G1）：与选点测算同款提示条 + Esc 退出 -->
-    <div v-if="boxing" class="map-hint" role="status">
-      拖动鼠标框选片区，松开即生成选址快评（按 Esc 或再次点击「框选评估」取消）
-    </div>
-
-    <!-- 热力图图例（支持切换：小区均价热力 ↔ 银行网点密度热力，200ms 淡入淡出） -->
-    <Transition name="hm-fade">
-      <div v-if="showHeatmap" class="heatmap-legend">
-      <div class="hm-tabs" role="group" aria-label="热力图维度切换">
-        <button
-          type="button"
-          class="hm-tab"
-          :class="{ on: heatmapMode === 'price' }"
-          @click="setHeatmapMode('price')"
-        >
-          小区均价
-        </button>
-        <button
-          type="button"
-          class="hm-tab"
-          :class="{ on: heatmapMode === 'bank' }"
-          @click="setHeatmapMode('bank')"
-        >
-          银行密度
-        </button>
+    <!-- 选点 / 框选 / 空状态提示 -->
+    <Transition name="chip-fade">
+      <div v-if="pickingSite" class="map-hint" role="status">
+        点击地图选择测算点
       </div>
-      <div class="legend-title">{{ heatmapMode === 'bank' ? '银行网点密度热力图' : '小区均价热力图' }}</div>
-      <div class="legend-bar">
-        <div class="legend-gradient"></div>
+      <div v-else-if="boxing" class="map-hint" role="status">
+        拖动框选评估区域
       </div>
-      <div class="legend-labels">
-        <span>低</span>
-        <span>中</span>
-        <span>高</span>
-      </div>
-      <div class="legend-unit">{{ heatmapMode === 'bank' ? '口径：网点空间聚集度' : '单位：万元/㎡' }}</div>
+      <div v-else-if="mapHint && !pageError && !loading" class="map-hint" role="status">
+        {{ mapHint }}
       </div>
     </Transition>
 
-    <!-- 空状态提示：两个图层全关或区域内暂无数据 -->
-    <div v-if="mapHint && !pageError && !loading" class="map-hint" role="status">
-      {{ mapHint }}
-    </div>
-
-    <!-- 全局错误态：用 Vue 状态渲染，不再使用 innerHTML -->
-    <div v-if="pageError" class="map-error" role="alert">
-      <span class="err-text">{{ pageError }}</span>
-      <button class="mini-btn" title="重新加载" @click="retry">重试</button>
-      <button class="close" aria-label="关闭提示" @click="pageError = ''">×</button>
-    </div>
-
-    <!-- 信息弹窗（自定义；从图钉点开时跟随 marker，从周边列表点开时贴在面板旁） -->
-    <div
-      v-if="popup.visible"
-      ref="popupEl"
-      class="info-popup"
-      :class="{ 'from-panel': popup.anchor === 'panel' }"
-      :style="popup.style"
-      @click.stop
-    >
-      <button class="close" aria-label="关闭弹窗" @click="closePopup">×</button>
-      <!-- 聚合簇：先给信息，不再一点就放大地图 -->
-      <template v-if="popup.type === 'cluster'">
-        <h4>{{ popup.data.title }}</h4>
-        <p class="tag">{{ popup.data.subtitle }}</p>
-        <ul class="cluster-list">
-          <li v-for="(item, i) in popup.data.items" :key="i">
-            <button class="cluster-item" type="button" @click="openPopup(item.type, item.raw)">{{ item.raw.name }}</button>
-          </li>
-        </ul>
-        <p v-if="popup.data.more" class="cluster-more">另有 {{ popup.data.more }} 个点位，可翻页继续查看</p>
-        <div class="cluster-actions">
-          <button class="mini-btn" type="button" :disabled="!popup.data.hasPrev" @click="openClusterPopupPage(popup.data, -1)">上一页</button>
-          <button class="mini-btn" type="button" :disabled="!popup.data.hasNext" @click="openClusterPopupPage(popup.data, 1)">下一页</button>
-          <button class="mini-btn" type="button" @click="zoomIntoCluster(popup.data)">放大查看该区域</button>
+    <!-- 热力图图例（小区均价 ↔ 银行密度） -->
+    <Transition name="hm-fade">
+      <div v-if="showHeatmap" class="heatmap-legend">
+        <div class="hm-tabs" role="group" aria-label="热力图维度切换">
+          <button
+            type="button"
+            class="hm-tab"
+            :class="{ on: heatmapMode === 'price' }"
+            @click="setHeatmapMode('price')"
+          >
+            小区均价
+          </button>
+          <button
+            type="button"
+            class="hm-tab"
+            :class="{ on: heatmapMode === 'bank' }"
+            @click="setHeatmapMode('bank')"
+          >
+            银行密度
+          </button>
         </div>
-      </template>
+        <div class="legend-bar">
+          <div class="legend-gradient"></div>
+        </div>
+        <div class="legend-labels">
+          <span>低</span>
+          <span>{{ heatmapMode === 'bank' ? '聚集度' : '万元/㎡' }}</span>
+          <span>高</span>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 全局错误态 -->
+    <Transition name="chip-fade">
+      <div v-if="pageError" class="map-error" role="alert">
+        <span class="err-text">{{ pageError }}</span>
+        <button class="mini-btn" title="重新加载" @click="retry">重试</button>
+        <button class="close" aria-label="关闭提示" @click="pageError = ''">×</button>
+      </div>
+    </Transition>
+
+    <!-- 信息弹窗 -->
+    <Transition name="popup-pop">
+      <div
+        v-if="popup.visible"
+        ref="popupEl"
+        class="info-popup"
+        :class="{ 'from-panel': popup.anchor === 'panel' }"
+        :style="popup.style"
+        @click.stop
+      >
+        <button class="close" aria-label="关闭弹窗" @click="closePopup">×</button>
+        <template v-if="popup.type === 'cluster'">
+          <h4>{{ popup.data.title }}</h4>
+          <ul class="cluster-list">
+            <li v-for="(item, i) in popup.data.items" :key="i">
+              <button class="cluster-item" type="button" @click="openPopup(item.type, item.raw)">{{ item.raw.name }}</button>
+            </li>
+          </ul>
+          <p v-if="popup.data.more" class="cluster-more">余 {{ popup.data.more }} 项</p>
+          <div class="cluster-actions">
+            <button class="mini-btn" type="button" :disabled="!popup.data.hasPrev" @click="openClusterPopupPage(popup.data, -1)">上一页</button>
+            <button class="mini-btn" type="button" :disabled="!popup.data.hasNext" @click="openClusterPopupPage(popup.data, 1)">下一页</button>
+            <button class="mini-btn" type="button" @click="zoomIntoCluster(popup.data)">放大查看该区域</button>
+          </div>
+        </template>
       <template v-else-if="popup.type === 'bank'">
         <h4>{{ popup.data.name }}</h4>
         <p v-if="popup.anchor === 'panel' && popup.data._nearbyFrom" class="nearby-from">
@@ -356,18 +354,18 @@
                  : '启发式可信度评分，非统计置信度：基于板块基准匹配、配套完整度与真实标注插值'">
             <span class="conf-dots" aria-hidden="true"><i v-for="n in 5" :key="n" :class="{ on: n <= confDots }"></i></span>
             <span class="conf-text">{{ popup.data.price_origin === 'crawled' || popup.data.price_origin === 'user_verified'
-              ? '真实价 · 来源可查' : '参考可信度 ' + Math.round(popup.data.confidence * 100) + '%' }}</span>
+              ? '真实价' : '可信度 ' + Math.round(popup.data.confidence * 100) + '%' }}</span>
           </div>
         </div>
-        <!-- 非深圳城市无小区级均价时：诚实展示城市级参考均价并注明口径与出处，不写冷冰冰的空白 -->
+        <!-- 非深圳城市无小区级均价时：展示城市级参考均价 -->
         <div v-else-if="cityPriceRef" class="price-hero city-ref-hero">
           <div class="price-main">
-            <span class="cityref-prefix">参考城市均价 ≈</span>
+            <span class="cityref-prefix">城市参考 ≈</span>
             <span class="price-num mono">{{ (cityPriceRef.avg_price / 10000).toFixed(2) }}</span>
             <span class="price-unit">万/㎡</span>
           </div>
           <p class="cityref-caption">
-            城市级口径 · 非本小区成交价（{{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}）
+            {{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}
             <a
               v-if="cityPriceRef.source_url"
               :href="cityPriceRef.source_url"
@@ -450,346 +448,342 @@
           <button class="mini-btn" title="复制名称、地址与导航链接" @click="onCopyPopup('bank', popup.data)">复制卡片</button>
         </div>
       </template>
-    </div>
-
-    <!-- 关联查询结果面板：每条名称都是一个按钮，点开对应点位的信息卡（同时只保留一张） -->
-    <div v-if="nearby.visible" ref="nearbyEl" class="nearby-panel" role="region" :aria-label="nearby.title">
-      <div class="nearby-head">
-        <strong>{{ nearby.title }}</strong>
-        <div class="nearby-head-actions">
-          <!-- 折叠只收起列表、保留标题：窄屏上给地图让出空间；点击图钉命中时会自动展开 -->
-          <button
-            class="nearby-toggle"
-            type="button"
-            :aria-expanded="!nearby.collapsed"
-            aria-controls="nearby-list"
-            :title="nearby.collapsed ? '展开周边列表' : '收起周边列表，给地图让出空间'"
-            @click="toggleNearbyCollapse"
-          >{{ nearby.collapsed ? '展开' : '收起' }}</button>
-          <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
-        </div>
       </div>
-      <div id="nearby-list" ref="nearbyListEl" v-show="!nearby.collapsed" class="nearby-list" role="list" aria-label="周边结果列表">
-        <!-- 加载态 -->
-        <p v-if="nearby.loading" class="empty">正在查询周边数据…</p>
-        <!-- 错误态 -->
-        <div v-else-if="nearby.error" class="nearby-error" role="alert">
-          <p>{{ nearby.error }}</p>
-          <button class="mini-btn" title="重新查询" @click="retryNearby">重试</button>
-        </div>
-        <!-- 空态 -->
-        <p v-else-if="!nearby.items.length" class="empty">附近暂时没有找到相关点位，换个点试试吧</p>
-        <!-- 数据列表：点名称看详情；当前展示卡片的那一项高亮；
-             悬停 / 键盘聚焦时强调地图上对应的图钉（图钉被聚合时退化为仅列表高亮） -->
-        <template v-else>
-          <!-- 银行视角：展示周边覆盖社区的客群画像摘要 -->
-          <div v-if="nearby.type === 'bank' && nearbyCommSummary.count" class="nearby-profile" role="note">
-            <div class="np-title">网点覆盖客群摘要（{{ nearbyCommSummary.count }} 个社区）</div>
-            <div class="np-metrics">
-              <span>
-                均价 <b>{{ nearbyCommSummary.avgPrice ? `${formatWan(nearbyCommSummary.avgPrice)} 万/㎡` : '暂无' }}</b>
-              </span>
-              <span v-if="nearbyCommSummary.avgBuiltYear">
-                平均建成 <b>{{ nearbyCommSummary.avgBuiltYear }} 年</b>
-              </span>
-              <span v-if="nearbyCommSummary.nearestM != null">
-                最近 <b>{{ nearbyCommSummary.nearestM }}m</b>
-              </span>
-            </div>
-          </div>
-          <div v-for="item in nearby.items" :key="item.id" class="nearby-row" role="listitem">
+    </Transition>
+
+    <!-- 关联查询结果面板 -->
+    <Transition name="panel-slide">
+      <div v-if="nearby.visible" ref="nearbyEl" class="nearby-panel" role="region" :aria-label="nearby.title">
+        <div class="nearby-head">
+          <strong>{{ nearby.title }}</strong>
+          <div class="nearby-head-actions">
             <button
+              class="nearby-toggle"
               type="button"
-              class="nearby-item is-link"
-              :class="{ active: nearby.activeKey === nearbyItemKey(nearbyItemType(), item) }"
-              :data-link-key="nearbyItemKey(nearbyItemType(), item)"
-              :aria-label="`查看 ${item.name} 的信息`"
-              :title="`查看 ${item.name} 的信息`"
-              @mouseenter="emphasizeNearbyItem(item)"
-              @mouseleave="clearNearbyEmphasis"
-              @focus="emphasizeNearbyItem(item)"
-              @blur="clearNearbyEmphasis"
-              @click.stop="selectNearbyItem(item)"
-            >
-              <span class="n-name"><span class="s-dot" :class="nearbyItemType()" aria-hidden="true"></span>{{ item.name }}</span>
-              <!-- G10：distance 缺失时不再算出 NaNkm，与选点/框选列表同款 v-if 守卫 -->
-              <span v-if="item.distance != null" class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
-            </button>
+              :aria-expanded="!nearby.collapsed"
+              aria-controls="nearby-list"
+              :title="nearby.collapsed ? '展开列表' : '收起列表'"
+              @click="toggleNearbyCollapse"
+            >{{ nearby.collapsed ? '展开' : '收起' }}</button>
+            <button class="close" aria-label="关闭面板" @click="closeNearby">×</button>
           </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- 框选片区选址快评面板 -->
-    <div v-if="box.visible" class="nearby-panel box-panel" role="region" aria-label="片区选址快评">
-      <div class="nearby-head">
-        <strong>片区选址快评（{{ box.count }} 点位）</strong>
-        <div class="nearby-head-actions">
-          <button
-            v-if="!box.loading && !box.error && box.count"
-            type="button"
-            class="nearby-toggle primary"
-            title="保存到左下角「选址方案草稿箱」，方便与其它片区横向对比"
-            @click="saveBoxPlan"
-          >
-            ＋ 存为方案
-          </button>
-          <button
-            v-if="!box.loading && !box.error && box.count"
-            type="button"
-            class="nearby-toggle"
-            title="复制结构化调研简报，可直接粘贴发进工作群或项目协同工具"
-            @click="copyBoxBrief"
-          >
-            复制简报
-          </button>
-          <button
-            v-if="!box.loading && !box.error && box.count"
-            type="button"
-            class="nearby-toggle"
-            title="生成 A4 可打印选址评估单（可另存为 PDF 归档至云盘）"
-            @click="printBoxReport"
-          >
-            打印 PDF
-          </button>
-          <button
-            v-if="!box.loading && !box.error && box.count"
-            type="button"
-            class="nearby-toggle"
-            title="导出当前框选片区的选址快评摘要与点位明细 CSV"
-            @click="exportBoxReport"
-          >
-            CSV
-          </button>
-          <button class="close" aria-label="关闭面板" @click="closeBox">×</button>
         </div>
-      </div>
-      <div class="nearby-list" role="list" aria-label="片区选址快评明细">
-        <p v-if="box.loading" class="empty">正在测算框选片区的网点与社区数据…</p>
-        <template v-else>
-          <div v-if="box.error" class="nearby-error" role="alert">
-            <p>{{ box.error }}</p>
-            <button class="mini-btn" title="重新框选" @click="toggleBoxSelect">重新框选</button>
+        <div id="nearby-list" ref="nearbyListEl" v-show="!nearby.collapsed" class="nearby-list" role="list" aria-label="周边结果列表">
+          <p v-if="nearby.loading" class="empty loading-inline"><span class="spinner" aria-hidden="true"></span>查询中…</p>
+          <div v-else-if="nearby.error" class="nearby-error" role="alert">
+            <p>{{ nearby.error }}</p>
+            <button class="mini-btn" title="重新查询" @click="retryNearby">重试</button>
           </div>
-          <!-- 截断提示独立成 warning，不占用 box.error，已返回的部分结果仍可见 -->
-          <p v-if="box.warning" class="box-warning" role="status">{{ box.warning }}</p>
-          <p v-if="!box.error && !box.count" class="empty">框选范围内没有点位，换个区域试试</p>
-          <template v-if="!box.error && box.count">
-            <div class="site-assess-card" role="region" aria-label="选址供需诊断">
-              <div class="sa-diag-row">
-                <span class="sa-badge" :class="boxSummary.diagnosis.tone">{{ boxSummary.diagnosis.label }}</span>
-                <span class="sa-ratio mono" v-if="boxSummary.communityPerBank != null">
-                  {{ boxSummary.communityPerBank }} 小区/网点
+          <p v-else-if="!nearby.items.length" class="empty">周边暂无数据</p>
+          <template v-else>
+            <div v-if="nearby.type === 'bank' && nearbyCommSummary.count" class="nearby-profile" role="note">
+              <div class="np-title">周边社区（{{ nearbyCommSummary.count }}）</div>
+              <div class="np-metrics">
+                <span>
+                  均价 <b>{{ nearbyCommSummary.avgPrice ? `${formatWan(nearbyCommSummary.avgPrice)} 万/㎡` : '暂无' }}</b>
                 </span>
-              </div>
-              <p class="sa-detail">{{ boxSummary.diagnosis.detail }}</p>
-              <div v-if="boxPotential" class="sa-potential" :class="`lvl-${potentialLevel(boxPotential.total)}`" role="status" :title="boxPotential.formula">
-                <div class="sa-pot-head">
-                  <span class="sa-pot-label">选址潜力分</span>
-                  <span class="sa-pot-num">
-                    <strong class="sa-pot-value">{{ boxPotential.total }}</strong>
-                    <span class="sa-pot-unit">/100</span>
-                  </span>
-                </div>
-                <div class="sa-pot-bar" aria-hidden="true">
-                  <i :style="{ width: `${Math.max(4, boxPotential.total)}%` }"></i>
-                </div>
-                <div class="sa-pot-factors">
-                  <span class="sa-pot-factor"><em>供给</em><b>{{ boxPotential.factors.supply.score }}</b></span>
-                  <span class="sa-pot-factor"><em>消费力</em><b>{{ boxPotential.factors.price.score ?? '重分配' }}</b></span>
-                  <span class="sa-pot-factor"><em>竞对</em><b>{{ boxPotential.factors.competition.score }}</b></span>
-                </div>
-              </div>
-              <div class="sa-kpis">
-                <div class="sa-kpi">
-                  <span>竞对银行</span>
-                  <strong class="mono">{{ boxSummary.bankCount }}<small>家</small></strong>
-                  <em>{{ boxSummary.brandCount }} 品牌</em>
-                </div>
-                <div class="sa-kpi">
-                  <span>覆盖小区</span>
-                  <strong class="mono">{{ boxSummary.communityCount }}<small>个</small></strong>
-                  <em v-if="boxSummary.avgBuiltYear">均 {{ boxSummary.avgBuiltYear }} 年</em>
-                  <em v-else>—</em>
-                </div>
-                <div class="sa-kpi" :class="{ 'is-empty': !boxSummary.avgPrice }">
-                  <span>参考均价</span>
-                  <strong class="mono">{{ boxSummary.avgPrice ? formatWan(boxSummary.avgPrice) : '暂无' }}<small v-if="boxSummary.avgPrice">万</small></strong>
-                  <em v-if="boxSummary.pricedCount">{{ boxSummary.pricedCount }} 个有价</em>
-                  <em v-else>未采集</em>
-                </div>
-              </div>
-              <div v-if="boxSummary.topBrands.length" class="sa-brands">
-                <span class="sa-brands-label">主要竞对 · {{ boxSummary.brandCount }} 个品牌</span>
-                <span class="sa-brands-list">
-                  <span v-for="br in boxSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
-                    {{ br.name }} {{ br.count }}
-                  </span>
-                  <span v-if="boxSummary.brandCount > 3" class="sa-brand-chip more">+{{ boxSummary.brandCount - 3 }} 品牌</span>
+                <span v-if="nearbyCommSummary.avgBuiltYear">
+                  均建 <b>{{ nearbyCommSummary.avgBuiltYear }} 年</b>
+                </span>
+                <span v-if="nearbyCommSummary.nearestM != null">
+                  最近 <b>{{ nearbyCommSummary.nearestM }}m</b>
                 </span>
               </div>
             </div>
-            <div v-if="box.banks.length" class="nearby-group">
-              <span class="ng-bar bank" aria-hidden="true"></span>片区内网点<b>{{ box.banks.length }}</b>
-            </div>
-            <div
-              v-for="b in box.banks"
-              :key="'b' + b.id"
-              class="nearby-item is-link"
-              role="listitem"
-              tabindex="0"
-              :title="`查看 ${b.name} 详情`"
-              @click="openPopup('bank', b)"
-              @keydown.enter="openPopup('bank', b)"
-            >
-              <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
-              <button class="link-btn" title="查看详情" @click.stop="openPopup('bank', b)">详情</button>
-            </div>
-            <div v-if="box.communities.length" class="nearby-group">
-              <span class="ng-bar community" aria-hidden="true"></span>片区内小区<b>{{ box.communities.length }}</b>
-            </div>
-            <div
-              v-for="c in box.communities"
-              :key="'c' + c.id"
-              class="nearby-item is-link"
-              role="listitem"
-              tabindex="0"
-              :title="`查看 ${c.name} 详情`"
-              @click="openPopup('community', c)"
-              @keydown.enter="openPopup('community', c)"
-            >
-              <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
-              <button class="link-btn" title="查看详情" @click.stop="openPopup('community', c)">详情</button>
+            <div v-for="item in nearby.items" :key="item.id" class="nearby-row" role="listitem">
+              <button
+                type="button"
+                class="nearby-item is-link"
+                :class="{ active: nearby.activeKey === nearbyItemKey(nearbyItemType(), item) }"
+                :data-link-key="nearbyItemKey(nearbyItemType(), item)"
+                :aria-label="`查看 ${item.name} 的信息`"
+                :title="`查看 ${item.name} 的信息`"
+                @mouseenter="emphasizeNearbyItem(item)"
+                @mouseleave="clearNearbyEmphasis"
+                @focus="emphasizeNearbyItem(item)"
+                @blur="clearNearbyEmphasis"
+                @click.stop="selectNearbyItem(item)"
+              >
+                <span class="n-name"><span class="s-dot" :class="nearbyItemType()" aria-hidden="true"></span>{{ item.name }}</span>
+                <span v-if="item.distance != null" class="n-dist">{{ (item.distance / 1000).toFixed(2) }}km</span>
+              </button>
             </div>
           </template>
-        </template>
-      </div>
-    </div>
-
-    <!-- 任意选点 1km 商圈测算面板（面向开店/办公/网点选址） -->
-    <div v-if="siteAssess.visible" class="nearby-panel box-panel" role="region" aria-label="意向选点商圈测算">
-      <div class="nearby-head">
-        <strong>选点商圈测算（{{ siteAssess.radius >= 1000 ? `${siteAssess.radius / 1000}km` : `${siteAssess.radius}m` }}）</strong>
-        <div class="nearby-head-actions">
-          <button
-            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
-            type="button"
-            class="nearby-toggle primary"
-            title="保存到左下角「选址方案草稿箱」，方便与其它选点横向对比"
-            @click="savePointPlan"
-          >
-            ＋ 存为方案
-          </button>
-          <button
-            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
-            type="button"
-            class="nearby-toggle"
-            title="复制结构化调研简报，直接发进工作群"
-            @click="copyPointBrief"
-          >
-            复制简报
-          </button>
-          <button
-            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
-            type="button"
-            class="nearby-toggle"
-            title="打印或另存为 A4 PDF 评估单"
-            @click="printPointReport"
-          >
-            打印 PDF
-          </button>
-          <button
-            v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
-            type="button"
-            class="nearby-toggle"
-            title="导出点位明细 CSV"
-            @click="exportPointReport"
-          >
-            CSV
-          </button>
-          <button class="close" aria-label="关闭面板" @click="closeSiteAssess">×</button>
         </div>
       </div>
-      <div class="radius-bar" role="group" aria-label="测算半径切换">
-        <span class="rb-label">测算半径：</span>
-        <button
-          v-for="r in [500, 1000, 2000]"
-          :key="r"
-          type="button"
-          class="rb-chip"
-          :class="{ on: siteAssess.radius === r }"
-          @click="setSiteRadius(r)"
-        >
-          {{ r >= 1000 ? `${r / 1000}km` : `${r}m` }}
-        </button>
-      </div>
-      <div class="nearby-list" role="list" aria-label="选点商圈测算明细">
-        <p v-if="siteAssess.loading" class="empty">正在测算意向位置周边商圈与网点…</p>
-        <template v-else>
-          <div v-if="siteAssess.error" class="nearby-error" role="alert">
-            <p>{{ siteAssess.error }}</p>
-            <button class="mini-btn" @click="toggleSitePick">重新选点</button>
+    </Transition>
+
+    <!-- 框选片区选址快评 / 任意选点商圈测算面板（共用单浮层容器，切换永不重叠） -->
+    <Transition name="panel-slide">
+      <div
+        v-if="box.visible || siteAssess.visible"
+        class="nearby-panel box-panel"
+        role="region"
+        :aria-label="box.visible ? '片区选址快评' : '意向选点商圈测算'"
+      >
+        <template v-if="box.visible">
+          <div class="nearby-head">
+          <strong>片区选址快评（{{ box.count }} 点位）</strong>
+          <div class="nearby-head-actions">
+            <button
+              v-if="!box.loading && !box.error && box.count"
+              type="button"
+              class="nearby-toggle primary"
+              title="保存到选址方案草稿箱"
+              @click="saveBoxPlan"
+            >
+              ＋ 存为方案
+            </button>
+            <button
+              v-if="!box.loading && !box.error && box.count"
+              type="button"
+              class="nearby-toggle"
+              title="复制调研简报"
+              @click="copyBoxBrief"
+            >
+              复制简报
+            </button>
+            <button
+              v-if="!box.loading && !box.error && box.count"
+              type="button"
+              class="nearby-toggle"
+              title="打印或另存为 PDF"
+              @click="printBoxReport"
+            >
+              打印 PDF
+            </button>
+            <button
+              v-if="!box.loading && !box.error && box.count"
+              type="button"
+              class="nearby-toggle"
+              title="导出点位明细 CSV"
+              @click="exportBoxReport"
+            >
+              CSV
+            </button>
+            <button class="close" aria-label="关闭面板" @click="closeBox">×</button>
           </div>
-          <p v-if="siteAssess.warning" class="box-warning" role="status">{{ siteAssess.warning }}</p>
-          <p v-if="!siteAssess.error && !siteAssess.count" class="empty">该半径内暂无已入库银行与小区，可切换更大半径或换个位置</p>
-          <template v-if="!siteAssess.error && siteAssess.count">
-            <div class="site-assess-card" role="region" aria-label="选点供需诊断">
-              <div class="sa-diag-row">
-                <span class="sa-badge" :class="pointSummary.diagnosis.tone">{{ pointSummary.diagnosis.label }}</span>
-                <span class="sa-ratio mono" v-if="pointSummary.communityPerBank != null">
-                  {{ pointSummary.communityPerBank }} 小区/网点
-                </span>
-              </div>
-              <p class="sa-detail">{{ pointSummary.diagnosis.detail }}</p>
-              <div v-if="pointPotential" class="sa-potential" :class="`lvl-${potentialLevel(pointPotential.total)}`" role="status" :title="pointPotential.formula">
-                <div class="sa-pot-head">
-                  <span class="sa-pot-label">选址潜力分</span>
-                  <span class="sa-pot-num">
-                    <strong class="sa-pot-value">{{ pointPotential.total }}</strong>
-                    <span class="sa-pot-unit">/100</span>
+        </div>
+        <div class="nearby-list" role="list" aria-label="片区选址快评明细">
+          <p v-if="box.loading" class="empty loading-inline"><span class="spinner" aria-hidden="true"></span>测算中…</p>
+          <template v-else>
+            <div v-if="box.error" class="nearby-error" role="alert">
+              <p>{{ box.error }}</p>
+              <button class="mini-btn" title="重新框选" @click="toggleBoxSelect">重新框选</button>
+            </div>
+            <p v-if="box.warning" class="box-warning" role="status">{{ box.warning }}</p>
+            <p v-if="!box.error && !box.count" class="empty">区域内暂无点位</p>
+            <template v-if="!box.error && box.count">
+              <div class="site-assess-card" role="region" aria-label="选址供需诊断">
+                <div class="sa-diag-row">
+                  <span class="sa-badge" :class="boxSummary.diagnosis.tone">{{ boxSummary.diagnosis.label }}</span>
+                  <span class="sa-ratio mono" v-if="boxSummary.communityPerBank != null">
+                    {{ boxSummary.communityPerBank }} 小区/网点
                   </span>
                 </div>
-                <div class="sa-pot-bar" aria-hidden="true">
-                  <i :style="{ width: `${Math.max(4, pointPotential.total)}%` }"></i>
+                <div v-if="boxPotential" class="sa-potential" :class="`lvl-${potentialLevel(boxPotential.total)}`" role="status" :title="boxPotential.formula">
+                  <div class="sa-pot-head">
+                    <span class="sa-pot-label">选址潜力分</span>
+                    <span class="sa-pot-num">
+                      <strong class="sa-pot-value">{{ boxPotential.total }}</strong>
+                      <span class="sa-pot-unit">/100</span>
+                    </span>
+                  </div>
+                  <div class="sa-pot-bar" aria-hidden="true">
+                    <i :style="{ width: `${Math.max(4, boxPotential.total)}%` }"></i>
+                  </div>
+                  <div class="sa-pot-factors">
+                    <span class="sa-pot-factor"><em>供给</em><b>{{ boxPotential.factors.supply.score }}</b></span>
+                    <span class="sa-pot-factor"><em>消费力</em><b>{{ boxPotential.factors.price.score ?? '重分配' }}</b></span>
+                    <span class="sa-pot-factor"><em>竞对</em><b>{{ boxPotential.factors.competition.score }}</b></span>
+                  </div>
                 </div>
-                <div class="sa-pot-factors">
-                  <span class="sa-pot-factor"><em>供给</em><b>{{ pointPotential.factors.supply.score }}</b></span>
-                  <span class="sa-pot-factor"><em>消费力</em><b>{{ pointPotential.factors.price.score ?? '重分配' }}</b></span>
-                  <span class="sa-pot-factor"><em>竞对</em><b>{{ pointPotential.factors.competition.score }}</b></span>
+                <div class="sa-kpis">
+                  <div class="sa-kpi">
+                    <span>竞对银行</span>
+                    <strong class="mono">{{ boxSummary.bankCount }}<small>家</small></strong>
+                    <em>{{ boxSummary.brandCount }} 品牌</em>
+                  </div>
+                  <div class="sa-kpi">
+                    <span>覆盖小区</span>
+                    <strong class="mono">{{ boxSummary.communityCount }}<small>个</small></strong>
+                    <em v-if="boxSummary.avgBuiltYear">均 {{ boxSummary.avgBuiltYear }} 年</em>
+                    <em v-else>—</em>
+                  </div>
+                  <div class="sa-kpi" :class="{ 'is-empty': !boxSummary.avgPrice }">
+                    <span>参考均价</span>
+                    <strong class="mono">{{ boxSummary.avgPrice ? formatWan(boxSummary.avgPrice) : '暂无' }}<small v-if="boxSummary.avgPrice">万</small></strong>
+                    <em v-if="boxSummary.pricedCount">{{ boxSummary.pricedCount }} 有价</em>
+                    <em v-else>未采集</em>
+                  </div>
                 </div>
-              </div>
-              <div class="sa-kpis">
-                <div class="sa-kpi">
-                  <span>周边银行</span>
-                  <strong class="mono">{{ pointSummary.bankCount }}<small>家</small></strong>
-                  <em>{{ pointSummary.brandCount }} 品牌</em>
-                </div>
-                <div class="sa-kpi">
-                  <span>周边小区</span>
-                  <strong class="mono">{{ pointSummary.communityCount }}<small>个</small></strong>
-                  <em v-if="pointSummary.avgBuiltYear">均 {{ pointSummary.avgBuiltYear }} 年</em>
-                  <em v-else>—</em>
-                </div>
-                <div class="sa-kpi" :class="{ 'is-empty': !pointSummary.avgPrice }">
-                  <span>客群均价</span>
-                  <strong class="mono">{{ pointSummary.avgPrice ? formatWan(pointSummary.avgPrice) : '暂无' }}<small v-if="pointSummary.avgPrice">万</small></strong>
-                  <em v-if="pointSummary.pricedCount">{{ pointSummary.pricedCount }} 个有价</em>
-                  <em v-else>未采集</em>
-                </div>
-              </div>
-              <div v-if="pointSummary.topBrands.length" class="sa-brands">
-                <span class="sa-brands-label">主要银行 · {{ pointSummary.brandCount }} 个品牌</span>
-                <span class="sa-brands-list">
-                  <span v-for="br in pointSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
-                    {{ br.name }} {{ br.count }}
+                <div v-if="boxSummary.topBrands.length" class="sa-brands">
+                  <span class="sa-brands-list">
+                    <span v-for="br in boxSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
+                      {{ br.name }} {{ br.count }}
+                    </span>
+                    <span v-if="boxSummary.brandCount > 3" class="sa-brand-chip more">+{{ boxSummary.brandCount - 3 }}</span>
                   </span>
-                  <span v-if="pointSummary.brandCount > 3" class="sa-brand-chip more">+{{ pointSummary.brandCount - 3 }} 品牌</span>
-                </span>
+                </div>
               </div>
+              <div v-if="box.banks.length" class="nearby-group">
+                <span class="ng-bar bank" aria-hidden="true"></span>网点<b>{{ box.banks.length }}</b>
+              </div>
+              <div
+                v-for="b in box.banks"
+                :key="'b' + b.id"
+                class="nearby-item is-link"
+                role="listitem"
+                tabindex="0"
+                :title="`查看 ${b.name} 详情`"
+                @click="openPopup('bank', b)"
+                @keydown.enter="openPopup('bank', b)"
+              >
+                <span class="n-name"><span class="s-dot bank" aria-hidden="true"></span>{{ b.name }}</span>
+                <button class="link-btn" title="查看详情" @click.stop="openPopup('bank', b)">详情</button>
+              </div>
+              <div v-if="box.communities.length" class="nearby-group">
+                <span class="ng-bar community" aria-hidden="true"></span>小区<b>{{ box.communities.length }}</b>
+              </div>
+              <div
+                v-for="c in box.communities"
+                :key="'c' + c.id"
+                class="nearby-item is-link"
+                role="listitem"
+                tabindex="0"
+                :title="`查看 ${c.name} 详情`"
+                @click="openPopup('community', c)"
+                @keydown.enter="openPopup('community', c)"
+              >
+                <span class="n-name"><span class="s-dot community" aria-hidden="true"></span>{{ c.name }}</span>
+                <button class="link-btn" title="查看详情" @click.stop="openPopup('community', c)">详情</button>
+              </div>
+            </template>
+          </template>
+        </div>
+        </template>
+
+        <!-- 任意选点商圈测算面板 -->
+        <template v-else>
+          <div class="nearby-head">
+          <strong>选点商圈测算（{{ siteAssess.radius >= 1000 ? `${siteAssess.radius / 1000}km` : `${siteAssess.radius}m` }}）</strong>
+          <div class="nearby-head-actions">
+            <button
+              v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+              type="button"
+              class="nearby-toggle primary"
+              title="保存到选址方案草稿箱"
+              @click="savePointPlan"
+            >
+              ＋ 存为方案
+            </button>
+            <button
+              v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+              type="button"
+              class="nearby-toggle"
+              title="复制调研简报"
+              @click="copyPointBrief"
+            >
+              复制简报
+            </button>
+            <button
+              v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+              type="button"
+              class="nearby-toggle"
+              title="打印或另存为 PDF"
+              @click="printPointReport"
+            >
+              打印 PDF
+            </button>
+            <button
+              v-if="!siteAssess.loading && !siteAssess.error && siteAssess.count"
+              type="button"
+              class="nearby-toggle"
+              title="导出点位明细 CSV"
+              @click="exportPointReport"
+            >
+              CSV
+            </button>
+            <button class="close" aria-label="关闭面板" @click="closeSiteAssess">×</button>
+          </div>
+        </div>
+        <div class="radius-bar" role="group" aria-label="测算半径切换">
+          <button
+            v-for="r in [500, 1000, 2000]"
+            :key="r"
+            type="button"
+            class="rb-chip"
+            :class="{ on: siteAssess.radius === r }"
+            @click="setSiteRadius(r)"
+          >
+            {{ r >= 1000 ? `${r / 1000}km` : `${r}m` }}
+          </button>
+        </div>
+        <div class="nearby-list" role="list" aria-label="选点商圈测算明细">
+          <p v-if="siteAssess.loading" class="empty loading-inline"><span class="spinner" aria-hidden="true"></span>测算中…</p>
+          <template v-else>
+            <div v-if="siteAssess.error" class="nearby-error" role="alert">
+              <p>{{ siteAssess.error }}</p>
+              <button class="mini-btn" @click="toggleSitePick">重新选点</button>
             </div>
-            <div v-if="siteAssess.banks.length" class="nearby-group">
-              <span class="ng-bar bank" aria-hidden="true"></span>周边网点<b>{{ siteAssess.banks.length }}</b>
-            </div>
+            <p v-if="siteAssess.warning" class="box-warning" role="status">{{ siteAssess.warning }}</p>
+            <p v-if="!siteAssess.error && !siteAssess.count" class="empty">当前半径内暂无点位</p>
+            <template v-if="!siteAssess.error && siteAssess.count">
+              <div class="site-assess-card" role="region" aria-label="选点供需诊断">
+                <div class="sa-diag-row">
+                  <span class="sa-badge" :class="pointSummary.diagnosis.tone">{{ pointSummary.diagnosis.label }}</span>
+                  <span class="sa-ratio mono" v-if="pointSummary.communityPerBank != null">
+                    {{ pointSummary.communityPerBank }} 小区/网点
+                  </span>
+                </div>
+                <div v-if="pointPotential" class="sa-potential" :class="`lvl-${potentialLevel(pointPotential.total)}`" role="status" :title="pointPotential.formula">
+                  <div class="sa-pot-head">
+                    <span class="sa-pot-label">选址潜力分</span>
+                    <span class="sa-pot-num">
+                      <strong class="sa-pot-value">{{ pointPotential.total }}</strong>
+                      <span class="sa-pot-unit">/100</span>
+                    </span>
+                  </div>
+                  <div class="sa-pot-bar" aria-hidden="true">
+                    <i :style="{ width: `${Math.max(4, pointPotential.total)}%` }"></i>
+                  </div>
+                  <div class="sa-pot-factors">
+                    <span class="sa-pot-factor"><em>供给</em><b>{{ pointPotential.factors.supply.score }}</b></span>
+                    <span class="sa-pot-factor"><em>消费力</em><b>{{ pointPotential.factors.price.score ?? '重分配' }}</b></span>
+                    <span class="sa-pot-factor"><em>竞对</em><b>{{ pointPotential.factors.competition.score }}</b></span>
+                  </div>
+                </div>
+                <div class="sa-kpis">
+                  <div class="sa-kpi">
+                    <span>周边银行</span>
+                    <strong class="mono">{{ pointSummary.bankCount }}<small>家</small></strong>
+                    <em>{{ pointSummary.brandCount }} 品牌</em>
+                  </div>
+                  <div class="sa-kpi">
+                    <span>周边小区</span>
+                    <strong class="mono">{{ pointSummary.communityCount }}<small>个</small></strong>
+                    <em v-if="pointSummary.avgBuiltYear">均 {{ pointSummary.avgBuiltYear }} 年</em>
+                    <em v-else>—</em>
+                  </div>
+                  <div class="sa-kpi" :class="{ 'is-empty': !pointSummary.avgPrice }">
+                    <span>客群均价</span>
+                    <strong class="mono">{{ pointSummary.avgPrice ? formatWan(pointSummary.avgPrice) : '暂无' }}<small v-if="pointSummary.avgPrice">万</small></strong>
+                    <em v-if="pointSummary.pricedCount">{{ pointSummary.pricedCount }} 有价</em>
+                    <em v-else>未采集</em>
+                  </div>
+                </div>
+                <div v-if="pointSummary.topBrands.length" class="sa-brands">
+                  <span class="sa-brands-list">
+                    <span v-for="br in pointSummary.topBrands.slice(0, 3)" :key="br.name" class="sa-brand-chip">
+                      {{ br.name }} {{ br.count }}
+                    </span>
+                    <span v-if="pointSummary.brandCount > 3" class="sa-brand-chip more">+{{ pointSummary.brandCount - 3 }}</span>
+                  </span>
+                </div>
+              </div>
+              <div v-if="siteAssess.banks.length" class="nearby-group">
+                <span class="ng-bar bank" aria-hidden="true"></span>网点<b>{{ siteAssess.banks.length }}</b>
+              </div>
             <div
               v-for="b in siteAssess.banks"
               :key="'pb' + b.id"
@@ -805,7 +799,7 @@
               <button class="link-btn" title="查看详情" @click.stop="openPopup('bank', b)">详情</button>
             </div>
             <div v-if="siteAssess.communities.length" class="nearby-group">
-              <span class="ng-bar community" aria-hidden="true"></span>周边小区<b>{{ siteAssess.communities.length }}</b>
+              <span class="ng-bar community" aria-hidden="true"></span>小区<b>{{ siteAssess.communities.length }}</b>
             </div>
             <div
               v-for="c in siteAssess.communities"
@@ -824,55 +818,57 @@
           </template>
         </template>
       </div>
+        </template>
+      </div>
+    </Transition>
+
+    <!-- 加载态：只在地图 JS 初始化时全屏遮罩 -->
+    <div v-if="loading" class="loading-mask" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>地图加载中…
     </div>
 
-    <!-- 加载态：只在地图 JS 初始化时全屏遮罩；点位更新走右上角非阻塞 chip，
-         地图与已有点位保持可交互（拖动缩放本就走本地索引渲染，无遮罩无网络请求） -->
-    <div v-if="loading" class="loading-mask" role="status" aria-live="polite">加载中…</div>
+    <!-- 非阻塞更新提示 -->
+    <Transition name="chip-fade">
+      <div v-if="updating && !box.visible && !siteAssess.visible" class="update-chip" role="status" aria-live="polite">
+        <span class="chip-spinner" aria-hidden="true"></span>更新点位…
+      </div>
+    </Transition>
 
-    <!-- 非阻塞更新提示：补拉图层 / 切回页面协商校验时出现 -->
-    <!-- G12：框选/选点面板打开时隐藏——chip 与面板同在 top:112px 右沿，面板会盖住它 -->
-    <div v-if="updating && !box.visible && !siteAssess.visible" class="update-chip" role="status" aria-live="polite">
-      <span class="chip-spinner" aria-hidden="true"></span>正在更新点位…
-    </div>
-
-    <!-- 视野读数：中心坐标 + 缩放级别 + 已载入点位数 -->
+    <!-- 视野读数：缩放级别 + 已载入点位数 -->
     <div class="map-readout mono" aria-hidden="true">
-      <span>{{ view.lng.toFixed(4) }}°E</span>
-      <span>{{ view.lat.toFixed(4) }}°N</span>
       <span class="z">Z{{ view.zoom }}</span>
       <span class="cnt"><i class="d bank"></i>{{ counts.bank }} <i class="d comm"></i>{{ counts.community }}</span>
-      <span v-if="lodThinned" class="lod-chip">代表点 · 放大看全量</span>
+      <span v-if="lodThinned" class="lod-chip">代表点</span>
     </div>
 
-    <!-- 右下角底图风格切换器：折叠胶囊 + 向上展开菜单，紧邻缩放滑块 -->
+    <!-- 右下角底图风格切换器 -->
     <div ref="basemapEl" class="basemap-dock">
-      <div
-        v-if="basemapMenuOpen"
-        class="basemap-pop"
-        role="group"
-        aria-label="底图风格切换"
-      >
-        <div class="bm-pop-title">底图风格</div>
-        <button
-          v-for="opt in BASEMAP_OPTIONS"
-          :key="opt.key"
-          type="button"
-          class="bm-opt"
-          :class="{ on: basemapStyle === opt.key }"
-          :aria-pressed="basemapStyle === opt.key"
-          @click="pickBasemapStyle(opt.key)"
+      <Transition name="pop-up">
+        <div
+          v-if="basemapMenuOpen"
+          class="basemap-pop"
+          role="group"
+          aria-label="底图风格切换"
         >
-          <span class="bm-swatch" :class="'sw-' + opt.key" aria-hidden="true"></span>
-          <span class="bm-opt-text">
-            <strong>{{ opt.label }}</strong>
-            <small>{{ opt.desc }}</small>
-          </span>
-          <svg v-if="basemapStyle === opt.key" class="bm-check" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </div>
+          <button
+            v-for="opt in BASEMAP_OPTIONS"
+            :key="opt.key"
+            type="button"
+            class="bm-opt"
+            :class="{ on: basemapStyle === opt.key }"
+            :aria-pressed="basemapStyle === opt.key"
+            @click="pickBasemapStyle(opt.key)"
+          >
+            <span class="bm-swatch" :class="'sw-' + opt.key" aria-hidden="true"></span>
+            <span class="bm-opt-text">
+              <strong>{{ opt.label }}</strong>
+            </span>
+            <svg v-if="basemapStyle === opt.key" class="bm-check" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </Transition>
       <button
         type="button"
         class="basemap-trigger"
@@ -881,7 +877,7 @@
         aria-haspopup="true"
         aria-label="切换底图风格"
         title="切换地图底图风格（浅色 / 标准 / 卫星）"
-        @click.stop="basemapMenuOpen = !basemapMenuOpen"
+        @click.stop="toggleBasemapMenu"
       >
         <svg class="bm-ico" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 3 3 8l9 5 9-5-9-5ZM3 13l9 5 9-5M3 17.5l9 5 9-5" />
@@ -1041,15 +1037,22 @@ const hasAdminToken = ref(!!getAdminToken())
 const quickOpen = ref(false)
 const searchInpEl = ref(null)
 const BASEMAP_OPTIONS = [
-  { key: 'light', label: '浅色', desc: '素雅底图 · 突出点位热力' },
-  { key: 'normal', label: '标准', desc: '高德常规 · 完整路网地标' },
-  { key: 'satellite', label: '卫星', desc: '航拍影像 · 叠加路网标注' },
+  { key: 'light', label: '浅色' },
+  { key: 'normal', label: '标准' },
+  { key: 'satellite', label: '卫星' },
 ]
 const basemapMenuOpen = ref(false)
 const basemapEl = ref(null)
 const currentBasemapLabel = computed(
   () => BASEMAP_OPTIONS.find((o) => o.key === basemapStyle.value)?.label || '浅色',
 )
+function toggleBasemapMenu() {
+  basemapMenuOpen.value = !basemapMenuOpen.value
+  if (basemapMenuOpen.value) {
+    quickOpen.value = false
+    search.open = false
+  }
+}
 function pickBasemapStyle(mode) {
   setBasemapStyle(mode)
   basemapMenuOpen.value = false
@@ -1280,6 +1283,7 @@ const quickAskExamples = computed(() => {
 })
 
 function onSearchFocus() {
+  basemapMenuOpen.value = false
   search.open = search.results.length > 0 || !!search.error
   quickOpen.value = true
 }

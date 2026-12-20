@@ -3,15 +3,12 @@
     <div class="panel-title-row">
       <h4>人工录入 / 直接编辑记录</h4>
       <div class="panel-title-actions">
-        <button class="btn btn-ghost" :disabled="exportingEdits" title="导出字段级变更审计 CSV（含操作者与改前改后）" @click="exportEdits">
-          {{ exportingEdits ? '导出中…' : '导出变更记录 CSV' }}
+        <button class="btn btn-ghost" :disabled="exportingEdits" title="导出字段级变更审计 CSV" @click="exportEdits">
+          {{ exportingEdits ? '导出中…' : '导出 CSV' }}
         </button>
-        <button class="btn btn-ghost" :disabled="editLoading" title="重新加载变更记录" @click="reload">刷新</button>
+        <button class="btn btn-ghost" :disabled="editLoading" title="刷新" @click="reload">刷新</button>
       </div>
     </div>
-    <p class="hint">
-      「列表查询」页的每条记录都可人工录入或直接编辑。这里按时间倒序列出逐字段改动（改前 → 改后）、操作者与说明；合规采集的原始价格凭证另见「房价采集」控制台。
-    </p>
     <div v-if="editLogs.length" class="edit-log" role="list" aria-label="人工录入与编辑记录">
       <div v-for="e in editLogs" :key="e.id" class="edit-row" role="listitem">
         <div class="edit-row-head">
@@ -29,12 +26,12 @@
         <p v-if="e.reason" class="e-reason">说明：{{ e.reason }}</p>
       </div>
     </div>
-    <p v-if="editLoading" class="state-line" role="status">正在加载变更记录…</p>
+    <p v-if="editLoading" class="state-line" role="status">加载中…</p>
     <div v-else-if="editError" class="state-line err" role="alert">
       <span>{{ editError }}</span>
       <button class="btn btn-ghost" title="重新加载变更记录" @click="reload">重试</button>
     </div>
-    <p v-else-if="!editLogs.length" class="state-line empty">暂无人工录入 / 编辑记录，可到「列表查询」页试一次</p>
+    <p v-else-if="!editLogs.length" class="state-line empty">暂无编辑记录</p>
   </div>
 </template>
 

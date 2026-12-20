@@ -2,19 +2,15 @@
   <!-- 全局采集配置（落库 · 热更新）：改完下一次抓取 / 下一轮定时调度即生效 -->
   <div class="global-cfg">
     <div class="gc-head">
-      <h5>全局采集配置（落库 · 热更新）</h5>
-      <span v-if="cfgUpdatedAt" class="gc-stamp">上次更新 {{ fmtStamp(cfgUpdatedAt) }}</span>
-      <button class="btn btn-ghost" :disabled="cfgLoading" title="重新从服务端读取当前生效值" @click="reload">
+      <h5>全局采集配置</h5>
+      <span v-if="cfgUpdatedAt" class="gc-stamp">{{ fmtStamp(cfgUpdatedAt) }}</span>
+      <button class="btn btn-ghost" :disabled="cfgLoading" title="重新读取配置" @click="reload">
         {{ cfgLoading ? '读取中…' : '重新读取' }}
       </button>
-      <button class="btn btn-primary" :disabled="cfgSaving || !cfgFieldKeys.length" title="写入数据库，下一次抓取即生效，无需重启容器" @click="saveCrawlConfig">
-        {{ cfgSaving ? '保存中…' : '保存并生效' }}
+      <button class="btn btn-primary" :disabled="cfgSaving || !cfgFieldKeys.length" title="保存并生效" @click="saveCrawlConfig">
+        {{ cfgSaving ? '保存中…' : '保存' }}
       </button>
     </div>
-    <p class="hint">
-      这些是<strong>全站生效</strong>的护栏与周期，写入数据库后<strong>下一次抓取 / 下一轮定时调度立即生效</strong>，不需要重启容器。
-      接口只能把护栏调得<strong>更保守</strong>：白名单只能收窄，间隔只能更慢，页数 / 体积 / 超时只能更小。
-    </p>
     <div v-if="cfgFieldKeys.length" class="crawl-config">
       <label v-for="key in cfgFieldKeys" :key="key" class="cfg-item" :class="{ 'cfg-wide': cfgFields[key].type === 'str' }">
         <span>{{ cfgFields[key].label }}<template v-if="cfgFields[key].unit">（{{ cfgFields[key].unit }}）</template></span>
@@ -30,7 +26,7 @@
         />
       </label>
     </div>
-    <p v-else-if="!cfgLoading" class="state-line empty">配置字段加载失败或为空，可用「重新读取」重试。</p>
+    <p v-else-if="!cfgLoading" class="state-line empty">暂无配置项</p>
     <ul v-if="cfgRejected.length" class="gc-rejected" role="alert">
       <li v-for="(item, i) in cfgRejected" :key="i"><strong>{{ item.key }}</strong>：{{ item.reason }}</li>
     </ul>

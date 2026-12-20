@@ -1,44 +1,42 @@
 <template>
   <Teleport to="body">
-    <!-- 左下角方案草稿箱悬浮胶囊：有保存的选址方案时常驻可见；若候选对比胶囊同在左下角则自动上移避让 -->
-    <div
-      v-if="sitePlans.length && !planDrawerOpen"
-      class="sp-pill"
-      :class="{ stacked: compareList.length && !compareOpen }"
-      data-overlay
-      role="region"
-      aria-label="选址方案草稿箱"
-    >
-      <span class="sp-count">方案草稿箱 {{ sitePlans.length }}/{{ MAX_SITE_PLANS }}</span>
-      <button type="button" class="btn btn-primary sp-go" @click="planDrawerOpen = true">对比方案</button>
-      <button type="button" class="sp-clear" title="清空已保存方案" @click="clearPlans">清空</button>
-    </div>
+    <!-- 左下角方案草稿箱悬浮胶囊 -->
+    <Transition name="pill-pop">
+      <div
+        v-if="sitePlans.length && !planDrawerOpen"
+        class="sp-pill"
+        :class="{ stacked: compareList.length && !compareOpen }"
+        data-overlay
+        role="region"
+        aria-label="选址方案草稿箱"
+      >
+        <span class="sp-count">方案草稿箱 {{ sitePlans.length }}/{{ MAX_SITE_PLANS }}</span>
+        <button type="button" class="btn btn-primary sp-go" @click="openPlans">对比方案</button>
+        <button type="button" class="sp-clear" title="清空已保存方案" @click="clearPlans">清空</button>
+      </div>
+    </Transition>
 
     <!-- 选址方案对比弹窗 -->
-    <div
-      v-if="planDrawerOpen"
-      class="sp-mask"
-      data-overlay
-      role="dialog"
-      aria-modal="true"
-      aria-label="选址方案草稿箱对比"
-      @click.self="planDrawerOpen = false"
-    >
-      <div class="sp-card">
-        <header class="sp-head">
-          <div>
+    <Transition name="modal-fade">
+      <div
+        v-if="planDrawerOpen"
+        class="sp-mask"
+        data-overlay
+        role="dialog"
+        aria-modal="true"
+        aria-label="选址方案草稿箱对比"
+        @click.self="planDrawerOpen = false"
+      >
+        <div class="sp-card">
+          <header class="sp-head">
             <h3>选址方案草稿箱（{{ sitePlans.length }}/{{ MAX_SITE_PLANS }}）</h3>
-            <p>跨选点测算与框选评估的候选区域横向对比，点击「地图重现」可飞回现场画圈复核。</p>
-          </div>
-          <div class="sp-head-actions">
-            <button type="button" class="btn btn-ghost" @click="clearPlans">清空</button>
-            <button type="button" class="sp-close" aria-label="关闭方案对比" @click="planDrawerOpen = false">×</button>
-          </div>
-        </header>
+            <div class="sp-head-actions">
+              <button type="button" class="btn btn-ghost" @click="clearPlans">清空</button>
+              <button type="button" class="sp-close" aria-label="关闭方案对比" @click="planDrawerOpen = false">×</button>
+            </div>
+          </header>
 
-        <div v-if="!sitePlans.length" class="sp-empty">
-          暂无保存的选址方案：在地图使用「选点测算」或「框选评估」后，点击「＋ 存为方案」即可加入此处对比。
-        </div>
+          <div v-if="!sitePlans.length" class="sp-empty">暂无保存方案</div>
 
         <div v-else class="sp-grid">
           <div
@@ -85,14 +83,15 @@
           </div>
         </div>
 
-        <AiSiteReportCard
-          v-if="sitePlans.length"
-          :plans="sitePlans"
-          :city="currentCity"
-          :mode="sitePlans.length > 1 ? 'compare' : 'single'"
-        />
+          <AiSiteReportCard
+            v-if="sitePlans.length"
+            :plans="sitePlans"
+            :city="currentCity"
+            :mode="sitePlans.length > 1 ? 'compare' : 'single'"
+          />
+        </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -107,6 +106,11 @@ import AiSiteReportCard from './AiSiteReportCard.vue'
 const { currentCity } = useCity()
 const { compareList, compareOpen } = useFavorites()
 const { sitePlans, planDrawerOpen, MAX_SITE_PLANS, removePlan, clearPlans } = useSitePlans()
+
+function openPlans() {
+  compareOpen.value = false
+  planDrawerOpen.value = true
+}
 
 const bestPlanId = computed(() => {
   const scored = sitePlans.value.filter((p) => Number.isFinite(p.potentialScore))

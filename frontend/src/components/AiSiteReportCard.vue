@@ -1,16 +1,17 @@
 <template>
-  <section class="ai-card" aria-label="AI 选址研报">
+  <section class="ai-card" :class="{ streaming }" aria-label="AI 选址研报">
+    <div v-if="streaming" class="ai-stream-bar" aria-hidden="true"><i></i></div>
     <header class="ai-head">
       <div class="ai-title-wrap">
         <span class="ai-orb" :class="{ active: streaming }" aria-hidden="true">✦</span>
-        <div>
-          <h4>DeepSeek AI 选址研报</h4>
-          <p>严格基于当前方案真实空间指标流式生成，无密钥时自动降级本地规则简报</p>
-        </div>
+        <h4>AI 选址研报</h4>
+        <span v-if="streaming" class="ai-live-pill" role="status" aria-live="polite">
+          <span class="ai-live-dot" aria-hidden="true"></span>{{ streamStageLabel }}
+        </span>
       </div>
 
       <div class="ai-controls">
-        <label class="think-switch" title="开启 DeepSeek 深度思考链（thinking），展示推理过程">
+        <label class="think-switch" title="开启深度思考推理过程">
           <input v-model="enableThinking" type="checkbox" :disabled="streaming" />
           <span class="sw-track" aria-hidden="true"><i class="sw-thumb"></i></span>
           <span class="sw-label">深度思考</span>
@@ -23,7 +24,7 @@
           :disabled="!plans.length"
           @click="generate(false)"
         >
-          {{ content ? '重新生成' : '生成 AI 研报' }}
+          {{ content ? '重新生成' : '生成研报' }}
         </button>
         <button
           v-else
@@ -31,7 +32,7 @@
           class="btn btn-ghost ai-stop"
           @click="stopStream"
         >
-          停止生成
+          停止
         </button>
       </div>
     </header>
@@ -57,29 +58,36 @@
     <div v-if="errorMsg" class="ai-err" role="alert">{{ errorMsg }}</div>
 
     <!-- DeepSeek 深度思考链折叠区 -->
-    <div v-if="thinking" class="ai-think-box">
-      <button
-        type="button"
-        class="ai-think-toggle"
-        :aria-expanded="thinkOpen"
-        @click="thinkOpen = !thinkOpen"
-      >
-        <span class="think-dot" :class="{ spinning: streaming && !content }" aria-hidden="true"></span>
-        <span>{{ streaming && !content ? 'DeepSeek 正在深度推理…' : '已展开 AI 思考过程' }}</span>
-        <span class="think-chevron" :class="{ open: thinkOpen }" aria-hidden="true">›</span>
-      </button>
-      <div v-if="thinkOpen" class="ai-think-body">{{ thinking }}</div>
-    </div>
+    <Transition name="ai-reveal">
+      <div v-if="thinking" class="ai-think-box">
+        <button
+          type="button"
+          class="ai-think-toggle"
+          :aria-expanded="thinkOpen"
+          @click="thinkOpen = !thinkOpen"
+        >
+          <span class="think-dot" :class="{ spinning: streaming && !content }" aria-hidden="true"></span>
+          <span>{{ streaming && !content ? '深度推理中…' : '思考过程' }}</span>
+          <span class="think-chevron" :class="{ open: thinkOpen }" aria-hidden="true">›</span>
+        </button>
+        <div v-if="thinkOpen" class="ai-think-body">{{ thinking }}</div>
+      </div>
+    </Transition>
 
     <!-- 流式研报正文 -->
-    <div v-if="content || streaming" class="ai-body">
-      <pre class="ai-pre">{{ content }}<span v-if="streaming" class="ai-cursor" aria-hidden="true"></span></pre>
-    </div>
+    <Transition name="ai-reveal">
+      <div v-if="content || streaming" class="ai-body">
+        <p v-if="streaming && !content && !thinking" class="ai-placeholder">
+          <span class="spinner" aria-hidden="true"></span>正在连接模型并分析方案指标…
+        </p>
+        <pre v-else class="ai-pre">{{ content }}<span v-if="streaming" class="ai-cursor" aria-hidden="true"></span></pre>
+      </div>
+    </Transition>
   </section>
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { streamAiSiteReport } from '../api/poi.js'
 
 const props = defineProps({
@@ -97,6 +105,13 @@ const meta = ref(null)
 const elapsedMs = ref(null)
 const errorMsg = ref('')
 const copied = ref(false)
+
+const streamStageLabel = computed(() => {
+  if (!streaming.value) return ''
+  if (content.value) return '生成中…'
+  if (thinking.value) return '推理中…'
+  return '连接中…'
+})
 
 let controller = null
 let copyTimer = null
@@ -200,12 +215,75 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .ai-card {
+  position: relative;
+  overflow: hidden;
   margin-top: 16px;
-  padding: 15px 16px;
+  padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid rgba(37, 99, 235, 0.16);
   background: linear-gradient(180deg, rgba(248, 250, 255, 0.96) 0%, #ffffff 100%);
   box-shadow: var(--highlight-inset), var(--shadow-1);
+  transition: border-color 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out);
+}
+.ai-card.streaming {
+  border-color: rgba(37, 99, 235, 0.36);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.08), var(--shadow-1);
+}
+.ai-stream-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: rgba(37, 99, 235, 0.1);
+  overflow: hidden;
+}
+.ai-stream-bar i {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #2563eb, #7c3aed, #0d9488, transparent);
+  animation: ai-sweep 1.35s ease-in-out infinite;
+}
+@keyframes ai-sweep {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(280%); }
+}
+.ai-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--brand-50);
+}
+.ai-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: orb-glow 1.1s ease-in-out infinite;
+}
+.ai-placeholder {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--t3);
+}
+.ai-reveal-enter-active,
+.ai-reveal-leave-active {
+  transition: opacity 0.2s var(--ease-out), transform 0.22s var(--ease-spring);
+}
+.ai-reveal-enter-from,
+.ai-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 .ai-head {
   display: flex;

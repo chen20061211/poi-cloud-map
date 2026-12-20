@@ -14,7 +14,6 @@
         </div>
         <div class="brand-text">
           <h1>POI 云图</h1>
-          <p>银行·小区空间情报与选址工作台</p>
         </div>
         <select
           class="city-sel"
@@ -63,12 +62,12 @@
       </nav>
 
       <div class="top-right">
-        <button
-          type="button"
-          class="top-pill feedback-pill"
-          title="提交网点变动或小区信息纠错补充（无需管理口令）"
-          @click="feedbackOpen = true"
-        >
+          <button
+            type="button"
+            class="top-pill feedback-pill"
+            title="提交网点变动或小区信息纠错补充"
+            @click="openFeedbackDialog"
+          >
           <svg class="pill-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
           </svg>
@@ -97,7 +96,7 @@
           </button>
           <transition name="pop-fade">
             <div v-if="statusOpen" class="status-pop">
-              <p class="pop-title">数据源状态与合规链路</p>
+              <p class="pop-title">数据源状态</p>
               <div v-for="p in dataSources" :key="p.key" class="platform-row">
                 <span class="p-dot" :style="{ '--pc': p.color }"></span>
                 <span class="p-name">{{ p.name }}</span>
@@ -112,7 +111,6 @@
             </div>
           </transition>
         </div>
-        <span class="date-chip">{{ today }}</span>
       </div>
     </header>
 
@@ -120,10 +118,7 @@
     <transition name="drawer">
       <section v-if="active !== 'map'" class="drawer" :aria-label="current.name">
         <header class="drawer-head">
-          <div>
-            <h2>{{ current.name }}</h2>
-            <p>{{ current.desc }}</p>
-          </div>
+          <h2>{{ current.name }}</h2>
           <button class="close" aria-label="返回地图" title="返回地图" @click="active = 'map'">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
@@ -133,13 +128,17 @@
         <div class="drawer-body">
           <ListView
             v-if="active === 'list'"
+            key="list"
+            class="drawer-pane"
             :initial-filter="listFilter"
             :auth-mode="healthInfo?.auth || 'token'"
             @filter-applied="listFilter = null"
           />
-          <StatsView v-else-if="active === 'stats'" />
+          <StatsView v-else-if="active === 'stats'" key="stats" class="drawer-pane" />
           <AdminView
             v-else-if="active === 'admin'"
+            key="admin"
+            class="drawer-pane"
             :initial-group="adminGroup"
             :initial-source="adminSource"
             :auth-mode="healthInfo?.auth || 'token'"
@@ -165,7 +164,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchHealth, getAdminToken } from './api/poi.js'
 import { useCity } from './composables/useCity.js'
 import MapView from './views/MapView.vue'
@@ -202,14 +201,14 @@ function onCityChange(e) {
 }
 
 const mainViews = [
-  { key: 'map', name: '空间探索', desc: '地图选址与片区勘察：网点分布、房价热力、框选快评与周边客群联动' },
-  { key: 'list', name: '台账检索', desc: '网点与小区台账：多维筛选排序、候选横向对比与 CSV 导出' },
-  { key: 'stats', name: '片区选址洞察', desc: '片区选址调研：区县供需比、空白片区识别、价格带分布与数据治理质量' },
+  { key: 'map', name: '空间探索' },
+  { key: 'list', name: '台账检索' },
+  { key: 'stats', name: '片区选址洞察' },
 ]
 
 const views = [
   ...mainViews,
-  { key: 'admin', name: '数据运营中心', desc: '面向数据运营团队：纠错审核、多源合规采集、台账维护与版本留痕' },
+  { key: 'admin', name: '数据运营中心' },
 ]
 
 // 数据源状态如实反映当前系统全部合规来源（高德 API / 百度 API / OSM 开源 /
@@ -272,12 +271,15 @@ const statusText = computed(() => {
   return healthy.value ? '运行正常' : '服务异常'
 })
 
-const today = new Date().toLocaleDateString('zh-CN', {
-  year: 'numeric',
-  month: 'long',
-  day: 'numeric',
-  weekday: 'long',
+// 切换主视图时收起状态弹层，避免浮层重叠打架
+watch(active, () => {
+  statusOpen.value = false
 })
+
+function openFeedbackDialog() {
+  statusOpen.value = false
+  feedbackOpen.value = true
+}
 
 // 状态灯必须能自己变红：只在 onMounted 探活一次的话，页面开半小时后
 // 后端挂了、数据库断了，灯还是绿的，反而掩盖故障。改为 60s 轮询，
@@ -381,7 +383,7 @@ function enterAdminFromStatus() {
 }
 
 function onOpenFeedback() {
-  feedbackOpen.value = true
+  openFeedbackDialog()
 }
 
 // 列表页点「在地图上查看」：收起抽屉，让底层 MapView 飞到对应点位
@@ -505,17 +507,8 @@ onBeforeUnmount(() => {
 .brand-text h1 {
   font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  background: linear-gradient(135deg, #0b1220 35%, #1d4ed8 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.brand-text p {
-  font-size: 11px;
-  color: var(--t3);
-  margin-top: 1px;
+  letter-spacing: -0.015em;
+  color: var(--t1);
 }
 
 .city-sel {
@@ -841,41 +834,25 @@ onBeforeUnmount(() => {
 }
 
 .pop-ver {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
   font-size: 11px;
   color: var(--t4);
 }
 
-.date-chip {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  color: var(--t2);
-  background: #fff;
-  border: 1px solid var(--border);
-  padding: 7px 14px;
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-
 .pop-fade-enter-active,
 .pop-fade-leave-active {
-  transition: opacity 0.16s var(--ease-out), transform 0.16s var(--ease-out);
+  transition: opacity 0.16s var(--ease-out), transform 0.18s var(--ease-spring);
   transform-origin: top right;
 }
 .pop-fade-enter-from,
 .pop-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+  transform: translateY(-6px) scale(0.97);
 }
 
 /* ============ 左侧抽屉 ============ */
 .drawer {
   position: absolute;
-  top: 76px;
+  top: 72px;
   left: 12px;
   bottom: 12px;
   width: min(620px, calc(100vw - 24px));
@@ -892,24 +869,18 @@ onBeforeUnmount(() => {
 .drawer-head {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 20px 14px;
+  padding: 14px 18px;
   background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
   border-bottom: 1px solid var(--border);
 }
 
 .drawer-head h2 {
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-.drawer-head p {
-  font-size: 12px;
-  color: var(--t3);
-  margin-top: 3px;
+  letter-spacing: -0.01em;
 }
 
 .close {
@@ -949,20 +920,25 @@ onBeforeUnmount(() => {
 /* 抽屉滑入：Apple Sheet 阻尼弹簧曲线 */
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: transform 0.36s var(--ease-spring), opacity 0.24s ease;
+  transition: transform 0.34s var(--ease-spring), opacity 0.22s var(--ease-out);
 }
 .drawer-enter-from,
 .drawer-leave-to {
-  transform: translateX(-18px) scale(0.985);
+  transform: translateX(-20px) scale(0.985);
   opacity: 0;
 }
 
-@media (max-width: 1280px) {
-  /* G4：1280 宽 + 非深圳城市时顶栏最小总宽约 1320px（品牌 471 + 分段 332
-     + 右侧 457 + 内边距/间距 60），城市参考徽章会把日期 chip 推出右沿裁掉。
-     先收起日期 chip（约 136px），无需动品牌与分段导航；≤768px 已有同款隐藏。 */
-  .date-chip {
-    display: none;
+.drawer-pane {
+  animation: pane-in 0.2s var(--ease-out) both;
+}
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -977,10 +953,6 @@ onBeforeUnmount(() => {
     display: none;
   }
 
-  .brand-text p {
-    display: none;
-  }
-
   .seg {
     order: 3;
     width: 100%;
@@ -991,10 +963,6 @@ onBeforeUnmount(() => {
   .seg-item {
     padding: 7px 10px;
     text-align: center;
-  }
-
-  .date-chip {
-    display: none;
   }
 
   /* 窄屏顶栏：反馈只留图标、工作台用短名、状态只留灯，避免挤成三行压住抽屉 */

@@ -1,73 +1,69 @@
 <template>
   <Teleport to="body">
-    <div v-if="open" class="pid-mask" data-overlay @click.self="close">
-      <section class="pid-panel" role="dialog" aria-modal="true" aria-label="CSV 批量人工录入">
-        <header class="pid-head">
-          <div>
-            <h3 class="pid-title">批量人工录入 · {{ targetLabel }}</h3>
-            <p class="pid-sub">数据血缘与单条录入完全一致：逐行校验、逐行写变更审计与版本留痕</p>
-          </div>
-          <button class="pid-x" aria-label="关闭批量导入" @click="close">×</button>
-        </header>
+    <Transition name="modal-fade">
+      <div v-if="open" class="pid-mask" data-overlay @click.self="close">
+        <section class="pid-panel" role="dialog" aria-modal="true" aria-label="CSV 批量人工录入">
+          <header class="pid-head">
+            <h3 class="pid-title">批量录入 · {{ targetLabel }}</h3>
+            <button class="pid-x" aria-label="关闭批量导入" @click="close">×</button>
+          </header>
 
-        <div class="pid-body">
-          <div class="pid-steps">
-            <div class="pid-step">
-              <span class="pid-num">1</span>
-              <div>
-                <strong>下载模板</strong>
-                <p>表头由后端字段白名单一同生成，中文列名与英文字段名都识别。</p>
-                <a class="pid-link" :href="templateHref" :download="`poi-import-${targetType}-template.csv`">
-                  下载 CSV 模板
-                </a>
+          <div class="pid-body">
+            <div class="pid-steps">
+              <div class="pid-step">
+                <span class="pid-num">1</span>
+                <div>
+                  <strong>下载模板</strong>
+                  <a class="pid-link" :href="templateHref" :download="`poi-import-${targetType}-template.csv`">
+                    下载 CSV 模板
+                  </a>
+                </div>
+              </div>
+              <div class="pid-step">
+                <span class="pid-num">2</span>
+                <div>
+                  <strong>选择 CSV 文件</strong>
+                  <input type="file" accept=".csv,text/csv" aria-label="选择 CSV 文件" @change="onFile" />
+                  <span v-if="fileName" class="pid-file mono">{{ fileName }}</span>
+                </div>
               </div>
             </div>
-            <div class="pid-step">
-              <span class="pid-num">2</span>
-              <div>
-                <strong>选择填写好的 CSV</strong>
-                <p>也可以直接把表格内容粘贴到下方文本框，改完错误行即可重传。</p>
-                <input type="file" accept=".csv,text/csv" aria-label="选择 CSV 文件" @change="onFile" />
-                <span v-if="fileName" class="pid-file mono">{{ fileName }}</span>
-              </div>
+
+            <label for="pid-csv" class="pid-label">CSV 内容（首行为表头）</label>
+            <textarea id="pid-csv" v-model="csvText" class="pid-textarea mono" rows="7"
+                      spellcheck="false" placeholder="网点名称,区县,经度,纬度,联系电话&#10;示例支行,南山区,113.95,22.54,0755-12345678" />
+            <label for="pid-reason" class="pid-label">批次说明</label>
+            <input id="pid-reason" v-model="reason" class="pid-inp" maxlength="200"
+                   placeholder="如：网点现场核实补录" />
+
+            <div v-if="result" class="pid-result" role="status">
+              <p class="pid-result-head">
+                批次 <span class="mono">{{ result.batch_id }}</span>：
+                共 {{ result.total }} 行，成功 <strong>{{ result.created }}</strong> 条，
+                失败 <strong :class="{ 'is-bad': result.failed }">{{ result.failed }}</strong> 条
+              </p>
+              <ul v-if="result.errors && result.errors.length" class="pid-errors">
+                <li v-for="err in result.errors" :key="err.row">
+                  第 {{ err.row }} 行<span v-if="err.name">（{{ err.name }}）</span>：{{ err.message }}
+                </li>
+              </ul>
+              <p v-else class="pid-ok">全部导入成功</p>
             </div>
+            <p v-if="errorMsg" class="pid-error" role="alert">{{ errorMsg }}</p>
           </div>
 
-          <label for="pid-csv" class="pid-label">CSV 内容（首行为表头）</label>
-          <textarea id="pid-csv" v-model="csvText" class="pid-textarea mono" rows="7"
-                    spellcheck="false" placeholder="网点名称,区县,经度,纬度,联系电话&#10;示例支行,南山区,113.95,22.54,0755-12345678" />
-          <label for="pid-reason" class="pid-label">批次说明（写入每行变更审计）</label>
-          <input id="pid-reason" v-model="reason" class="pid-inp" maxlength="200"
-                 placeholder="如：2026-11 网点现场核实补录" />
-          <p class="pid-hint">单次最多 200 行 / 200 KB。一行失败不影响其他行；填写均价的小区会标记为人工核实价（优先级最高），不会被后续采集或兜底预估覆盖。</p>
-
-          <div v-if="result" class="pid-result" role="status">
-            <p class="pid-result-head">
-              批次 <span class="mono">{{ result.batch_id }}</span>：
-              共 {{ result.total }} 行，成功 <strong>{{ result.created }}</strong> 条，
-              失败 <strong :class="{ 'is-bad': result.failed }">{{ result.failed }}</strong> 条。
-            </p>
-            <ul v-if="result.errors && result.errors.length" class="pid-errors">
-              <li v-for="err in result.errors" :key="err.row">
-                第 {{ err.row }} 行<span v-if="err.name">（{{ err.name }}）</span>：{{ err.message }}
-              </li>
-            </ul>
-            <p v-else class="pid-ok">全部导入成功，可在列表和变更记录中逐条核对。</p>
-          </div>
-          <p v-if="errorMsg" class="pid-error" role="alert">{{ errorMsg }}</p>
-        </div>
-
-        <footer class="pid-foot">
-          <span class="pid-meta">{{ lineCount }} 行数据 · {{ targetLabel }}</span>
-          <div class="pid-actions">
-            <button class="pid-btn ghost" @click="close">关闭</button>
-            <button class="pid-btn primary" :disabled="!csvText.trim() || importing" @click="doImport">
-              {{ importing ? '导入中…' : '开始导入' }}
-            </button>
-          </div>
-        </footer>
-      </section>
-    </div>
+          <footer class="pid-foot">
+            <span class="pid-meta">{{ lineCount }} 行 · {{ targetLabel }}</span>
+            <div class="pid-actions">
+              <button class="pid-btn ghost" @click="close">关闭</button>
+              <button class="pid-btn primary" :disabled="!csvText.trim() || importing" @click="doImport">
+                {{ importing ? '导入中…' : '开始导入' }}
+              </button>
+            </div>
+          </footer>
+        </section>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 

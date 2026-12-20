@@ -38,30 +38,27 @@
         <a
           class="btn btn-ghost"
           :href="exportHref"
-          :title="`导出${district || currentCity}全部${type === 'bank' ? '银行网点' : '小区'} CSV（按当前城市/区县全量导出，非仅当前关键词筛选结果）`"
+          :title="`导出${district || currentCity}全部${type === 'bank' ? '银行网点' : '小区'} CSV（按当前城市/区县全量导出）`"
         >
-          导出{{ district ? district : currentCity }}全部 CSV
+          导出{{ district ? district : currentCity }} CSV
         </a>
-        <!-- G16：导出范围只写在 title 里不够，页面上直接写明是全量导出 -->
-        <span class="export-note">按城市/区县全量导出，非仅当前筛选结果</span>
         <button
           v-if="canManage"
           type="button"
           class="btn btn-ghost manage-toggle"
           :class="{ on: manageMode }"
           :aria-pressed="manageMode"
-          title="展开或收起管理端操作（人工录入、批量导入、批量停用与直接编辑）"
+          title="展开或收起管理端操作"
           @click="manageMode = !manageMode"
         >
-          {{ manageMode ? '退出管理操作' : '管理编辑' }}
+          {{ manageMode ? '退出管理' : '管理编辑' }}
         </button>
         <template v-if="manageMode">
-          <button class="btn btn-ghost" :title="`人工录入一条${type === 'bank' ? '银行网点' : '小区'}（管理端）`" @click="openCreate">＋ 人工录入</button>
-          <button class="btn btn-ghost" :title="`按 CSV 模板批量人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="importOpen = true">批量导入 CSV</button>
+          <button class="btn btn-ghost" :title="`人工录入${type === 'bank' ? '银行网点' : '小区'}`" @click="openCreate">＋ 人工录入</button>
+          <button class="btn btn-ghost" :title="`批量导入 CSV`" @click="importOpen = true">批量导入 CSV</button>
         </template>
       </div>
-      <div v-if="type === 'bank' && !onlyFavorites" class="bank-quick-bar" role="group" aria-label="外勤防跑空与常用银行快捷筛选">
-        <span class="bq-label">常用品牌：</span>
+      <div v-if="type === 'bank' && !onlyFavorites" class="bank-quick-bar" role="group" aria-label="常用银行快捷筛选">
         <button
           v-for="br in QUICK_BANK_BRANDS"
           :key="br.value"
@@ -78,82 +75,65 @@
           class="bq-chip guard"
           :class="{ on: onlyHasPhone }"
           :aria-pressed="onlyHasPhone"
-          title="仅显示已登记联系电话的网点，方便外勤提前预约对公业务"
+          title="仅显示已登记电话的网点"
           @click="toggleHasPhone"
         >
-          {{ onlyHasPhone ? '✓ ' : '' }}仅看有电话
+          {{ onlyHasPhone ? '✓ ' : '' }}有电话
         </button>
         <button
           type="button"
           class="bq-chip guard"
           :class="{ on: onlyHasHours }"
           :aria-pressed="onlyHasHours"
-          title="仅显示已登记营业时间的网点，避免午休或周末跑空"
+          title="仅显示已登记营业时间的网点"
           @click="toggleHasHours"
         >
-          {{ onlyHasHours ? '✓ ' : '' }}仅看有营业时间
+          {{ onlyHasHours ? '✓ ' : '' }}有营业时间
         </button>
       </div>
-      <div v-if="moreFiltersOpen" class="more-filters">
-        <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型（如招商银行）" aria-label="银行类型" @keyup.enter="applyFilters" />
-        <template v-else>
-          <input
-            v-model="priceMin"
-            class="inp num"
-            :disabled="!hasCommunityPrices"
-            :placeholder="hasCommunityPrices ? '最低价(元/㎡)' : '当前城无小区价'"
-            :title="hasCommunityPrices ? '按小区最低均价筛选（元/㎡）' : '当前城市以城市级参考均价展示，暂无逐小区价格可筛选'"
-            aria-label="最低价"
-            @keyup.enter="applyFilters"
-          />
-          <input
-            v-model="priceMax"
-            class="inp num"
-            :disabled="!hasCommunityPrices"
-            :placeholder="hasCommunityPrices ? '最高价(元/㎡)' : '当前城无小区价'"
-            :title="hasCommunityPrices ? '按小区最高均价筛选（元/㎡）' : '当前城市以城市级参考均价展示，暂无逐小区价格可筛选'"
-            aria-label="最高价"
-            @keyup.enter="applyFilters"
-          />
-          <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
-          <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
-        </template>
-        <select v-model="sourceFilter" class="inp sel" aria-label="按数据来源筛选" @change="applyFilters">
-          <option value="">全部来源</option>
-          <option value="amap">高德 API</option>
-          <option value="baidu">百度地图</option>
-          <option value="tianditu">国家天地图</option>
-          <option value="osm">OSM 开源</option>
-          <option value="web">合规网页爬虫</option>
-          <option value="manual">人工录入</option>
-        </select>
-        <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
-          <option value="">默认排序</option>
-          <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
-        </select>
-        <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
-          {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
-        </button>
-      </div>
+      <Transition name="filter-slide">
+        <div v-if="moreFiltersOpen" class="more-filters">
+          <input v-if="type === 'bank'" v-model="bankType" class="inp" placeholder="银行类型" aria-label="银行类型" @keyup.enter="applyFilters" />
+          <template v-else>
+            <input
+              v-model="priceMin"
+              class="inp num"
+              :disabled="!hasCommunityPrices"
+              :placeholder="hasCommunityPrices ? '最低价(元/㎡)' : '暂无小区价'"
+              aria-label="最低价"
+              @keyup.enter="applyFilters"
+            />
+            <input
+              v-model="priceMax"
+              class="inp num"
+              :disabled="!hasCommunityPrices"
+              :placeholder="hasCommunityPrices ? '最高价(元/㎡)' : '暂无小区价'"
+              aria-label="最高价"
+              @keyup.enter="applyFilters"
+            />
+            <input v-model="yearMin" class="inp num" placeholder="最早建成年" aria-label="最早建成年" @keyup.enter="applyFilters" />
+            <input v-model="yearMax" class="inp num" placeholder="最晚建成年" aria-label="最晚建成年" @keyup.enter="applyFilters" />
+          </template>
+          <select v-model="sourceFilter" class="inp sel" aria-label="按数据来源筛选" @change="applyFilters">
+            <option value="">全部来源</option>
+            <option value="amap">高德 API</option>
+            <option value="baidu">百度地图</option>
+            <option value="tianditu">国家天地图</option>
+            <option value="osm">OSM 开源</option>
+            <option value="web">合规网页爬虫</option>
+            <option value="manual">人工录入</option>
+          </select>
+          <select v-model="sortBy" class="inp sel" aria-label="排序字段" @change="applyFilters">
+            <option value="">默认排序</option>
+            <option v-for="o in SORT_OPTIONS[type]" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+          <button class="btn btn-ghost sort-order" :disabled="!sortBy" :title="order === 'asc' ? '当前升序' : '当前降序'" @click="toggleOrder">
+            {{ order === 'asc' ? '↑ 升序' : '↓ 降序' }}
+          </button>
+        </div>
+      </Transition>
       <!-- G8：数字筛选校验失败的行内提示（不发请求） -->
       <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
-    </div>
-
-    <!-- 首次使用一次性引导条（介绍候选收藏与横向对比，点「知道了」后持久化关闭） -->
-    <div v-if="showFeatureTip" class="feature-tip" role="note">
-      <span>
-        <strong>选址调研技巧：</strong>每条记录可点 <b>☆ 收藏</b> 沉淀候选池；小区条目点 <b>＋ 对比</b> 最多并排评估 3 个社区的均价基准、1km 金融饱和度与竞对品牌数。
-      </span>
-      <button type="button" class="btn btn-ghost tip-ok" @click="dismissFeatureTip">知道了</button>
-    </div>
-
-    <!-- 精简引导条：大众看到的是「筛选 / 地图定位 / 纠错」，开启管理编辑后可批量处理 -->
-    <div class="list-guide" role="note">
-      <span class="guide-tag">{{ manageMode ? '管理模式' : '快捷提示' }}</span>
-      <span v-if="!manageMode">可按区县、价格、年代筛选排序；点击卡片「在地图上查看」可直达定位，发现信息有误可直接点「纠错 / 补充」。</span>
-      <span v-else>已展开管理操作：支持勾选多条<strong>批量停用</strong>或<strong>导出选中</strong>，以及单条<strong>直接编辑</strong>（逐字段留痕）与 CSV 批量导入。</span>
-      <!-- G7：收藏态下说明筛选条件同样生效 -->
-      <span v-if="favFilterActive">收藏模式：仅显示本地收藏，已按上方筛选条件过滤。</span>
     </div>
 
     <!-- 批量操作条：仅管理编辑模式展开，减少普通用户的视觉噪音 -->
@@ -213,43 +193,31 @@
         <p>{{ error }}</p>
         <button class="btn btn-ghost" title="重新加载列表" @click="load">重试</button>
       </div>
-      <!-- 空态：不只说「没有」，也给两条能马上走通的路（清条件 / OSM 零额度一键采集） -->
+      <!-- 空态 -->
       <div v-else-if="!displayItems.length" class="state-block empty">
         <p class="empty-title">
           {{ onlyFavorites
-            ? `还没有收藏任何${type === 'bank' ? '银行网点' : '小区'}`
-            : `当前城市「${currentCity}」暂无相关${type === 'bank' ? '银行网点' : '小区'}` }}
-        </p>
-        <p class="empty-sub">
-          {{ onlyFavorites
-            ? '在列表或地图弹窗点击「☆ 收藏」即可加入收藏夹（免登录，自动保存在本机）'
-            : (manageMode
-              ? '试试清空筛选条件，或直接用 OpenStreetMap 开源零额度一键采集该城市数据'
-              : '试试清空筛选条件、切换回深圳主库，或直接反馈补充您想查的网点/小区') }}
+            ? `暂无收藏的${type === 'bank' ? '银行网点' : '小区'}`
+            : `「${currentCity}」暂无相关${type === 'bank' ? '银行网点' : '小区'}` }}
         </p>
         <div class="empty-actions">
-          <button v-if="onlyFavorites" class="btn btn-primary" @click="onlyFavorites = false">查看全部列表</button>
+          <button v-if="onlyFavorites" class="btn btn-primary" @click="onlyFavorites = false">查看全部</button>
           <template v-else-if="manageMode">
-            <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
-            <button class="btn btn-primary" title="切到管理工作台并预选 OpenStreetMap 零额度源" @click="gotoAdminOsm">用 OSM 零额度一键采集</button>
+            <button class="btn btn-ghost" @click="resetFilters">清空筛选</button>
+            <button class="btn btn-primary" @click="gotoAdminOsm">OSM 采集</button>
           </template>
           <template v-else>
-            <button class="btn btn-ghost" title="清除关键字 / 区县 / 价格等所有筛选条件后重新查询" @click="resetFilters">清空筛选条件</button>
-            <button v-if="currentCity !== '深圳'" class="btn btn-ghost" @click="selectCity('深圳')">切回深圳主库</button>
-            <button class="btn btn-primary" title="无需权限，直接提交想补充的银行或小区" @click="openPublicFeedback">＋ 反馈补充网点</button>
+            <button class="btn btn-ghost" @click="resetFilters">清空筛选</button>
+            <button v-if="currentCity !== '深圳'" class="btn btn-ghost" @click="selectCity('深圳')">切回深圳</button>
+            <button class="btn btn-primary" @click="openPublicFeedback">＋ 补充网点</button>
           </template>
         </div>
       </div>
       <!-- 数据 -->
       <template v-else>
-        <!-- 城市级参考均价：本城没有逐小区实采价时给一个有出处的城市口径数值，
-             明确写成「城市参考」而不是小区价，避免把城市样本均价误读成某个小区的价格 -->
         <p v-if="type === 'community' && cityPriceRef" class="city-ref-note">
           <b>城市参考均价 {{ formatWan(cityPriceRef.avg_price) }} 万/㎡</b>
-          <span>
-            （{{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}，城市级口径、不代表单个小区；
-            点开任一小区可提交真实成交价纠错）
-          </span>
+          <span>{{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}</span>
         </p>
         <div
           v-for="item in displayItems"
@@ -413,31 +381,33 @@
     />
 
     <!-- 反馈弹窗 -->
-    <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
-      <div ref="feedbackDialogEl" class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`" tabindex="-1">
-        <h4>纠错 / 补充：{{ feedback.item.name }}</h4>
-        <label>字段</label>
-        <select v-model="feedback.field" class="inp" aria-label="纠错字段">
-          <option value="name">名称</option>
-          <option value="address">地址</option>
-          <option value="phone">电话</option>
-          <option v-if="feedback.targetType === 'bank'" value="business_hours">营业时间</option>
-          <option v-if="feedback.targetType === 'community'" value="avg_price">均价</option>
-          <option v-if="feedback.targetType === 'community'" value="built_year">建成年代</option>
-          <option v-if="feedback.targetType === 'community'" value="property_fee">物业费</option>
-        </select>
-        <label>新值</label>
-        <input v-model="feedback.newValue" class="inp" placeholder="请输入正确的值" aria-label="新值" />
-        <label>说明（可选）</label>
-        <textarea v-model="feedback.note" class="inp area" rows="2" placeholder="补充说明" aria-label="补充说明"></textarea>
-        <div class="dialog-actions">
-          <button class="btn btn-ghost" title="取消" @click="feedback.visible = false">取消</button>
-          <button class="btn btn-primary" :disabled="submitting" title="提交纠错进入审核" @click="submitFeedback">
-            {{ submitting ? '提交中…' : '提交（进入审核）' }}
-          </button>
+    <Transition name="modal-fade">
+      <div v-if="feedback.visible" class="feedback-mask" data-overlay @click.self="feedback.visible = false">
+        <div ref="feedbackDialogEl" class="feedback-dialog" role="dialog" aria-modal="true" :aria-label="`纠错补充：${feedback.item.name}`" tabindex="-1">
+          <h4>纠错 / 补充：{{ feedback.item.name }}</h4>
+          <label>字段</label>
+          <select v-model="feedback.field" class="inp" aria-label="纠错字段">
+            <option value="name">名称</option>
+            <option value="address">地址</option>
+            <option value="phone">电话</option>
+            <option v-if="feedback.targetType === 'bank'" value="business_hours">营业时间</option>
+            <option v-if="feedback.targetType === 'community'" value="avg_price">均价</option>
+            <option v-if="feedback.targetType === 'community'" value="built_year">建成年代</option>
+            <option v-if="feedback.targetType === 'community'" value="property_fee">物业费</option>
+          </select>
+          <label>新值</label>
+          <input v-model="feedback.newValue" class="inp" placeholder="输入正确的值" aria-label="新值" />
+          <label>说明（可选）</label>
+          <textarea v-model="feedback.note" class="inp area" rows="2" placeholder="补充说明" aria-label="补充说明"></textarea>
+          <div class="dialog-actions">
+            <button class="btn btn-ghost" title="取消" @click="feedback.visible = false">取消</button>
+            <button class="btn btn-primary" :disabled="submitting" title="提交纠错进入审核" @click="submitFeedback">
+              {{ submitting ? '提交中…' : '提交' }}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </div>
 </template>
 
@@ -523,18 +493,6 @@ const activeMoreFilterCount = computed(() => {
   return vals.filter((v) => String(v || '').trim() !== '').length
 })
 
-// 首次使用一次性引导（localStorage 记住关闭状态，不打扰老用户）
-const FEATURE_TIP_KEY = 'poiYuntuFeatureTipSeen:v1'
-const showFeatureTip = ref(
-  typeof localStorage === 'undefined' ? false : localStorage.getItem(FEATURE_TIP_KEY) !== '1',
-)
-function dismissFeatureTip() {
-  showFeatureTip.value = false
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(FEATURE_TIP_KEY, '1')
-  } catch { /* ignore */ }
-}
-
 function openPublicFeedback() {
   window.dispatchEvent(new CustomEvent('poi:open-feedback'))
 }
@@ -600,12 +558,6 @@ const displayItems = computed(() => (
       },
     )
     : items.value
-))
-// 收藏态下是否有筛选条件在生效（用于提示条）
-const favFilterActive = computed(() => onlyFavorites.value && Boolean(
-  keyword.value.trim() || district.value || bankType.value
-  || priceMin.value.trim() || priceMax.value.trim()
-  || yearMin.value.trim() || yearMax.value.trim(),
 ))
 
 async function copyAddress(item) {
@@ -1538,6 +1490,15 @@ async function submitFeedback() {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--border);
+}
+.filter-slide-enter-active,
+.filter-slide-leave-active {
+  transition: opacity 0.18s var(--ease-out), transform 0.2s var(--ease-spring);
+}
+.filter-slide-enter-from,
+.filter-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 .c-price-cityref {
   margin-left: auto;

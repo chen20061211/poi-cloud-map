@@ -11,14 +11,14 @@
         <path d="M5 19V9M12 19V5M19 19v-6" />
       </svg>
       <span>价格构成</span>
-      <span class="px-sub">可逐项核对</span>
       <svg class="px-caret" :class="{ up: open }" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m7 10 5 5 5-5" />
       </svg>
     </button>
 
-    <!-- 展开后异步加载：点开才请求，失败不影响卡片其它信息 -->
-    <div v-if="open" class="px-body">
+    <!-- 展开后异步加载 -->
+    <Transition name="acc-fade">
+      <div v-if="open" class="px-body">
       <p v-if="loading" class="px-skel" aria-live="polite">
         <i></i><i></i><i></i>
       </p>
@@ -67,10 +67,6 @@
         <ul class="px-caveats">
           <li v-for="(c, i) in info.caveats" :key="i">{{ c }}</li>
         </ul>
-        <p class="px-foot mono">
-          可复核 GET /api/poi/community/{{ communityId }}/price-trace ·
-          全量凭证 GET /api/poi/prices/quotes
-        </p>
       </template>
 
       <template v-else-if="info">
@@ -164,15 +160,15 @@
           class="px-more"
           @click.stop="showAll = !showAll"
         >
-          {{ showAll ? '收起口径说明' : `还有 ${info.caveats.length - 2} 条口径说明` }}
+          {{ showAll ? '收起' : `展开其余 ${info.caveats.length - 2} 条` }}
         </button>
 
         <p class="px-foot mono">
-          {{ info.baseline.id }} · 数据期 {{ info.baseline.as_of }} · 可复核
-          GET /api/poi/community/{{ communityId }}/price-explain
+          {{ info.baseline.id }} · {{ info.baseline.as_of }}
         </p>
       </template>
-    </div>
+      </div>
+    </Transition>
   </section>
 </template>
 
@@ -276,6 +272,15 @@ async function load(force = false) {
 .px-caret.up { transform: rotate(180deg); }
 
 .px-body { padding: 2px 0 4px; }
+.acc-fade-enter-active,
+.acc-fade-leave-active {
+  transition: opacity 0.18s var(--ease-out), transform 0.2s var(--ease-spring);
+}
+.acc-fade-enter-from,
+.acc-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
 .px-skel i {
   display: block; height: 9px; border-radius: 4px; margin: 6px 0;
   background: linear-gradient(90deg, var(--surface-muted), var(--border), var(--surface-muted));

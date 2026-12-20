@@ -1,12 +1,9 @@
 <template>
   <div class="panel">
     <div class="panel-title-row">
-      <h4>已停用记录（可恢复）</h4>
-      <button class="btn btn-ghost" :disabled="inactiveLoading" title="重新加载已停用记录" @click="reload">刷新</button>
+      <h4>已停用记录</h4>
+      <button class="btn btn-ghost" :disabled="inactiveLoading" title="刷新" @click="reload">刷新</button>
     </div>
-    <p class="hint">
-      在「列表查询」编辑抽屉里点「停用此记录」后，该行不再出现在列表 / 地图 / 统计与导出中，但不会被删除；这里可逐条恢复，避免停用后记录失联。
-    </p>
     <div v-if="inactiveRows.length" class="inactive-list" role="list" aria-label="已停用记录">
       <div v-for="row in inactiveRows" :key="`${row.target_type}-${row.id}`" class="inactive-row" role="listitem">
         <span class="i-type">{{ row.target_type === 'bank' ? '银行网点' : '小区' }}</span>
@@ -23,14 +20,12 @@
         </button>
       </div>
     </div>
-    <p v-if="inactiveLoading" class="state-line" role="status">正在加载已停用记录…</p>
+    <p v-if="inactiveLoading" class="state-line" role="status">加载中…</p>
     <div v-else-if="inactiveError" class="state-line err" role="alert">
       <span>{{ inactiveError }}</span>
       <button class="btn btn-ghost" title="重新加载已停用记录" @click="reload">重试</button>
     </div>
-    <p v-else-if="!inactiveRows.length" class="state-line empty">
-      暂无已停用记录：在「列表查询」编辑抽屉里点「停用此记录」后，可在这里逐条恢复。
-    </p>
+    <p v-else-if="!inactiveRows.length" class="state-line empty">暂无已停用记录</p>
   </div>
 </template>
 

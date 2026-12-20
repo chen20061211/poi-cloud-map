@@ -1,41 +1,41 @@
 <template>
   <Teleport to="body">
-    <!-- 底部悬浮评估胶囊：只要选了至少 1 个社区就常驻可见，不阻挡地图操作 -->
-    <div v-if="compareList.length && !compareOpen" class="cmp-pill" data-overlay role="region" aria-label="候选社区横向评估栏">
-      <span class="cmp-count">候选评估 {{ compareList.length }}/{{ MAX_COMPARE }}</span>
-      <span class="cmp-names">{{ compareList.map((c) => c.name).join(' vs ') }}</span>
-      <button type="button" class="btn btn-primary cmp-go" @click="compareOpen = true">横向评估</button>
-      <button type="button" class="cmp-clear" title="清空候选列表" @click="clearCompare">清空</button>
-    </div>
+    <!-- 底部悬浮评估胶囊 -->
+    <Transition name="pill-pop">
+      <div v-if="compareList.length && !compareOpen" class="cmp-pill" data-overlay role="region" aria-label="候选社区横向评估栏">
+        <span class="cmp-count">候选评估 {{ compareList.length }}/{{ MAX_COMPARE }}</span>
+        <span class="cmp-names">{{ compareList.map((c) => c.name).join(' vs ') }}</span>
+        <button type="button" class="btn btn-primary cmp-go" @click="openCompare">横向评估</button>
+        <button type="button" class="cmp-clear" title="清空候选列表" @click="clearCompare">清空</button>
+      </div>
+    </Transition>
 
     <!-- 并排对比抽屉弹窗 -->
-    <div
-      v-if="compareOpen"
-      class="cmp-mask"
-      data-overlay
-      role="dialog"
-      aria-modal="true"
-      aria-label="候选社区横向评估"
-      @click.self="compareOpen = false"
-    >
-      <div class="cmp-card">
-        <header class="cmp-head">
-          <div>
+    <Transition name="modal-fade">
+      <div
+        v-if="compareOpen"
+        class="cmp-mask"
+        data-overlay
+        role="dialog"
+        aria-modal="true"
+        aria-label="候选社区横向评估"
+        @click.self="compareOpen = false"
+      >
+        <div class="cmp-card">
+          <header class="cmp-head">
             <h3>候选社区横向评估（{{ compareList.length }}/{{ MAX_COMPARE }}）</h3>
-            <p>自动聚合 1km 金融饱和度、竞对品牌数与社区客群基准，辅助选址与片区研判。</p>
-          </div>
-          <div class="cmp-head-actions">
-            <button type="button" class="btn btn-ghost" @click="clearCompare">清空</button>
-            <button type="button" class="cmp-close" aria-label="关闭评估" @click="compareOpen = false">×</button>
-          </div>
-        </header>
+            <div class="cmp-head-actions">
+              <button type="button" class="btn btn-ghost" @click="clearCompare">清空</button>
+              <button type="button" class="cmp-close" aria-label="关闭评估" @click="compareOpen = false">×</button>
+            </div>
+          </header>
 
-        <div v-if="compareList.length === 1" class="cmp-single-tip" role="note">
-          当前仅选了 1 个社区：再去台账列表或地图弹窗点「＋ 对比」加入 1~2 个候选社区，系统将自动横向对比均价基准、1km 竞对网点与服务饱和度。
-        </div>
-        <div v-else-if="hasMixedPriceOrigins" class="cmp-single-tip warn" role="note">
-          口径提示：当前候选项包含不同价格来源（真实价与估算/演示价混排），已自动关闭价格最优标注，避免跨口径误导。
-        </div>
+          <div v-if="compareList.length === 1" class="cmp-single-tip" role="note">
+            再加入 1~2 个社区即可并排对比
+          </div>
+          <div v-else-if="hasMixedPriceOrigins" class="cmp-single-tip warn" role="note">
+            不同价格来源混排，已关闭价格最优标注
+          </div>
 
         <!-- SVG 五维雷达图（≥2 个社区时展示） -->
         <div v-if="compareList.length >= 2 && radar.series.length" class="cmp-radar-box" role="region" aria-label="五维能力雷达对比">
@@ -79,13 +79,12 @@
               {{ ax.label }}
             </text>
           </svg>
-          <div class="cmp-radar-legend">
-            <div v-for="s in radar.series" :key="'lg-' + s.id" class="rl-item">
-              <span class="rl-dot" :style="{ background: s.color }"></span>
-              <span class="rl-name">{{ s.name }}</span>
+            <div class="cmp-radar-legend">
+              <div v-for="s in radar.series" :key="'lg-' + s.id" class="rl-item">
+                <span class="rl-dot" :style="{ background: s.color }"></span>
+                <span class="rl-name">{{ s.name }}</span>
+              </div>
             </div>
-            <p class="rl-hint">按当前候选项相对水平归一化，直观展示均价、1km 金融饱和度、网点数、品牌多样性与房龄优劣。</p>
-          </div>
         </div>
 
         <div class="cmp-table-wrap">
@@ -177,11 +176,12 @@
                   </div>
                 </td>
               </tr>
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -189,12 +189,18 @@
 import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { fetchFinanceScore } from '../api/poi.js'
 import { useFavorites } from '../composables/useFavorites.js'
+import { useSitePlans } from '../composables/useSitePlans.js'
 import { formatWan } from '../utils/formatUnits.js'
 import { amapNavUrl } from '../utils/mapActions.js'
 import { buildCompareRadar } from '../utils/compareRadar.js'
 import { lockScroll, unlockScroll } from '../utils/scrollLock.js'
 
 const { compareList, compareOpen, removeCompare, clearCompare, MAX_COMPARE } = useFavorites()
+const { planDrawerOpen } = useSitePlans()
+function openCompare() {
+  planDrawerOpen.value = false
+  compareOpen.value = true
+}
 const scores = reactive({})
 const radar = computed(() => buildCompareRadar(compareList.value, scores, 220))
 

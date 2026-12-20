@@ -1,16 +1,11 @@
 <template>
   <div class="panel price-panel">
     <h4>房价采集控制台 <span class="pp-tag">合规网页爬虫</span></h4>
-    <p class="hint">
-      高德接口不返回房价。本模块从公开汇总页逐页采集小区级参考均价，逐条留存原始凭证，
-      与「用户核实价」「公开基准预估价」构成三层优先级：人工核实 &gt; 合规实采 &gt; 预估兜底。
-    </p>
 
     <!-- 三类来源与合规护栏 -->
     <div v-if="sourceInfo" class="pp-sources">
       <div v-for="s in sourceInfo.items" :key="s.key" class="pp-source" :class="{ off: !s.available }">
         <div class="pp-src-head"><strong>{{ s.label }}</strong><span class="mono">{{ s.kind }}</span></div>
-        <p>{{ s.description }}</p>
         <details v-if="s.compliance && s.compliance.length">
           <summary>合规护栏 {{ s.compliance.length }} 条</summary>
           <ul><li v-for="(c, i) in s.compliance" :key="i">{{ c }}</li></ul>
@@ -32,26 +27,21 @@
       </label>
       <label class="cfg-item"><span>城市</span><input v-model="city" class="inp" placeholder="默认 深圳" aria-label="房价采集城市" /></label>
       <label class="cfg-item"><span>区县</span><input v-model="district" class="inp" placeholder="留空 = 全市" aria-label="房价采集区县" /></label>
-      <label class="cfg-item"><span>采集范围说明</span><input v-model="keyword" class="inp" placeholder="写入任务记录，便于核对" aria-label="采集范围说明" /></label>
+      <label class="cfg-item"><span>采集范围说明</span><input v-model="keyword" class="inp" placeholder="可选" aria-label="采集范围说明" /></label>
       <label class="cfg-item"><span>最大页数</span><input v-model.number="maxPages" type="number" min="1" max="100" class="inp" aria-label="房价采集最大页数" /></label>
       <label class="cfg-item"><span>页间间隔 (ms)</span><input v-model.number="intervalMs" type="number" min="500" max="60000" step="500" class="inp" aria-label="房价采集页间间隔" /></label>
-      <label class="cfg-item cfg-wide"><span>目标页面 URL（分号分隔；留空使用内置离线演示镜像）</span><input v-model="targets" class="inp" placeholder="留空 = 随仓库分发的离线镜像，无外网也能完整跑通" aria-label="房价采集目标页面" /></label>
+      <label class="cfg-item cfg-wide"><span>目标页面 URL</span><input v-model="targets" class="inp" placeholder="分号分隔；留空使用内置演示镜像" aria-label="房价采集目标页面" /></label>
     </div>
     <div class="pp-actions">
       <button class="btn btn-primary" :disabled="running" title="按上方配置手动触发一次房价采集" @click="doCrawl">
         {{ running ? '采集中…' : '手动触发房价采集' }}
       </button>
       <button class="btn btn-ghost" :disabled="scheduleLoading"
-              title="切换定时自动房价采集（60 秒内生效，重启不丢失）" @click="toggleSchedule">
-        {{ scheduleLoading ? '切换中…' : scheduleEnabled ? '关闭自动采集' : '开启自动采集' }}
+              :title="scheduleNote || `每 ${scheduleIntervalHours} 小时自动采集`" @click="toggleSchedule">
+        {{ scheduleLoading ? '切换中…' : scheduleEnabled ? `关闭自动 (${scheduleIntervalHours}h)` : '开启自动采集' }}
       </button>
       <a class="btn btn-ghost" :href="quotesCsv" title="导出全部房价原始凭证">导出凭证 CSV</a>
-      <span class="hint">实际间隔取 robots.txt 的 Crawl-delay 与服务端下限的较大者；只采公开汇总均价，不解析房源明细与个人信息。</span>
     </div>
-    <p class="hint">
-      触发方式：<strong>{{ scheduleEnabled ? '自动采集已开启' : '自动采集已关闭' }}</strong>
-      · 自动模式每 {{ scheduleIntervalHours }} 小时按本页配置采集一次（与手动共用同一套合规护栏）。{{ scheduleNote }}
-    </p>
 
     <!-- 实时进度 / 抓到的内容 / 逐页合规日志 -->
     <div v-if="activeTask" class="crawl-live">
@@ -83,9 +73,9 @@
     </div>
     <div v-if="message" class="state-line" :class="{ err: messageError }" role="status">{{ message }}</div>
 
-    <!-- 覆盖率：让「房价从哪来」可量化 -->
+    <!-- 覆盖率 -->
     <div v-if="coverage" class="pp-coverage">
-      <h5>房价数据构成 <span class="mono">{{ coverage.total }} 个小区 / {{ coverage.quotes }} 条凭证</span></h5>
+      <h5>房价数据构成 <span class="mono">{{ coverage.total }} 小区 · {{ coverage.quotes }} 凭证 · 真实价 {{ (coverage.real_price_ratio * 100).toFixed(1) }}%</span></h5>
       <div class="pp-bars">
         <div v-for="b in coverageBars" :key="b.key" class="pp-bar-row" :title="`${b.label}：${b.count} 个`">
           <span class="pp-bar-label">{{ b.label }}</span>
@@ -93,7 +83,6 @@
           <span class="bar-val mono">{{ b.count }}</span>
         </div>
       </div>
-      <p class="hint">真实价占比（人工核实 + 合规实采）：<strong>{{ (coverage.real_price_ratio * 100).toFixed(1) }}%</strong> · {{ coverage.note }}</p>
     </div>
 
     <!-- 最近原始凭证：每条都能看到数据期与脱敏来源页 -->
@@ -121,13 +110,13 @@
           </details>
         </div>
       </div>
-      <p v-else class="state-line empty">还没有采集凭证，点上方按钮跑一次即可（离线镜像无需外网）</p>
+      <p v-else class="state-line empty">暂无采集凭证</p>
     </div>
 
     <!-- 任务历史 -->
     <div class="task-list" v-if="tasks.length" role="list" aria-label="房价采集任务历史">
       <div v-for="t in tasks" :key="t.id" class="task-row clickable" role="listitem"
-           title="点击查看该任务的进度、采集内容与合规日志" @click="openTask(t.id)">
+           title="点击查看任务详情" @click="openTask(t.id)">
         <span class="t-cat">房价</span>
         <span class="t-status" :class="t.status">{{ statusText(t.status) }}</span>
         <span v-if="t.status === 'running'" class="t-mini-track"><i :style="{ width: (t.progress || 0) + '%' }"></i></span>
@@ -141,7 +130,7 @@
         </button>
       </div>
     </div>
-    <p v-else class="state-line empty">还没有房价采集记录</p>
+    <p v-else class="state-line empty">暂无房价采集记录</p>
   </div>
 </template>
 

@@ -32,9 +32,6 @@
           数据治理与合规
         </button>
       </div>
-      <span class="mode-hint">
-        {{ viewMode === 'public' ? '面向选址调研：识别网点空白与高潜片区，点击区县可直达台账明细' : '面向数据运营与审计：新鲜度、闭环三数、房价来源凭证与异常巡检' }}
-      </span>
     </div>
 
     <!-- 加载 / 错误状态条 -->
@@ -42,7 +39,9 @@
       <span>{{ error }}</span>
       <button class="btn btn-ghost" title="重新加载统计数据" @click="loadAll">重试</button>
     </div>
-    <div v-else-if="loading" class="state-bar" role="status" aria-live="polite">正在加载统计数据…</div>
+    <div v-else-if="loading" class="state-bar" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>加载中…
+    </div>
 
     <!-- B 端选址视角顶部 3 张结论卡 -->
     <div v-if="viewMode === 'public' && !loading && (bankDensity.length || priceDist.length || hotRegions.length || supplyRows.length)" class="insight-kpis">
@@ -53,9 +52,9 @@
         :title="`查看${topOpportunity.district}的小区台账`"
         @click="jumpDistrict(topOpportunity.district, 'community')"
       >
-        <span class="kpi-label">优先关注片区（{{ topOpportunity.signal_label }}）</span>
+        <span class="kpi-label">优先关注（{{ topOpportunity.signal_label }}）</span>
         <strong class="kpi-val">{{ topOpportunity.district }}</strong>
-        <span class="kpi-sub">{{ topOpportunity.community_count }} 小区 / {{ topOpportunity.bank_count }} 银行 · 点击核查 →</span>
+        <span class="kpi-sub">{{ topOpportunity.community_count }} 小区 / {{ topOpportunity.bank_count }} 银行</span>
       </button>
       <button
         v-else-if="bankDensity.length"
@@ -66,7 +65,7 @@
       >
         <span class="kpi-label">网点最密集区</span>
         <strong class="kpi-val">{{ top(bankDensity).label }}</strong>
-        <span class="kpi-sub">{{ top(bankDensity).count }} 家银行 · 点击查看 →</span>
+        <span class="kpi-sub">{{ top(bankDensity).count }} 家银行</span>
       </button>
       <button
         v-if="priceDist.length"
@@ -75,9 +74,9 @@
         :title="`查看${top(priceDist).label}价位的社区台账`"
         @click="jumpPriceRange(top(priceDist).label)"
       >
-        <span class="kpi-label">主流客群价位带</span>
+        <span class="kpi-label">主流价位带</span>
         <strong class="kpi-val">{{ top(priceDist).label }}</strong>
-        <span class="kpi-sub">{{ top(priceDist).count }} 个小区 · 点击查看 →</span>
+        <span class="kpi-sub">{{ top(priceDist).count }} 个小区</span>
       </button>
       <button
         v-if="hotRegions.length"
@@ -88,7 +87,7 @@
       >
         <span class="kpi-label">调研最热区县</span>
         <strong class="kpi-val">{{ top(hotRegions).label }}</strong>
-        <span class="kpi-sub">{{ top(hotRegions).count }} 次查询 · 点击查看 →</span>
+        <span class="kpi-sub">{{ top(hotRegions).count }} 次查询</span>
       </button>
     </div>
 
@@ -139,17 +138,15 @@
             </tbody>
           </table>
         </div>
-        <p v-else-if="!loading" class="empty">当前城市暂无供需交叉数据，触发采集后即可自动生成</p>
-        <p class="hint">口径说明：供需比 = 活跃小区数 ÷ 活跃银行数（越高代表网点相对稀缺）；≥ 全市均比 1.25 倍判为「潜在布点机会」，≤ 0.75 倍判为「竞争密集区」，点击行可直达该区台账。</p>
+        <p v-else-if="!loading" class="empty">暂无供需数据</p>
       </div>
 
-      <!-- 算法主动推荐：O(N) 空间哈希网格 + 3×3 邻域，找出社区密集/均价较高/网点极少的真实空白微片区 -->
+      <!-- 算法主动推荐：空白微片区 -->
       <div v-show="viewMode === 'public'" class="stat-card quality-card" role="region" aria-label="空白微片区算法推荐">
-        <h4>优先关注片区 · 空网格算法推荐 <span class="algo-badge">O(N) 网格</span></h4>
+        <h4>空白微片区推荐</h4>
         <p v-if="!loading && chartErrors.blank" class="chart-error" role="alert">
           {{ chartErrors.blank }} <button class="link-btn" @click="loadAll">重试</button>
         </p>
-        <p class="hint" style="margin: 2px 0 10px;">按 1km 网格线性扫描全库真实点位，统计每格 3×3 邻域（约 1.5km）的小区数、均价与银行数，自动筛出高潜空白点。点击卡片飞到地图并自动画圈测算。</p>
         <div v-if="blankAreas?.items?.length" class="blank-area-list" role="list">
           <button
             v-for="a in blankAreas.items"
@@ -157,7 +154,7 @@
             type="button"
             class="blank-area-item"
             role="listitem"
-            :title="`飞到 ${a.center.lng}, ${a.center.lat} 并自动测算 1km 商圈`"
+            :title="`飞到 ${a.center.lng}, ${a.center.lat} 并测算 1km 商圈`"
             @click="jumpToAssess(a)"
           >
             <span class="ba-rank">{{ a.rank }}</span>
@@ -166,15 +163,14 @@
               <span class="ba-metrics">
                 {{ a.neighborhood.communities }} 小区 /
                 {{ a.neighborhood.banks }} 银行 ·
-                {{ a.neighborhood.avg_price ? `${(a.neighborhood.avg_price / 10000).toFixed(1)}万/㎡` : '均价未采集' }}
-                <em v-if="a.price_confidence === 'none'" class="ba-noprice">（种子区·无均价）</em>
+                {{ a.neighborhood.avg_price ? `${(a.neighborhood.avg_price / 10000).toFixed(1)}万/㎡` : '暂无均价' }}
+                <em v-if="a.price_confidence === 'none'" class="ba-noprice">（无均价）</em>
               </span>
             </span>
             <span class="ba-score">{{ a.score }}<small>分</small></span>
           </button>
         </div>
-        <p v-else-if="!loading" class="empty">当前城市暂无满足「社区密集 + 网点极少」的空白网格</p>
-        <p class="hint">口径说明：按 1km 网格对 3×3 邻域（约 3km 方形）做空间去重粗筛，中心点为网格几何中心（非虚构 POI）；点击卡片飞图后默认以 1km 精确圆复核测算，数字随范围收窄属正常口径差异。</p>
+        <p v-else-if="!loading" class="empty">暂无空白网格推荐</p>
       </div>
 
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="银行网点密度（按区县）">
@@ -274,28 +270,26 @@
           </template>
           <div v-else-if="cityPriceRef" class="city-ref-empty">
             <div class="cre-val mono">
-              <span>参考城市均价</span>
+              <span>城市参考均价</span>
               <strong>≈ {{ (cityPriceRef.avg_price / 10000).toFixed(2) }} 万/㎡</strong>
             </div>
             <p class="cre-meta">
-              {{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}（城市级口径，非单小区均价）
+              {{ cityPriceRef.source_short }} · {{ cityPriceRef.as_of }}
               <a
                 v-if="cityPriceRef.source_url"
                 :href="cityPriceRef.source_url"
                 target="_blank"
                 rel="noopener noreferrer"
-              >查看出处 ↗</a>
+              >来源 ↗</a>
             </p>
-            <p class="cre-note">当前城市暂未采集逐小区价格，不编造小区级价格分档；欢迎通过「纠错 / 补充」提交真实小区价。</p>
           </div>
-          <p v-else class="empty">暂时没有价格分布数据，用户纠错补充后会更完整</p>
+          <p v-else class="empty">暂无价格分布数据</p>
         </div>
-        <p class="hint">均价依据双期公开月报锚点校准的板块价格带 + 小区特征加权，非官方成交价；点价格旁「来源」可查看完整登记，也可由用户纠错更正</p>
       </div>
 
       <!-- 查询热点区域：名次徽章 + 进度条 -->
       <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="查询热点区域">
-        <h4>查询热点区域</h4>
+        <h4 title="下一轮采集顺序由过期时长与热度共同决定（stale 优先，其次热点）">查询热点区域</h4>
         <p v-if="!loading && chartErrors.hotRegions" class="chart-error" role="alert">
           {{ chartErrors.hotRegions }} <button class="link-btn" @click="loadAll">重试</button>
         </p>
@@ -335,21 +329,18 @@
               </span>
             </div>
           </template>
-          <!-- 空态要写清是哪个城市没有记录：切换城市后如果仍显示别市区县，
-               用户会以为功能坏了；这里明确「该城市暂无」。 -->
           <p v-else class="empty">
-            {{ currentCity || '当前城市' }} 还没有查询记录，热点区域会随着使用逐步产生
+            {{ currentCity || '当前城市' }} 还没有查询记录
           </p>
         </div>
-        <p class="hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10.5 21h3M12 3a5.8 5.8 0 0 0-3.6 10.3c.8.7 1.1 1.4 1.1 2.2v.5h5v-.5c0-.8.3-1.5 1.1-2.2A5.8 5.8 0 0 0 12 3z"/></svg>热门区域与过期时长共同决定下一轮抓取顺序（stale 优先，其次热点）</p>
       </div>
       </div>
 
-      <!-- 数据质量与新鲜度：四维指标 + 14 天真实事件趋势 + 区县明细 -->
+      <!-- 数据质量与新鲜度 -->
       <div id="stats-panel-pro" class="stats-group" role="tabpanel" aria-labelledby="stats-tab-pro" v-show="viewMode === 'pro'">
       <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
         <h4>数据质量与新鲜度</h4>
-        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算数据质量指标…</div>
+        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>计算中…</div>
         <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
           <span>{{ qualityError }}</span>
           <button class="btn btn-ghost" @click="loadQuality">重试</button>
@@ -369,7 +360,7 @@
               <span>估算占比</span><b>{{ pctRatio(summary.estimated_price_ratio) }}</b>
             </div>
           </div>
-          <div class="trend-box">
+          <div class="trend-box" title="按真实事件逐日分桶，不做插值">
             <div class="trend-head">
               <span>近 14 天更新趋势</span>
               <span class="trend-legend"><i class="dot crawl"></i>成功抓取<i class="dot fix"></i>纠错采纳</span>
@@ -395,17 +386,17 @@
                 </tr>
               </tbody>
             </table>
-            <p v-if="!qualityDistricts.length" class="empty">暂无 POI 数据，触发抓取后即可查看</p>
+            <p v-if="!qualityDistricts.length" class="empty">暂无 POI 数据</p>
           </div>
-          <p class="hint">新鲜度分按区县记录数加权，只统计真实数据源；趋势按 data_versions 真实事件逐日分桶，不做插值。下一轮优先：{{ priorityText }}</p>
+          <p v-if="priorityText" class="hint">优先更新：{{ priorityText }}</p>
         </template>
-        <p v-else class="empty">数据质量指标暂不可用（需新版后端）</p>
+        <p v-else class="empty">数据质量指标暂不可用</p>
       </div>
 
-      <!-- 业务闭环三数：有留痕 → 有指标 -->
+      <!-- 业务闭环三数 -->
       <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="业务闭环量化指标">
         <h4>业务闭环量化指标</h4>
-        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite">正在计算闭环指标…</div>
+        <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>计算中…</div>
         <div v-else-if="qualityError" class="quality-note quality-error" role="alert">
           <span>{{ qualityError }}</span>
           <button class="btn btn-ghost" @click="loadQuality">重试</button>
@@ -428,19 +419,15 @@
             <div><span>查询驱动的定向抓取</span><b class="mono">{{ loop.feedback_loop.scheduled_district_crawl_count }} 次</b></div>
             <div><span>数据版本留痕</span><b class="mono">{{ loop.provenance.data_version_count }} 条</b></div>
           </div>
-          <!-- S5 口径：纠错表无城市字段，传 city 也仍是全库；其余字段按城市过滤。
-               后端 closed_loop_metrics 的 scope / scope_detail 如实分字段标注，
-               这里原样展示，不把全库数冒充成当前城市数。 -->
-          <p v-if="loop.scope" class="hint">口径：{{ loop.scope }}</p>
-          <p class="hint">采纳率 = 通过 / 全部提交；真实值占比指用户核实均价的小区比例，<strong>字段准确率另由真实用户抽样证明</strong>，本页不冒充。定向抓取次数证明查询热点确实改变了下一轮采集区域。</p>
+          <p v-if="loop.scope" class="hint">{{ loop.scope }}</p>
         </template>
-        <p v-else class="empty">闭环指标暂不可用（需新版后端）</p>
+        <p v-else class="empty">闭环指标暂不可用</p>
       </div>
 
-      <!-- 房价数据来源构成 + 实采价格趋势：让「房价从哪来」可量化、可复核 -->
+      <!-- 房价数据来源构成 + 实采价格趋势 -->
       <div v-show="viewMode === 'pro'" class="stat-card" role="region" aria-label="房价数据来源构成与实采趋势">
         <h4>房价数据来源构成</h4>
-        <div v-if="priceMetaLoading" class="state-bar" role="status" aria-live="polite">正在读取房价来源统计…</div>
+        <div v-if="priceMetaLoading" class="state-bar" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>加载中…</div>
         <p v-else-if="priceMetaError" class="empty">{{ priceMetaError }}</p>
         <template v-else-if="priceCoverage">
           <div class="chart-sum">
@@ -470,18 +457,14 @@
               </tbody>
             </table>
           </div>
-          <p class="hint">
-            三层优先级：人工核实 &gt; 合规网页实采 &gt; 公开基准预估。实采价来自公开汇总页并逐条留存来源页与数据期，
-            是参考均价而非成交价；点列表页价格旁的「实采价」徽章可查看原始凭证。
-          </p>
         </template>
-        <p v-else class="empty">尚无房价来源统计，到「管理工作台 → 数据采集」触发一次房价采集即可查看</p>
+        <p v-else class="empty">暂无房价来源统计</p>
       </div>
 
-      <!-- 数据异常自动巡检：发现问题 → 一键跳列表定位修复的数据治理闭环 -->
+      <!-- 数据异常自动巡检 -->
       <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据异常自动巡检">
         <h4>数据异常自动巡检</h4>
-        <div v-if="anomalyLoading" class="quality-note" role="status" aria-live="polite">正在巡检活跃点位数据质量…</div>
+        <div v-if="anomalyLoading" class="quality-note" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>巡检中…</div>
         <div v-else-if="anomalyError" class="quality-note quality-error" role="alert">
           <span>{{ anomalyError }}</span>
           <button class="btn btn-ghost" @click="loadAnomalies">重试</button>
@@ -516,7 +499,7 @@
               </button>
             </div>
           </div>
-          <p v-else class="hint">当前城市未检出异常记录，数据健康度良好。</p>
+          <p v-else class="empty">未检出异常记录</p>
         </template>
       </div>
       </div>
