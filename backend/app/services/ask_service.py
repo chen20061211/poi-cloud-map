@@ -978,13 +978,14 @@ def _llm_answer(text: str, online_items: list[dict] | None = None) -> str | None
 
 # ============ 对外唯一入口 ============
 def ask(db, q: str, lng: float | None = None, lat: float | None = None,
-        city: str | None = None) -> dict:
+        city: str | None = None, engine: Literal["auto", "rules"] = "auto") -> dict:
     """一句话查询：解析 → 校验 → 本地优先 → 在线地图实时兜底 → DeepSeek 参考总结。
 
     返回结构与 ``AskOut`` 一致：
     ``source`` 表明这次理解是谁做的（llm / rules），``degraded`` 表明是否
     从大模型掉到规则引擎，``fallback`` 表明是否连条件都没抓到、走了关键词，
     ``result_source`` 表明结果来自 local / online / ai_only。
+    ``engine='rules'`` 时严格停留在本地规则解析，不发起任何外部大模型请求。
     """
     t0 = time.perf_counter()
     text = _norm_text(q)
@@ -994,9 +995,12 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
     degraded = False
     raw_city: str | None = None
     raw_district: str | None = None
+    force_rules = engine == "rules"
 
     has_coord = lng is not None and lat is not None
-    if text and settings.LLM_API_KEY:
+    if force_rules:
+        notes.append("已按选择使用本地规则解析（零数据外发）")
+    elif text and settings.LLM_API_KEY:
         try:
             raw = _llm_parse(text)
             if raw:
@@ -1054,7 +1058,8 @@ def ask(db, q: str, lng: float | None = None, lat: float | None = None,
             notes.insert(0, "本地库暂无匹配记录，已通过高德地图实时检索外部位置（非本地入库数据）")
 
     # 三级兜底：非本地在线命中或仍无点位时，由 DeepSeek 生成简洁参考摘要/回答
-    if text and settings.LLM_API_KEY and not degraded and (
+    # 若用户显式选择 engine='rules'，则禁止任何外部大模型调用（零数据外发）
+    if not force_rules and text and settings.LLM_API_KEY and not degraded and (
         len(results["items"]) == 0 or result_source == "online"
     ):
         ai_answer = _llm_answer(

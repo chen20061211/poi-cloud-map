@@ -37,6 +37,16 @@
           >
             我的回执<template v-if="receipts.length"> ({{ receipts.length }})</template>
           </button>
+          <button
+            type="button"
+            class="qf-tab"
+            :class="{ on: mode === 'approved' }"
+            role="tab"
+            :aria-selected="mode === 'approved'"
+            @click="openApproved"
+          >
+            已生效公示<template v-if="approvedTotal > 0"> ({{ approvedTotal }})</template>
+          </button>
         </div>
 
         <!-- 刚提交成功的回执条 -->
@@ -114,7 +124,7 @@
         </form>
 
         <!-- 回执查询与进度跟踪 -->
-        <div v-else class="qf-receipts">
+        <div v-else-if="mode === 'receipts'" class="qf-receipts">
           <div class="qf-lookup">
             <input
               v-model="lookupId"
@@ -154,6 +164,35 @@
           </div>
           <p v-else class="qf-empty">暂无提交记录</p>
         </div>
+
+        <!-- 免登录公开：近期已审核生效公示 -->
+        <div v-else class="qf-receipts">
+          <div class="qf-approved-note">
+            <span>审核通过后已自动回写地图与台账（免登录公开可查）</span>
+            <button type="button" class="link-btn" :disabled="approvedLoading" @click="loadApproved">
+              {{ approvedLoading ? '刷新中…' : '刷新' }}
+            </button>
+          </div>
+          <p v-if="approvedLoading" class="qf-empty">加载已生效纠错记录…</p>
+          <p v-else-if="approvedError" class="qf-empty qf-err">{{ approvedError }}</p>
+          <div v-else-if="approvedItems.length" class="qf-receipt-list">
+            <div v-for="item in approvedItems" :key="item.id" class="qf-receipt-row">
+              <div class="qr-top">
+                <strong class="mono">#{{ item.id }}</strong>
+                <span class="qr-name">{{ item.poi_name || '未命名点位' }}</span>
+                <span class="qf-badge approved">已生效</span>
+              </div>
+              <div class="qr-diff">
+                <span class="qr-field">{{ fieldLabel(item.field) }}</span>
+                <span v-if="item.old_value" class="qr-old">{{ item.old_value }}</span>
+                <span v-if="item.old_value" class="qr-arrow" aria-hidden="true">→</span>
+                <span class="qr-new">{{ item.new_value || '已更新' }}</span>
+              </div>
+              <div v-if="item.reviewed_at" class="qr-time mono">{{ fmtDateTime(item.reviewed_at) }}</div>
+            </div>
+          </div>
+          <p v-else class="qf-empty">暂无已审核生效的纠错记录</p>
+        </div>
         </div>
       </div>
     </Transition>
@@ -162,7 +201,7 @@
 
 <script setup>
 import { ref, watch, onBeforeUnmount } from 'vue'
-import { submitCorrection, fetchCorrectionStatus } from '../api/poi.js'
+import { submitCorrection, fetchCorrectionStatus, fetchRecentApprovedCorrections } from '../api/poi.js'
 import { useToast } from '../composables/useToast.js'
 import { useCity } from '../composables/useCity.js'
 import { describeError } from '../utils/apiError.js'
@@ -208,6 +247,52 @@ const receipts = ref(loadReceipts())
 const lookupId = ref('')
 const lookupResult = ref(null)
 const checking = ref(false)
+const approvedItems = ref([])
+const approvedTotal = ref(0)
+const approvedLoading = ref(false)
+const approvedError = ref('')
+
+const FIELD_LABELS = {
+  name: '名称',
+  address: '地址',
+  phone: '电话',
+  business_hours: '营业时间',
+  bank_type: '银行品牌',
+  service_type: '网点类型',
+  avg_price: '参考均价',
+  built_year: '建成年代',
+  property_fee: '物业费',
+  district: '区县',
+}
+
+function fieldLabel(f) {
+  return FIELD_LABELS[f] || f || '新增/补充'
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return ''
+  return String(iso).replace('T', ' ').replace(/\.\d+Z?$/, '').replace(/Z$/, '')
+}
+
+async function openApproved() {
+  mode.value = 'approved'
+  await loadApproved()
+}
+
+async function loadApproved() {
+  if (approvedLoading.value) return
+  approvedLoading.value = true
+  approvedError.value = ''
+  try {
+    const res = await fetchRecentApprovedCorrections(8)
+    approvedItems.value = Array.isArray(res?.items) ? res.items : []
+    approvedTotal.value = Number(res?.total_approved || approvedItems.value.length)
+  } catch (e) {
+    approvedError.value = '加载失败：' + describeError(e, '请稍后重试')
+  } finally {
+    approvedLoading.value = false
+  }
+}
 
 function statusLabel(s) {
   return { pending: '待审核', approved: '已采纳', rejected: '已驳回' }[s] || s || '待审核'
@@ -372,8 +457,8 @@ onBeforeUnmount(() => {
 
 .qf-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
   padding: 4px;
   border-radius: 10px;
   background: var(--surface-muted);
@@ -381,8 +466,9 @@ onBeforeUnmount(() => {
   margin-bottom: 14px;
 }
 .qf-tab {
-  padding: 8px 12px; border-radius: 7px; font-size: 13px; font-weight: 500;
+  padding: 7px 6px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
   color: var(--t2); background: transparent; transition: all 0.16s ease;
+  white-space: nowrap;
 }
 .qf-tab.on {
   background: var(--surface); color: var(--brand); font-weight: 600;
@@ -456,4 +542,50 @@ onBeforeUnmount(() => {
 .qf-badge.approved { background: rgba(22, 163, 74, 0.14); color: #15803d; }
 .qf-badge.rejected { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
 .qf-empty { text-align: center; color: var(--t3); font-size: 12.5px; padding: 18px 8px; }
+.qf-err { color: var(--danger); }
+.qf-approved-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--t2);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(22, 163, 74, 0.07);
+  border: 1px solid rgba(22, 163, 74, 0.2);
+}
+.qr-diff {
+  margin-top: 5px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.qr-field {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--t2);
+  font-size: 11px;
+}
+.qr-old {
+  color: var(--t3);
+  text-decoration: line-through;
+  word-break: break-all;
+}
+.qr-arrow { color: var(--t3); }
+.qr-new {
+  color: #15803d;
+  font-weight: 600;
+  word-break: break-all;
+}
+.qr-time {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--t3);
+}
 </style>

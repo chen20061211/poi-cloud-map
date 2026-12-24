@@ -159,7 +159,7 @@ def ask_pois(body: AskIn, db: Session = Depends(get_db),
     """把一句中文需求变成一次真实查询，并把「理解结果」原样回传。"""
     if (body.lng is None) != (body.lat is None):
         raise HTTPException(status_code=400, detail="lng 与 lat 需同时提供")
-    return ask_service.ask(db, body.q, body.lng, body.lat, city=body.city)
+    return ask_service.ask(db, body.q, body.lng, body.lat, city=body.city, engine=body.engine)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:

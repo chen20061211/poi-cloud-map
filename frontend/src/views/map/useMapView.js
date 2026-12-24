@@ -97,7 +97,7 @@ let emphasizedMarker = null // 当前被列表强调的图钉，hover 结束只�
 const search = reactive({ keyword: '', loading: false, error: '', results: [], open: false })
 // 「一句话查」状态：enabled 决定同一个输入框走「关键词」还是「自然语言」；
 // data 是后端返回的完整理解结果（interpreted + 条数 + 耗时），只用于展示。
-const ask = reactive({ enabled: false, data: null, truncated: false })
+const ask = reactive({ enabled: false, engine: 'auto', data: null, truncated: false })
 const askChipList = computed(() => (ask.data ? askChips(ask.data) : []))
 const askNoteText = computed(() => (ask.data ? askNotes(ask.data).join('；') : ''))
 const askHint = computed(() => (ask.data ? askResultHint(ask.data) : ''))
@@ -398,6 +398,14 @@ function toggleAsk() {
   ask.data = null
 }
 
+// 显式切换解析引擎：auto（DeepSeek 优先并自动降级） / rules（仅本地规则，零数据外发）
+function toggleAskEngine() {
+  ask.engine = ask.engine === 'auto' ? 'rules' : 'auto'
+  if (ask.enabled && search.keyword.trim() && ask.data) {
+    doAsk()
+  }
+}
+
 async function doSearch() {
   // 清掉未触发的防抖定时器，避免按 Enter 与 300ms 防抖各发一次请求
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
@@ -469,7 +477,7 @@ async function doAsk() {
   search.results = []
   ask.data = null
   try {
-    const body = { q }
+    const body = { q, engine: ask.engine || 'auto' }
     // 已定位时带上坐标：走关键词兜底时能按距离排序，比纯相关度更贴近「附近」的语义
     if (myPos.value) {
       body.lng = myPos.value.lng
@@ -1638,6 +1646,7 @@ function retry() {
     syncView,
     syncZoomSlider,
     toggleAsk,
+    toggleAskEngine,
     toggleBoxSelect,
     toggleHeatmap,
     toggleLayer,

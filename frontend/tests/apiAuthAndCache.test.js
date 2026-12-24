@@ -31,6 +31,9 @@ test('needsAdminToken：公开只读 GET 返回 false', () => {
   assert.equal(needsAdminToken({ method: 'get', url: '/poi/map' }), false)
   assert.equal(needsAdminToken({ method: 'get', url: '/health' }), false)
   assert.equal(needsAdminToken({ method: 'get', url: '/poi/stats/freshness' }), false)
+  assert.equal(needsAdminToken({ method: 'get', url: '/poi/stats/service-coverage' }), false)
+  assert.equal(needsAdminToken({ method: 'get', url: '/poi/corrections/recent-approved' }), false)
+  assert.equal(needsAdminToken({ method: 'get', url: '/poi/corrections/recent-approved?limit=8' }), false)
 })
 
 test('缩放滑块换算：边界夹紧与往返一致', () => {

@@ -329,7 +329,12 @@ class PriceRangeItem(BaseModel):
 class PriceDistributionOut(BaseModel):
     """``/poi/stats/price-distribution`` 响应。"""
 
+    model_config = ConfigDict(extra="allow")
+
     items: list[PriceRangeItem] = Field(default_factory=list)
+    quantiles: dict | None = Field(
+        None, description="有效均价分位统计（mean/p50/p90/min/max，缺失值不计 0）"
+    )
 
 
 class PriceCoverageOut(BaseModel):

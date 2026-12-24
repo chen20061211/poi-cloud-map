@@ -1206,6 +1206,170 @@ def price_distribution(db: Session, city: str | None = None) -> list[dict]:
     return [{"range": label, "count": counts[label]} for label, _lo, _hi in PRICE_BUCKETS]
 
 
+def _percentile(sorted_vals: list[float], p: float) -> float:
+    """线性插值分位数（sorted_vals 非空，p 在 [0, 1]）。"""
+    n = len(sorted_vals)
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = (n - 1) * p
+    lo = int(math.floor(pos))
+    hi = min(n - 1, int(math.ceil(pos)))
+    if lo == hi:
+        return float(sorted_vals[lo])
+    frac = pos - lo
+    return float(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac)
+
+
+def price_quantiles(db: Session, city: str | None = None) -> dict | None:
+    """小区有效均价分位统计（mean / p50 / p90 / min / max）。
+
+    严格口径：仅纳入 is_active 且 avg_price > 0 的小区，缺失值不计入 0。
+    """
+    q = db.query(Community.avg_price).filter(
+        Community.is_active.is_(True),
+        Community.avg_price.isnot(None),
+        Community.avg_price > 0,
+    )
+    q = _visible(q, Community)
+    if city:
+        q = q.filter(Community.city.in_(_city_names(city)))
+
+    vals = sorted(float(row[0]) for row in q.all() if row[0] is not None and float(row[0]) > 0)
+    if not vals:
+        return None
+    n = len(vals)
+    return {
+        "count": n,
+        "mean": round(sum(vals) / n),
+        "p50": round(_percentile(vals, 0.5)),
+        "p90": round(_percentile(vals, 0.9)),
+        "min": round(vals[0]),
+        "max": round(vals[-1]),
+        "note": "仅统计有效均价小区，缺失值不计入 0",
+    }
+
+
+def service_coverage_stats(db: Session, city: str | None = None) -> dict:
+    """社区金融服务半径覆盖率（500m / 1km / 2km 内至少有 1 家银行网点）。
+
+    使用 0.01 度空间网格（约 1.1km）+ 周边 5×5 邻域网格配合球面距离 ``_haversine``，
+    在 PostgreSQL 与 SQLite 单测环境下行为完全一致且时间复杂度接近 O(N)。
+    """
+    city_names = _city_names(city) if city else ()
+
+    cq = db.query(Community.id, Community.district, Community.lng, Community.lat).filter(
+        Community.is_active.is_(True),
+        Community.lng.isnot(None),
+        Community.lat.isnot(None),
+    )
+    cq = _visible(cq, Community)
+    if city_names:
+        cq = cq.filter(Community.city.in_(city_names))
+    communities = [
+        (row[0], (row[1] or "").strip() or "未知", float(row[2]), float(row[3]))
+        for row in cq.all()
+        if row[2] is not None and row[3] is not None
+    ]
+
+    bq = db.query(Bank.lng, Bank.lat).filter(
+        Bank.is_active.is_(True),
+        Bank.lng.isnot(None),
+        Bank.lat.isnot(None),
+    )
+    bq = _visible(bq, Bank)
+    if city_names:
+        bq = bq.filter(Bank.city.in_(city_names))
+    banks = [
+        (float(row[0]), float(row[1]))
+        for row in bq.all()
+        if row[0] is not None and row[1] is not None
+    ]
+
+    cell_deg = 0.01
+    bank_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for blng, blat in banks:
+        gx = int(math.floor(blng / cell_deg))
+        gy = int(math.floor(blat / cell_deg))
+        bank_grid.setdefault((gx, gy), []).append((blng, blat))
+
+    total = len(communities)
+    covered_counts = {500: 0, 1000: 0, 2000: 0}
+    nearest_within_2km: list[float] = []
+    district_totals: dict[str, int] = {}
+    district_blind_1km: dict[str, int] = {}
+
+    for _cid, dist_name, clng, clat in communities:
+        district_totals[dist_name] = district_totals.get(dist_name, 0) + 1
+        gx = int(math.floor(clng / cell_deg))
+        gy = int(math.floor(clat / cell_deg))
+        best = float("inf")
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                pts = bank_grid.get((gx + dx, gy + dy))
+                if not pts:
+                    continue
+                for blng, blat in pts:
+                    d = _haversine(clng, clat, blng, blat)
+                    if d < best:
+                        best = d
+        if best <= 500:
+            covered_counts[500] += 1
+        if best <= 1000:
+            covered_counts[1000] += 1
+        else:
+            district_blind_1km[dist_name] = district_blind_1km.get(dist_name, 0) + 1
+        if best <= 2000:
+            covered_counts[2000] += 1
+            nearest_within_2km.append(best)
+
+    radius_labels = {
+        500: "500m 步行圈",
+        1000: "1km 核心圈",
+        2000: "2km 拓展圈",
+    }
+    radii = [
+        {
+            "radius_m": r,
+            "label": radius_labels[r],
+            "covered": covered_counts[r],
+            "total": total,
+            "ratio": round(covered_counts[r] / total, 4) if total else 0.0,
+            "blind": total - covered_counts[r],
+        }
+        for r in (500, 1000, 2000)
+    ]
+
+    nearest_within_2km.sort()
+    median_nearest_m = (
+        round(_percentile(nearest_within_2km, 0.5))
+        if nearest_within_2km else None
+    )
+
+    blind_districts = sorted(
+        (
+            {
+                "district": d,
+                "blind": n,
+                "total": district_totals.get(d, n),
+                "blind_ratio": round(n / district_totals[d], 4) if district_totals.get(d) else 0.0,
+            }
+            for d, n in district_blind_1km.items()
+            if n > 0
+        ),
+        key=lambda x: (-x["blind"], -x["blind_ratio"], x["district"]),
+    )[:5]
+
+    return {
+        "city": city or "全部",
+        "total_communities": total,
+        "total_banks": len(banks),
+        "radii": radii,
+        "median_nearest_m": median_nearest_m,
+        "blind_1km_districts": blind_districts,
+        "note": "仅统计含有效坐标的在库小区与银行网点，中位最近距离基于 2km 内可达小区计算",
+    }
+
+
 def list_data_versions(db: Session, limit: int = 20) -> list[dict]:
     """数据版本记录：展示每次抓取 / 用户纠错对主表的变更留痕。
 

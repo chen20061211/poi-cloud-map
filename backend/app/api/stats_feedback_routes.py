@@ -78,13 +78,27 @@ def blank_micro_areas(city: str | None = Query(None, max_length=64),
 def price_distribution(city: str | None = Query(None, max_length=64),
                        __rl: None = Depends(public_read_rate_limit),
                        db: Session = Depends(get_db)):
-    """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万）。
+    """小区均价按固定档位分桶统计（<2万 / 2-3万 / 3-5万 / 5-8万 / >8万），附带均价与 P50/P90 分位。
 
-    均价为 NULL 的小区不计入任何桶，各来源占比见 ``GET /stats/price-coverage``。
+    均价为 NULL 的小区不计入任何桶与分位统计，各来源占比见 ``GET /stats/price-coverage``。
     """
     return _stats_cached(
         db, "price_distribution", city,
-        lambda: {"items": poi_service.price_distribution(db, city)},
+        lambda: {
+            "items": poi_service.price_distribution(db, city),
+            "quantiles": poi_service.price_quantiles(db, city),
+        },
+    )
+
+
+@router.get("/stats/service-coverage", summary="社区金融服务半径覆盖率（500m / 1km / 2km）")
+def service_coverage(city: str | None = Query(None, max_length=64),
+                     __rl: None = Depends(public_read_rate_limit),
+                     db: Session = Depends(get_db)):
+    """统计当前城市小区在 500m / 1km / 2km 内至少有 1 家银行网点覆盖的比例与 1km 盲区区县分布。"""
+    return _stats_cached(
+        db, "service_coverage", city,
+        lambda: poi_service.service_coverage_stats(db, city),
     )
 
 
@@ -176,6 +190,44 @@ def submit_correction(body: CorrectionIn, db: Session = Depends(get_db),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/corrections/recent-approved",
+            summary="公开查询近期已审核生效的众包纠错公示（无需管理令牌）")
+def get_recent_approved_corrections(
+    limit: int = Query(8, ge=1, le=20, description="返回条数"),
+    __rl: None = Depends(public_read_rate_limit),
+    db: Session = Depends(get_db),
+):
+    """免登录只读脱敏公示：仅返回审核通过并已回写主表的近期纠错记录，便于核验众包闭环。"""
+    from sqlalchemy import func
+    from app.models.poi import Correction
+
+    approved_filter = func.lower(Correction.status) == "approved"
+    total_approved = int(db.query(func.count(Correction.id)).filter(approved_filter).scalar() or 0)
+    rows = (
+        db.query(Correction)
+        .filter(approved_filter)
+        .order_by(Correction.reviewed_at.desc().nullslast(), Correction.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {
+        "total_approved": total_approved,
+        "items": [
+            {
+                "id": c.id,
+                "target_type": c.target_type,
+                "poi_name": redact_text(c.poi_name or ""),
+                "field": c.field or "",
+                "old_value": redact_text(c.old_value or ""),
+                "new_value": redact_text(c.new_value or ""),
+                "reviewed_at": poi_service.iso_utc(c.reviewed_at),
+                "created_at": poi_service.iso_utc(c.created_at),
+            }
+            for c in rows
+        ],
+    }
 
 
 @router.get("/corrections/{correction_id}/status",

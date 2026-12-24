@@ -73,8 +73,11 @@ export function needsAdminToken(config) {
   const rawUrl = String(config?.url || '')
   const path = rawUrl.split('?')[0].replace(/\/+$/, '') || '/'
   if (method === 'post' && PUBLIC_POST_PATHS.has(path)) return false
-  // 公开反馈回执状态查询（GET /poi/corrections/:id/status）无需令牌
-  if (method === 'get' && /^\/poi\/corrections\/\d+\/status$/.test(path)) return false
+  // 公开反馈回执状态查询与已生效纠错公示（均无需管理令牌）
+  if (method === 'get' && (
+    path === '/poi/corrections/recent-approved'
+    || /^\/poi\/corrections\/\d+\/status$/.test(path)
+  )) return false
   if (['post', 'put', 'patch', 'delete'].includes(method)) return true
   return ADMIN_READ_PATHS.some((p) => path === p || path.startsWith(`${p}/`))
 }
@@ -376,6 +379,11 @@ export function fetchHotRegions(city) {
     .then((r) => r.data)
 }
 
+// 社区金融服务半径覆盖率（500m / 1km / 2km 内至少有 1 家银行覆盖）
+export function fetchServiceCoverage(city) {
+  return http.get('/poi/stats/service-coverage', { params: city ? { city } : undefined }).then((r) => r.data)
+}
+
 // 数据质量四维指标 + 14 天更新趋势。公开只读、不含个人信息；
 // 与下面三个统计接口分开请求，旧版后端没有这两个路径时不影响原有图表。
 export function fetchFreshness(city) {
@@ -409,6 +417,11 @@ export function submitCorrection(body) {
 
 export function fetchCorrectionStatus(id) {
   return http.get(`/poi/corrections/${id}/status`).then((r) => r.data)
+}
+
+// 免登录公开只读：近期已审核生效的众包纠错公示
+export function fetchRecentApprovedCorrections(limit = 8) {
+  return http.get('/poi/corrections/recent-approved', { params: { limit } }).then((r) => r.data)
 }
 
 export function fetchCorrections(status) {

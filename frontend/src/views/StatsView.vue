@@ -285,6 +285,53 @@
           </div>
           <p v-else class="empty">暂无价格分布数据</p>
         </div>
+        <div v-if="!loading && priceQuantiles" class="quantile-strip" role="note" aria-label="有效均价分位统计">
+          <div class="q-item"><span>均价</span><b class="mono">{{ fmtWan(priceQuantiles.mean) }}万</b></div>
+          <div class="q-item"><span>中位 P50</span><b class="mono">{{ fmtWan(priceQuantiles.p50) }}万</b></div>
+          <div class="q-item"><span>高端 P90</span><b class="mono">{{ fmtWan(priceQuantiles.p90) }}万</b></div>
+          <span class="q-note">有效样本 {{ priceQuantiles.count }} 个 · 缺失值不计 0</span>
+        </div>
+      </div>
+
+      <!-- 社区金融服务半径覆盖率（500m / 1km / 2km） -->
+      <div v-show="viewMode === 'public'" class="stat-card" role="region" aria-label="社区金融服务半径覆盖率">
+        <h4>社区金融服务半径覆盖率</h4>
+        <p v-if="!loading && chartErrors.coverage" class="chart-error" role="alert">
+          {{ chartErrors.coverage }} <button class="link-btn" @click="loadAll">重试</button>
+        </p>
+        <template v-else-if="serviceCoverage && serviceCoverage.total_communities > 0">
+          <div class="chart-sum">
+            <span>覆盖样本 <b>{{ serviceCoverage.total_communities }}</b> 小区 / <b>{{ serviceCoverage.total_banks }}</b> 银行</span>
+            <span v-if="serviceCoverage.median_nearest_m != null" class="chip">
+              中位最近 {{ serviceCoverage.median_nearest_m }}m
+            </span>
+          </div>
+          <div class="bar-chart" role="list" aria-label="服务半径覆盖率">
+            <div v-for="r in serviceCoverage.radii" :key="r.radius_m" class="bar-row" role="listitem">
+              <span class="bar-label">{{ r.label }}</span>
+              <div class="bar-track">
+                <div class="bar-fill cov" :style="{ width: Math.max(Math.round(r.ratio * 100), 2) + '%' }"></div>
+              </div>
+              <span class="bar-val" :title="`${r.label}：已覆盖 ${r.covered} / ${r.total} 个小区，盲区 ${r.blind} 个`">
+                {{ Math.round(r.ratio * 100) }}%<em>{{ r.blind }}盲</em>
+              </span>
+            </div>
+          </div>
+          <div v-if="serviceCoverage.blind_1km_districts?.length" class="blind-pills">
+            <span class="bp-label">1km 盲区较多：</span>
+            <button
+              v-for="d in serviceCoverage.blind_1km_districts"
+              :key="d.district"
+              type="button"
+              class="bp-chip"
+              :title="`点击查看${d.district}小区台账（${d.blind}/${d.total} 个小区 1km 内无银行）`"
+              @click="jumpDistrict(d.district, 'community')"
+            >
+              {{ d.district }} · {{ d.blind }}
+            </button>
+          </div>
+        </template>
+        <p v-else-if="!loading" class="empty">暂无服务覆盖率数据</p>
       </div>
 
       <!-- 查询热点区域：名次徽章 + 进度条 -->
@@ -338,6 +385,22 @@
 
       <!-- 数据质量与新鲜度 -->
       <div id="stats-panel-pro" class="stats-group" role="tabpanel" aria-labelledby="stats-tab-pro" v-show="viewMode === 'pro'">
+      <!-- 六环自驱业务闭环实时监控流水线 -->
+      <div v-show="viewMode === 'pro'" class="stat-card quality-card span-all" role="region" aria-label="六环自驱业务闭环实时监控">
+        <h4>六环自驱业务闭环 · 实时运行监控</h4>
+        <div class="pipeline-strip" role="list">
+          <div v-for="(st, idx) in pipelineSteps" :key="st.no" class="pipe-node" role="listitem">
+            <div class="pipe-top">
+              <span class="pipe-no mono">{{ st.no }}</span>
+              <span class="pipe-title">{{ st.title }}</span>
+            </div>
+            <strong class="pipe-val mono">{{ st.value }}</strong>
+            <span class="pipe-sub">{{ st.sub }}</span>
+            <span v-if="idx < pipelineSteps.length - 1" class="pipe-arrow" aria-hidden="true">›</span>
+          </div>
+        </div>
+      </div>
+
       <div v-show="viewMode === 'pro'" class="stat-card quality-card" role="region" aria-label="数据质量与新鲜度">
         <h4>数据质量与新鲜度</h4>
         <div v-if="qualityLoading" class="quality-note" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>计算中…</div>
@@ -389,6 +452,27 @@
             <p v-if="!qualityDistricts.length" class="empty">暂无 POI 数据</p>
           </div>
           <p v-if="priorityText" class="hint">优先更新：{{ priorityText }}</p>
+          <div v-if="bankFieldCompleteness.length || communityFieldCompleteness.length" class="fc-section">
+            <div class="fc-head">核心字段完整率画像（仅统计是否填充）</div>
+            <div class="fc-grid">
+              <div class="fc-col">
+                <div class="fc-col-title">银行网点</div>
+                <div v-for="fc in bankFieldCompleteness" :key="`b-${fc.field}`" class="fc-row">
+                  <span class="fc-label">{{ fc.label }}</span>
+                  <div class="fc-track"><div class="fc-fill bank" :style="{ width: Math.round(fc.ratio * 100) + '%' }"></div></div>
+                  <span class="fc-pct mono">{{ Math.round(fc.ratio * 100) }}%</span>
+                </div>
+              </div>
+              <div class="fc-col">
+                <div class="fc-col-title">住宅小区</div>
+                <div v-for="fc in communityFieldCompleteness" :key="`c-${fc.field}`" class="fc-row">
+                  <span class="fc-label">{{ fc.label }}</span>
+                  <div class="fc-track"><div class="fc-fill com" :style="{ width: Math.round(fc.ratio * 100) + '%' }"></div></div>
+                  <span class="fc-pct mono">{{ Math.round(fc.ratio * 100) }}%</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </template>
         <p v-else class="empty">数据质量指标暂不可用</p>
       </div>
@@ -502,6 +586,29 @@
           <p v-else class="empty">未检出异常记录</p>
         </template>
       </div>
+
+      <!-- 6 源采集实库量与合规风控矩阵（免登录公开可查） -->
+      <div v-show="viewMode === 'pro'" class="stat-card quality-card span-all" role="region" aria-label="多源采集与合规风控矩阵">
+        <h4>多源采集实库量与合规风控防线</h4>
+        <div v-if="proSourcesLoading" class="quality-note" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>读取数据源状态…</div>
+        <p v-else-if="proSourcesError" class="chart-error" role="alert">{{ proSourcesError }} <button class="link-btn" @click="loadSourceMatrix">重试</button></p>
+        <div v-else-if="sourceMatrix.length" class="source-matrix">
+          <div v-for="s in sourceMatrix" :key="s.key" class="sm-card" :class="{ active: s.total_records > 0 }">
+            <div class="sm-head">
+              <strong>{{ s.label }}</strong>
+              <span class="fresh-tag" :class="s.available ? 'ok' : 'stale'">{{ s.available ? '已就绪' : '未启用' }}</span>
+            </div>
+            <div class="sm-nums mono">
+              <span>总入库 <b>{{ s.total_records }}</b></span>
+              <span>银行 {{ s.bank_count }} · 小区 {{ s.community_count }}</span>
+            </div>
+            <div v-if="s.compliance?.length" class="sm-rules">
+              <span v-for="(rule, i) in s.compliance.slice(0, 2)" :key="i" class="sm-rule">{{ rule }}</span>
+            </div>
+          </div>
+        </div>
+        <p v-else class="empty">暂无数据源配置信息</p>
+      </div>
       </div>
     </div>
   </div>
@@ -512,7 +619,8 @@ import { computed, ref, watch, nextTick, onMounted } from 'vue'
 import { useCity } from '../composables/useCity.js'
 import {
   fetchBankDensity, fetchDistrictSupplyDemand, fetchBlankMicroAreas, fetchPriceDistribution, fetchHotRegions,
-  fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend, fetchAnomalies,
+  fetchServiceCoverage, fetchFreshness, fetchClosedLoop, fetchPriceCoverage, fetchPriceTrend, fetchAnomalies,
+  listCrawlSources, getCrawlSourceStats,
 } from '../api/poi.js'
 import {
   pctRatio, fmtTime, freshLabel, topDistricts,
@@ -550,12 +658,14 @@ const bankDensity = ref([])
 const supplyDemand = ref(null)
 const blankAreas = ref(null) // 空白微片区算法推荐（失败时保持 null，不阻塞其他统计）
 const priceDist = ref([])
+const priceQuantiles = ref(null)
+const serviceCoverage = ref(null)
 const hotRegions = ref([])
 const loading = ref(false)
 const error = ref('')
 // F6：图表级失败文案（只影响对应图表）。任一主图表失败不再整页清空，
-// 旧数据保留、图表下方给重试；五路全失败才亮全局错误条。
-const chartErrors = ref({ bankDensity: '', priceDist: '', hotRegions: '', supply: '', blank: '' })
+// 旧数据保留、图表下方给重试；全失败才亮全局错误条。
+const chartErrors = ref({ bankDensity: '', priceDist: '', hotRegions: '', supply: '', blank: '', coverage: '' })
 
 const supplySummary = computed(() => supplyDemand.value?.summary || null)
 const supplyRows = computed(() => supplyDemand.value?.items || [])
@@ -603,6 +713,86 @@ const priceMetaError = ref('')
 const anomalies = ref(null)
 const anomalyLoading = ref(false)
 const anomalyError = ref('')
+
+const crawlSources = ref([])
+const crawlSourceStats = ref([])
+const proSourcesLoading = ref(false)
+const proSourcesError = ref('')
+
+function fmtWan(v) {
+  const n = Number(v)
+  return Number.isFinite(n) ? (n / 10000).toFixed(1) : '—'
+}
+
+const bankFieldCompleteness = computed(() =>
+  (summary.value?.field_completeness || []).filter((x) => x.target === 'bank'),
+)
+const communityFieldCompleteness = computed(() =>
+  (summary.value?.field_completeness || []).filter((x) => x.target === 'community'),
+)
+
+const sourceMatrix = computed(() => {
+  const statsMap = new Map((crawlSourceStats.value || []).map((x) => [x.key, x]))
+  const list = crawlSources.value || []
+  if (list.length) {
+    return list.map((src) => {
+      const st = statsMap.get(src.key) || {}
+      return {
+        key: src.key,
+        label: src.label || st.label || src.key,
+        available: src.available ?? st.available ?? false,
+        bank_count: st.bank_count || 0,
+        community_count: st.community_count || 0,
+        total_records: st.total_records || 0,
+        task_count: st.task_count || 0,
+        compliance: Array.isArray(src.compliance) ? src.compliance : [],
+      }
+    })
+  }
+  return (crawlSourceStats.value || []).map((st) => ({
+    ...st,
+    compliance: [],
+  }))
+})
+
+const pipelineSteps = computed(() => {
+  const activeSources = (crawlSourceStats.value || []).filter((s) => (s.total_records || 0) > 0 && s.key !== 'price_web').length
+  const totalTasks = (crawlSourceStats.value || []).reduce((acc, s) => acc + (s.task_count || 0), 0)
+  const totalPoi = summary.value?.record_count ?? ((summary.value?.bank_count || 0) + (summary.value?.community_count || 0))
+  const qLogs = loop.value?.feedback_loop?.query_log_count ?? 0
+  const hotD = loop.value?.feedback_loop?.hot_district_count ?? 0
+  const cTotal = loop.value?.corrections?.total ?? 0
+  const cPending = loop.value?.corrections?.pending ?? 0
+  const cApproved = loop.value?.corrections?.approved ?? 0
+  const cRate = loop.value?.corrections?.adoption_rate != null ? pctRatio(loop.value.corrections.adoption_rate) : '—'
+  const vers = loop.value?.provenance?.data_version_count ?? 0
+  const sched = loop.value?.feedback_loop?.scheduled_district_crawl_count ?? 0
+  return [
+    { no: '01', title: '多源合规采集', value: `${activeSources} 源`, sub: `${totalTasks} 次任务` },
+    { no: '02', title: '清洗纠偏入库', value: `${totalPoi}`, sub: `银行/小区有效点` },
+    { no: '03', title: '空间检索与洞察', value: `${qLogs}`, sub: `${hotD} 个热点区县` },
+    { no: '04', title: '众包纠错上报', value: `${cTotal}`, sub: `${cPending} 条待审核` },
+    { no: '05', title: '审核校验回写', value: `${cApproved}`, sub: `采纳率 ${cRate}` },
+    { no: '06', title: '版本与热点重采', value: `${vers}`, sub: `定向重采 ${sched} 次` },
+  ]
+})
+
+async function loadSourceMatrix() {
+  proSourcesLoading.value = true
+  proSourcesError.value = ''
+  try {
+    const [srcs, stats] = await Promise.all([
+      listCrawlSources().catch(() => ({ items: [] })),
+      getCrawlSourceStats().catch(() => ({ items: [] })),
+    ])
+    crawlSources.value = srcs?.items || []
+    crawlSourceStats.value = stats?.items || []
+  } catch (e) {
+    proSourcesError.value = '数据源矩阵加载失败：' + describeError(e)
+  } finally {
+    proSourcesLoading.value = false
+  }
+}
 
 const ANOMALY_LABELS = {
   invalid_coord: '坐标无效',
@@ -685,6 +875,7 @@ function loadProPanels() {
   loadQuality()
   loadPriceMeta()
   loadAnomalies()
+  loadSourceMatrix()
 }
 
 onMounted(() => {
@@ -713,12 +904,13 @@ async function loadAll() {
   const city = currentCity.value || '深圳'
   // F6：五路各自 .catch(()=>null)——一路 500/超时只让本图降级，
   // 不再像旧 Promise.all 那样整页报错清空其余四张已成功的图。
-  const [d1, d2, d3, sd, ba] = await Promise.all([
+  const [d1, d2, d3, sd, ba, cov] = await Promise.all([
     fetchBankDensity(city).catch(() => null),
     fetchPriceDistribution(city).catch(() => null),
     fetchHotRegions(city).catch(() => null),
     fetchDistrictSupplyDemand(city).catch(() => null),
     fetchBlankMicroAreas(city).catch(() => null),
+    fetchServiceCoverage(city).catch(() => null),
   ])
   if (!statsGate.isCurrent(seq)) return // 快速切城：旧城市响应直接丢弃
   // 失败的图保留旧数据（不清空），只记图表级错误；成功的图正常更新。
@@ -728,16 +920,21 @@ async function loadAll() {
     hotRegions: d3 ? '' : '热点区域加载失败，已保留上次数据',
     supply: sd ? '' : '供需比加载失败，已保留上次数据',
     blank: ba ? '' : '空白片区推荐加载失败，已保留上次数据',
+    coverage: cov ? '' : '服务半径覆盖率加载失败，已保留上次数据',
   }
   if (d1) bankDensity.value = d1.items || []
-  if (d2) priceDist.value = d2.items || []
+  if (d2) {
+    priceDist.value = d2.items || []
+    priceQuantiles.value = d2.quantiles || null
+  }
   if (d3) hotRegions.value = d3.items || []
   if (sd) supplyDemand.value = sd
   if (ba) blankAreas.value = ba
-  // 五路全失败（且此前无任何数据）才亮全局错误条，给整页重试入口
-  if (!d1 && !d2 && !d3 && !sd && !ba
+  if (cov) serviceCoverage.value = cov
+  // 全失败（且此前无任何数据）才亮全局错误条，给整页重试入口
+  if (!d1 && !d2 && !d3 && !sd && !ba && !cov
     && !bankDensity.value.length && !priceDist.value.length && !hotRegions.value.length
-    && !supplyDemand.value && !blankAreas.value) {
+    && !supplyDemand.value && !blankAreas.value && !serviceCoverage.value) {
     error.value = '统计数据加载失败：请检查网络后重试'
   }
   loading.value = false
@@ -1434,7 +1631,124 @@ const donutSegs = computed(() => {
 .ba-score { flex: 0 0 auto; font-size: 17px; font-weight: 800; color: var(--brand); }
 .ba-score small { font-size: 10px; font-weight: 500; color: var(--t2); margin-left: 2px; }
 
+/* 新增：均价分位条 / 服务半径覆盖率 / 六环闭环流水线 / 字段完整率 / 多源合规矩阵 */
+.span-all { grid-column: 1 / -1; }
+.quantile-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.q-item { display: inline-flex; align-items: baseline; gap: 5px; font-size: 11.5px; color: var(--t3); }
+.q-item b { font-size: 13px; color: var(--t1); }
+.q-note { margin-left: auto; font-size: 11px; color: var(--t3); }
+.bar-fill.cov { background: linear-gradient(90deg, #34d399 0%, #0d9488 70%, #0f766e 100%); }
+.blind-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+.bp-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  color: #b45309;
+  cursor: pointer;
+}
+.bp-chip:hover { background: rgba(245, 158, 11, 0.18); }
+
+.pipeline-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+.pipe-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(180deg, #ffffff 0%, #f4f8ff 100%);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--brand);
+  min-width: 0;
+}
+.pipe-top { display: flex; align-items: center; gap: 5px; }
+.pipe-no {
+  font-size: 10.5px; font-weight: 700; color: var(--brand);
+  background: rgba(37, 99, 235, 0.1); padding: 1px 5px; border-radius: 4px;
+}
+.pipe-title { font-size: 11.5px; font-weight: 600; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pipe-val { font-size: 18px; font-weight: 800; color: var(--t1); line-height: 1.2; }
+.pipe-sub { font-size: 11px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pipe-arrow {
+  position: absolute;
+  right: -9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 700;
+  z-index: 2;
+}
+
+.fc-section { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.fc-head { font-size: 12px; font-weight: 600; color: var(--t2); margin-bottom: 8px; }
+.fc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.fc-col-title { font-size: 11px; color: var(--t3); margin-bottom: 6px; font-weight: 600; }
+.fc-row { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: 11.5px; }
+.fc-label { width: 52px; color: var(--t2); flex-shrink: 0; }
+.fc-track { flex: 1; height: 8px; border-radius: 999px; background: var(--surface-muted); overflow: hidden; }
+.fc-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+.fc-fill.bank { background: var(--brand); }
+.fc-fill.com { background: #0d9488; }
+.fc-pct { width: 34px; text-align: right; color: var(--t2); font-size: 11px; }
+
+.source-matrix { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.sm-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sm-card.active { background: #f8fbff; border-color: rgba(37, 99, 235, 0.25); }
+.sm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--t1); }
+.sm-nums { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--t2); }
+.sm-nums b { color: var(--brand); }
+.sm-rules { display: flex; flex-direction: column; gap: 3px; }
+.sm-rule { font-size: 11px; color: var(--t3); line-height: 1.4; }
+
+@media (max-width: 1100px) {
+  .pipeline-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pipe-arrow { display: none; }
+}
+
 @media (max-width: 768px) {
+  .pipeline-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fc-grid { grid-template-columns: minmax(0, 1fr); }
+  .q-note { margin-left: 0; }
   .insight-kpis { grid-template-columns: minmax(0, 1fr); }
   /* 窄屏改单列，避免 minmax(320px) 造成横向溢出 */
   .stats-grid { grid-template-columns: minmax(0, 1fr); }

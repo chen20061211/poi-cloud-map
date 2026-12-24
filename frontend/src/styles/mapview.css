@@ -215,6 +215,45 @@
   margin-left: 4px;
   text-decoration: underline;
 }
+.map-search.ask-mode .search-drop {
+  top: 86px;
+}
+/* 一句话查解析引擎显式切换条（DeepSeek 智能 / 仅本地规则零外发） */
+.ask-engine-bar {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  z-index: 25;
+  backdrop-filter: blur(8px);
+}
+.ask-engine-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t2);
+  background: transparent;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.ask-engine-pill:hover { color: var(--t1); }
+.ask-engine-pill.on {
+  background: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+.ask-engine-pill.local.on {
+  background: #d97706;
+  color: #fff;
+}
 /* 理解结果面板：先回答「系统听懂了什么」，再列结果 */
 .ask-interp {
   padding: 7px 9px 8px;

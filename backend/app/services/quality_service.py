@@ -478,6 +478,42 @@ def freshness_snapshot(db: Session, city: str | None = None,
     overall_missing = {**{f"banks.{k}": v for k, v in b_missing.items()},
                        **{f"communities.{k}": v for k, v in c_missing.items()}}
 
+    bank_total = sum(g["total"] for g in banks.values())
+    com_total = sum(g["total"] for g in coms.values())
+    bank_field_labels = {
+        "address": "地址",
+        "phone": "联系电话",
+        "business_hours": "营业时间",
+        "bank_type": "银行品牌",
+    }
+    community_field_labels = {
+        "address": "地址",
+        "built_year": "建成年代",
+        "avg_price": "参考均价",
+        "property_fee": "物业费",
+    }
+    field_completeness = [
+        {
+            "target": "bank",
+            "field": f,
+            "label": bank_field_labels.get(f, f),
+            "filled": max(0, bank_total - b_missing.get(f, 0)),
+            "total": bank_total,
+            "ratio": round(max(0, bank_total - b_missing.get(f, 0)) / bank_total, 4) if bank_total else 0.0,
+        }
+        for f in BANK_FIELDS
+    ] + [
+        {
+            "target": "community",
+            "field": f,
+            "label": community_field_labels.get(f, f),
+            "filled": max(0, com_total - c_missing.get(f, 0)),
+            "total": com_total,
+            "ratio": round(max(0, com_total - c_missing.get(f, 0)) / com_total, 4) if com_total else 0.0,
+        }
+        for f in COMMUNITY_FIELDS
+    ]
+
     fresh_records = sum(r["record_count"] for r in rows
                         if r["last_success_at"] and not r["stale"])
     expected = list(data["expected"])
@@ -488,8 +524,8 @@ def freshness_snapshot(db: Session, city: str | None = None,
     summary = {
         "generated_at": iso_utc(now),
         "city": city or "全部",
-        "bank_count": sum(g["total"] for g in banks.values()),
-        "community_count": sum(g["total"] for g in coms.values()),
+        "bank_count": bank_total,
+        "community_count": com_total,
         "record_count": total,
         "district_count": len([r for r in rows if r["record_count"] > 0]),
         "expected_district_count": len(expected),
@@ -497,6 +533,7 @@ def freshness_snapshot(db: Session, city: str | None = None,
         "uncovered_districts": [d for d in expected if d not in covered],
         "completeness": overall_score,
         "missing_fields": overall_missing,
+        "field_completeness": field_completeness,
         "estimated_price_ratio": price["estimated_price_ratio"],
         "verified_price_ratio": price["verified_price_ratio"],
         "freshness_score": round(fresh_records / total, 4) if total else 0.0,

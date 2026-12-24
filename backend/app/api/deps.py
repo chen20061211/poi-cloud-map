@@ -66,6 +66,10 @@ class AskIn(BaseModel):
     lat: float | None = Field(None, ge=3, le=54, description="用户当前位置纬度")
     city: str | None = Field(None, max_length=64,
                              description="当前选中城市（上下文默认作用域，语句显式提及城市时以语句为准）")
+    engine: Literal["auto", "rules"] = Field(
+        "auto",
+        description="解析引擎：auto（DeepSeek 优先并异常降级本地规则）| rules（强制仅本地规则，零数据外发）",
+    )
 
 
 class AskInterpreted(BaseModel):

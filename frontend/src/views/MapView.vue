@@ -7,7 +7,7 @@
     <!-- 「一句话查」与普通搜索共用同一个输入框：左边小开关决定这句话是
          「关键词」还是「自然语言需求」。两者的结果都落在同一个下拉里，
          点一条的行为完全一致（飞到点位 + 弹窗），用户不必学两套交互。 -->
-    <div ref="searchEl" class="map-search">
+    <div ref="searchEl" class="map-search" :class="{ 'ask-mode': ask.enabled }">
       <div class="search-box" :class="{ 'ask-on': ask.enabled }">
         <button
           class="ask-toggle"
@@ -60,6 +60,30 @@
       >
         <svg v-if="!locating" class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.1-6.5-10.3a6.5 6.5 0 1 1 13 0C18.5 15.9 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></svg>{{ locating ? '定位中…' : '我的位置' }}
       </button>
+
+      <!-- 一句话查解析引擎显式切换（DeepSeek 智能 / 仅本地规则零外发） -->
+      <div v-if="ask.enabled" class="ask-engine-bar" role="group" aria-label="解析引擎切换">
+        <button
+          type="button"
+          class="ask-engine-pill"
+          :class="{ on: ask.engine === 'auto' }"
+          :aria-pressed="ask.engine === 'auto'"
+          title="优先调用 DeepSeek 大模型理解语义，异常时自动降级为本地规则"
+          @click="ask.engine !== 'auto' && toggleAskEngine()"
+        >
+          DeepSeek 智能
+        </button>
+        <button
+          type="button"
+          class="ask-engine-pill local"
+          :class="{ on: ask.engine === 'rules' }"
+          :aria-pressed="ask.engine === 'rules'"
+          title="强制仅用本地规则引擎解析，绝不向外部大模型发送任何查询内容"
+          @click="ask.engine !== 'rules' && toggleAskEngine()"
+        >
+          仅本地规则·零外发
+        </button>
+      </div>
 
       <!-- 快捷示例胶囊 + 本地搜索历史 -->
       <Transition name="drop-fade">
@@ -1020,6 +1044,7 @@ const {
   showNearby,
   sliderEl,
   toggleAsk,
+  toggleAskEngine,
   toggleBoxSelect,
   toggleHeatmap,
   toggleLayer,
@@ -1520,6 +1545,9 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .search-clear:hover { color: var(--t1); }
+.map-search.ask-mode .search-quick {
+  top: calc(100% + 40px);
+}
 .search-quick {
   position: absolute;
   top: calc(100% + 6px);
